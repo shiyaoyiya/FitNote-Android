@@ -240,10 +240,6 @@ private fun WeightHistorySection(
     var selectedIndex by remember(activeRange) { mutableStateOf<Int?>(null) }
     LaunchedEffect(activeRange, visible) { selectedIndex = null }
 
-    var newDate by remember(today) { mutableStateOf(today.toString()) }
-    var newWeight by remember { mutableStateOf("") }
-    var weightError by remember { mutableStateOf<String?>(null) }
-
     Text("体重趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     if (history.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -326,49 +322,7 @@ private fun WeightHistorySection(
         )
     }
 
-    Text("补录或覆盖体重", fontWeight = FontWeight.SemiBold)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            newDate,
-            { newDate = it },
-            Modifier.weight(1.2f).testTag("body-weight-date"),
-            label = { Text("日期") },
-            singleLine = true
-        )
-        OutlinedTextField(
-            newWeight,
-            { newWeight = it },
-            Modifier.weight(.8f).testTag("body-weight-value"),
-            label = { Text("kg") },
-            singleLine = true
-        )
-        TextButton(modifier = Modifier.testTag("body-record-weight"), onClick = {
-            val value = newWeight.toDoubleOrNull()?.takeIf { it.isFinite() } ?: Double.NaN
-            val errors = BodyProfileRules.validateWeight(newDate, value, today)
-            weightError = errors.firstOrNull()?.message
-            if (errors.isEmpty()) {
-                vm.recordWeight(newDate, value)
-                newWeight = ""
-            }
-        }) {
-            Text("记录")
-        }
-    }
-    if (weightError != null) {
-        Text(weightError!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("body-weight-error"))
-    } else {
-        Text(
-            "可补录历史日期；同一天再次记录会覆盖当天值，未来日期不可记录。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-    }
-    if (history.isNotEmpty()) {
-        Text(
-            "已有 ${history.size} 条体重记录，最近 ${history.last().date} · ${decimal(history.last().weightKg)} kg",
-            style = MaterialTheme.typography.bodySmall
-        )
-    }
+    WeightCalendarEntry(vm, weights, today)
 }
 
 @Composable
