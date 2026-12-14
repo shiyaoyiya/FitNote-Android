@@ -1,7 +1,9 @@
 package com.fitnote.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -11,7 +13,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -20,10 +29,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.data.*
+import com.fitnote.app.domain.AnnualDay
+import com.fitnote.app.domain.AnnualDayKind
+import com.fitnote.app.domain.AnnualMonth
+import com.fitnote.app.domain.AnnualOverviewCalculator
 import com.fitnote.app.domain.SessionState
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
+import kotlin.math.abs
 
 @Composable
 fun HomeScreen(vm: FitNoteViewModel, nav: NavController) {
@@ -95,20 +109,45 @@ fun stateLabel(state: SessionState): String = when (state) {
 fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
     val days by vm.days.collectAsStateWithLifecycle()
     val snapshots by vm.dayTemplates.collectAsStateWithLifecycle()
+    val entries by vm.entries.collectAsStateWithLifecycle()
+    val stages by vm.stages.collectAsStateWithLifecycle()
+    val actions by vm.actions.collectAsStateWithLifecycle()
     var yearMode by remember { mutableStateOf(false) }
     var month by remember { mutableStateOf(YearMonth.now()) }
     var year by remember { mutableIntStateOf(LocalDate.now().year) }
+    val moveYear: (Int) -> Unit = { delta -> year = (year + delta).coerceIn(1, 9998) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练日历", if (yearMode) "$year 年" else "${month.year} 年 ${month.monthValue} 月", action = {
-            FilterChip(selected = yearMode, onClick = { yearMode = !yearMode }, label = { Text(if (yearMode) "月历" else "全年") })
+            FilterChip(selected = yearMode, onClick = {
+                if (yearMode) {
+                    month = YearMonth.of(year, month.monthValue)
+                    yearMode = false
+                } else {
+                    year = month.year
+                    yearMode = true
+                }
+            }, label = { Text(if (yearMode) "月历" else "全年") })
         })
         if (yearMode) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { year-- }) { Text("上一年") }
-                Text("$year", fontWeight = FontWeight.Bold)
-                TextButton(onClick = { year++ }) { Text("下一年") }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(enabled = year > 1, onClick = { moveYear(-1) }) { Text("上一年") }
+                Text("$year 年", fontWeight = FontWeight.Bold, modifier = Modifier.testTag("annual-year-label"))
+                TextButton(enabled = year < 9998, onClick = { moveYear(1) }) { Text("下一年") }
             }
-            AnnualOverview(year, days, snapshots, onPickMonth = { month = YearMonth.of(year, it); yearMode = false })
+            AnnualOverview(
+                year = year,
+                days = days,
+                snapshots = snapshots,
+                entries = entries,
+                stages = stages,
+                actions = actions,
+                onPickMonth = { month = YearMonth.of(year, it); yearMode = false },
+                onChangeYear = moveYear
+            )
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { month = month.minusMonths(1) }) { Text("上月") }
@@ -162,29 +201,231 @@ private fun MonthGrid(month: YearMonth, days: List<DayEntity>, snapshots: List<D
 }
 
 @Composable
-private fun AnnualOverview(year: Int, days: List<DayEntity>, snapshots: List<DayTemplateEntity>, onPickMonth: (Int) -> Unit) {
-    val dayMap = days.associateBy { it.date }
-    val snapMap = snapshots.associateBy { it.date }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        (1..12).forEach { m ->
-            val ym = YearMonth.of(year, m)
-            Row(Modifier.fillMaxWidth().clickable { onPickMonth(m) }.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${m}月", Modifier.width(36.dp), style = MaterialTheme.typography.labelMedium)
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    repeat(ym.lengthOfMonth()) { index ->
-                        val d = ym.atDay(index + 1).toString(); val f = dayMap[d]; val s = snapMap[d]
-                        val c = when { f?.isRestDay == true -> MaterialTheme.colorScheme.tertiary; s != null -> colorFromHex(s.color); f != null -> colorFromHex(f.color); else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .55f) }
-                        Box(Modifier.weight(1f).height(15.dp).background(c.copy(alpha = if (f != null) .8f else .35f), RoundedCornerShape(4.dp)))
+private fun AnnualOverview(
+    year: Int,
+    days: List<DayEntity>,
+    snapshots: List<DayTemplateEntity>,
+    entries: List<EntryEntity>,
+    stages: List<StageEntity>,
+    actions: List<ActionEntity>,
+    onPickMonth: (Int) -> Unit,
+    onChangeYear: (Int) -> Unit
+) {
+    val overview = remember(year, days, snapshots, entries, stages, actions) {
+        AnnualOverviewCalculator.calculate(year, days, snapshots, entries, stages, actions)
+    }
+    val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .testTag("annual-overview")
+            .pointerInput(year, swipeThreshold) {
+                var horizontalDrag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { horizontalDrag = 0f },
+                    onHorizontalDrag = { _, dragAmount -> horizontalDrag += dragAmount },
+                    onDragCancel = { horizontalDrag = 0f },
+                    onDragEnd = {
+                        if (abs(horizontalDrag) >= swipeThreshold) {
+                            // A left swipe advances to the next year; a right swipe visits earlier years.
+                            onChangeYear(if (horizontalDrag < 0f) 1 else -1)
+                        }
+                        horizontalDrag = 0f
+                    }
+                )
+            }
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "全年共训练 ${overview.totalTrainingDays} 天",
+            modifier = Modifier.testTag("annual-training-total"),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        val bothNote = if (overview.daysWithBoth > 0) "，其中 ${overview.daysWithBoth} 天同时有力量和氧" else ""
+        Text(
+            "力量 ${overview.strengthDays} 天 · 有氧 ${overview.aerobicDays} 天 · 休息 ${overview.restDays} 天$bothNote",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        repeat(4) { overviewRow ->
+            Row(
+                Modifier.fillMaxWidth().testTag("annual-overview-row-$overviewRow"),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                repeat(3) { column ->
+                    val month = overview.months[overviewRow * 3 + column]
+                    AnnualMonthCard(
+                        month = month,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onPickMonth(month.month) }
+                    )
+                }
+            }
+        }
+        AnnualLegend()
+        Text(
+            if (overview.totalTrainingDays == 0 && overview.restDays == 0) {
+                "$year 年没有训练或休息记录；空白日期不表示训练。"
+            } else {
+                "实心圆角格为力量训练，圆形格为有氧，空心格为休息日；颜色保留当天模板或休息色。空白不代表训练。"
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(
+            "左右滑动可切换相邻年份；也可用上方按钮。点月份可回到该月查看每日训练。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AnnualMonthCard(
+    month: AnnualMonth,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val days = month.cells.filterNotNull()
+    val strength = days.count { it.kind == AnnualDayKind.STRENGTH || it.kind == AnnualDayKind.STRENGTH_AND_AEROBIC }
+    val aerobic = days.count { it.kind == AnnualDayKind.AEROBIC || it.kind == AnnualDayKind.STRENGTH_AND_AEROBIC }
+    val rest = days.count { it.kind == AnnualDayKind.REST }
+    val description = "${month.month}月，力量 $strength 天，有氧 $aerobic 天，休息 $rest 天，点击查看该月"
+    Surface(
+        modifier = modifier
+            .testTag("annual-month-${month.month}")
+            .semantics { contentDescription = description }
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f),
+        tonalElevation = 1.dp
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
+            Text(
+                "${month.month}月",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
+            )
+            Row(Modifier.fillMaxWidth()) {
+                listOf("日", "一", "二", "三", "四", "五", "六").forEach { weekday ->
+                    Text(
+                        weekday,
+                        Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontSize = 7.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            month.cells.chunked(7).forEach { week ->
+                Row(Modifier.fillMaxWidth()) {
+                    week.forEach { day ->
+                        AnnualDayCell(
+                            day = day,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
         }
-        val legend = snapshots.filter { it.date.startsWith("$year-") }.distinctBy { it.name to it.color }
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            legend.take(5).forEach { s -> Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(10.dp).background(colorFromHex(s.color), CircleShape)); Spacer(Modifier.width(4.dp)); Text(s.name, style = MaterialTheme.typography.labelSmall) } }
+    }
+}
+
+@Composable
+private fun AnnualDayCell(day: AnnualDay?, modifier: Modifier = Modifier) {
+    if (day == null) {
+        Box(modifier.height(16.dp))
+        return
+    }
+    val scheme = MaterialTheme.colorScheme
+    val aerobicColor = day.secondaryColorHex.takeIf { it.isNotBlank() }
+        ?.let { colorFromHex(it, scheme.primary) } ?: scheme.primary
+    val fill = when (day.kind) {
+        AnnualDayKind.STRENGTH, AnnualDayKind.STRENGTH_AND_AEROBIC ->
+            day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.primary) } ?: scheme.primary
+        AnnualDayKind.AEROBIC ->
+            day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.primary) } ?: scheme.primary
+        AnnualDayKind.REST, AnnualDayKind.EMPTY -> null
+    }
+    val shape = if (day.kind == AnnualDayKind.AEROBIC) CircleShape else RoundedCornerShape(3.dp)
+    val restColor = day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.tertiary) }
+        ?: scheme.tertiary
+    val textColor = when (day.kind) {
+        AnnualDayKind.STRENGTH, AnnualDayKind.AEROBIC, AnnualDayKind.STRENGTH_AND_AEROBIC ->
+            if ((fill ?: scheme.primary).luminance() > .52f) Color(0xFF172033) else Color.White
+        AnnualDayKind.REST -> scheme.onSurface
+        AnnualDayKind.EMPTY -> scheme.onSurfaceVariant.copy(alpha = .55f)
+    }
+    Box(
+        modifier = modifier
+            .padding(1.dp)
+            .height(16.dp)
+            .then(
+                when (day.kind) {
+                    AnnualDayKind.REST -> Modifier
+                        .background(restColor.copy(alpha = .12f), RoundedCornerShape(3.dp))
+                        .border(1.dp, restColor, RoundedCornerShape(3.dp))
+                    AnnualDayKind.EMPTY -> Modifier
+                    else -> Modifier.clip(shape).background(fill ?: scheme.primary)
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(day.date.dayOfMonth.toString(), fontSize = 7.sp, lineHeight = 7.sp, color = textColor, maxLines = 1)
+        if (day.kind == AnnualDayKind.STRENGTH_AND_AEROBIC) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(3.dp)
+                    .background(aerobicColor, CircleShape)
+            )
         }
-        Text("只显示实际存在的训练日与休息日；空白表示没有记录。", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AnnualLegend() {
+    val strengthColor = MaterialTheme.colorScheme.primary
+    val restColor = MaterialTheme.colorScheme.tertiary
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(strengthColor, RoundedCornerShape(2.dp)))
+                Spacer(Modifier.width(4.dp))
+                Text("力量", style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                Spacer(Modifier.width(4.dp))
+                Text("有氧", style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).border(1.dp, restColor, RoundedCornerShape(2.dp)))
+                Spacer(Modifier.width(4.dp))
+                Text("休息", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(10.dp).background(strengthColor, RoundedCornerShape(2.dp)),
+                    contentAlignment = Alignment.TopEnd
+                ) {
+                    Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("力量和氧同日", style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("无记录", style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
 }
 
