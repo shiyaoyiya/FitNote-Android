@@ -49,18 +49,13 @@ object TrainingRules {
         return SessionResolution(SessionState.ACTIVE)
     }
 
-    fun bmr(profile: BodyProfile): Double {
-        if (profile.heightCm <= 0 || profile.weightKg <= 0) return 0.0
-        val parsed = runCatching { java.time.YearMonth.parse(profile.birthYearMonth) }.getOrNull() ?: return 0.0
-        val current = java.time.YearMonth.now()
-        val age = current.year - parsed.year - if (current.monthValue < parsed.monthValue) 1 else 0
-        val base = 10 * profile.weightKg + 6.25 * profile.heightCm - 5 * age
-        return when (profile.gender.lowercase()) {
-            "男", "male" -> base + 5
-            "女", "female" -> base - 161
-            else -> 0.0
-        }
-    }
+    fun bmr(profile: BodyProfile): Double = bmr(profile, LocalDate.now())
 
-    fun tdee(profile: BodyProfile): Double = bmr(profile) * profile.activityFactor
+    fun bmr(profile: BodyProfile, today: LocalDate): Double =
+        BodyProfileRules.bmr(profile, today) ?: 0.0
+
+    fun tdee(profile: BodyProfile): Double = tdee(profile, LocalDate.now())
+
+    fun tdee(profile: BodyProfile, today: LocalDate): Double =
+        BodyProfileRules.tdee(profile, today) ?: 0.0
 }

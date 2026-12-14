@@ -280,17 +280,24 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveBodyProfile(gender: String, birth: String, height: Double, weight: Double, factor: Double) =
         viewModelScope.launch(Dispatchers.IO) {
-            if (height !in 100.0..250.0 || weight !in 20.0..300.0 || factor !in 1.0..2.5 || !Regex("\\d{4}-\\d{2}").matches(birth)) {
-                notify("请检查出生年月、身高、体重和活动系数"); return@launch
+            val canonicalGender = BodyProfileRules.normalizeGender(gender)
+            val errors = BodyProfileRules.validateProfile(
+                BodyProfile(canonicalGender ?: gender, birth, height, weight, factor),
+                LocalDate.now()
+            )
+            if (canonicalGender == null || errors.isNotEmpty()) {
+                notify(errors.firstOrNull()?.message ?: "性别需为男或女")
+                return@launch
             }
             val now = System.currentTimeMillis()
-            dao.putProfile(BodyProfileEntity(gender = if (gender == "男") "male" else "female", birthYearMonth = birth, heightCm = height, weightKg = weight, activityFactor = factor, updatedAt = now))
+            dao.putProfile(BodyProfileEntity(gender = canonicalGender, birthYearMonth = birth, heightCm = height, weightKg = weight, activityFactor = factor, updatedAt = now))
             dao.putWeight(WeightRecordEntity(today(), weight, now))
             notify("身体档案已保存")
         }
 
     fun recordWeight(date: String, weight: Double) = viewModelScope.launch(Dispatchers.IO) {
-        if (weight !in 20.0..300.0 || runCatching { LocalDate.parse(date) }.isFailure) { notify("请输入有效日期和体重"); return@launch }
+        val errors = BodyProfileRules.validateWeight(date, weight, LocalDate.now())
+        if (errors.isNotEmpty()) { notify(errors.first().message); return@launch }
         dao.putWeight(WeightRecordEntity(date, weight, System.currentTimeMillis()))
         if (date == today()) profile.value?.let { dao.putProfile(it.copy(weightKg = weight, updatedAt = System.currentTimeMillis())) }
     }
