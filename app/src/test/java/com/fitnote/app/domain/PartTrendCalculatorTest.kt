@@ -109,13 +109,23 @@ class PartTrendCalculatorTest {
         val first = calculated(entries, stages, actions, PartTrendCalculator.sub("c:test", "sub:first"))
         val second = calculated(entries, stages, actions, PartTrendCalculator.sub("c:test", "sub:second"))
 
-        listOf(chest, upper, back, lats, custom, first).forEach {
+        listOf(chest, upper).forEach {
             assertEquals(1, it.totals.effectiveSets)
             assertEquals(200.0, it.totals.volumeKg, 0.0)
             assertEquals(1, it.totals.trainingDays)
         }
-        assertEquals(0, mid.totals.effectiveSets)
-        assertEquals(0, second.totals.effectiveSets)
+        listOf(chest, upper, back, lats, custom, first).forEach {
+            assertEquals(1, it.buckets.single().effectiveSets)
+            assertEquals(200.0, it.buckets.single().volumeKg, 0.0)
+        }
+        listOf(mid, second).forEach {
+            assertEquals(emptyList<PartTrendBucket>(), it.buckets)
+            assertEquals(0, it.totals.effectiveSets)
+        }
+        listOf(back, lats, custom, first).forEach {
+            assertEquals(0, it.totals.effectiveSets)
+            assertEquals(0.0, it.totals.volumeKg, 0.0)
+        }
     }
 
     @Test
@@ -227,5 +237,55 @@ class PartTrendCalculatorTest {
         assertEquals(1, result.totals.effectiveSets)
         assertEquals(200.0, result.totals.volumeKg, 0.0)
         assertEquals(PartTrendCalculator.sub("c:test", "sub:second"), result.selectedId)
+    }
+
+    @Test
+    fun `original trend and recent-window grouping keep their distinct fixed rules`() {
+        val actions = listOf(
+            action("upper-traps", "back", "back:upper_traps"),
+            action("lats", "back", "back:lats"),
+            action("calves", "legs", "legs:calves"),
+            action("quads", "legs", "legs:quads"),
+            action(
+                "multi",
+                "chest|arms",
+                "chest:upper_chest|arms:triceps"
+            )
+        )
+        val entries = listOf(
+            entry("traps", "2026-12-10", "upper-traps"),
+            entry("lats", "2026-12-10", "lats"),
+            entry("calves", "2026-12-10", "calves"),
+            entry("quads", "2026-12-10", "quads"),
+            entry("multi", "2026-12-10", "multi")
+        )
+        val stages = entries.map { StageEntity(it.id + ":0", it.id, 0, 10, 10.0) }
+
+        val back = calculated(
+            entries, stages, actions,
+            target = PartTrendCalculator.ORIGINAL_BACK
+        )
+        val legs = calculated(
+            entries,
+            stages,
+            actions,
+            target = PartTrendCalculator.ORIGINAL_LEGS
+        )
+        val triceps = calculated(
+            entries, stages, actions,
+            target = PartTrendCalculator.sub("arms", "triceps")
+        )
+
+        assertEquals(2, back.buckets.single().effectiveSets)
+        assertEquals(1, back.totals.effectiveSets)
+        assertEquals(100.0, back.totals.volumeKg, 0.0)
+
+        assertEquals(2, legs.buckets.single().effectiveSets)
+        assertEquals(1, legs.totals.effectiveSets)
+        assertEquals(100.0, legs.totals.volumeKg, 0.0)
+
+        assertEquals(1, triceps.buckets.single().effectiveSets)
+        assertEquals(0, triceps.totals.effectiveSets)
+        assertEquals(0.0, triceps.totals.volumeKg, 0.0)
     }
 }

@@ -135,7 +135,7 @@ fun PartTrendPanel(
     ) {
         Text("细分部位趋势", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
         Text(
-            "统计直接取已保存的有效力量组。动作属于多个部位时分别计入；同一大类内仅使用首先选择的子部位。近期窗口以最新有效训练事实为锚。",
+            "趋势按动作的全部分类归属展示；近期窗口沿用原版部位对比口径，只按主动作分类，并把上斜方、竖脊肌及小腿、臀部分开显示。同一大类内仅使用首先选择的子部位，窗口以最新有效训练事实为锚。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )

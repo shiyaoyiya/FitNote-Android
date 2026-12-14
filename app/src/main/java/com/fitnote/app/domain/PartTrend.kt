@@ -176,7 +176,8 @@ object PartTrendCalculator {
             val action = actionMap[fact.actionId] ?: return@mapNotNull null
             val memberships = ActionLibrary.categoryIdsFor(action, actionCategories).filter { it in categoryIds }
             val targets = linkedSetOf<String>()
-            memberships.forEach { categoryId ->
+            val windowTargets = linkedSetOf<String>()
+            memberships.forEachIndexed { membershipIndex, categoryId ->
                 val available = definitions[categoryId].orEmpty()
                 val chosen = firstSubcategory(
                     action, categoryId, available, definitionsById[categoryId].orEmpty(), actionSubcategories
@@ -184,16 +185,23 @@ object PartTrendCalculator {
                 if (chosen != null) {
                     targets += part(categoryId)
                     targets += sub(categoryId, chosen)
+                    if (membershipIndex == 0) {
+                        if (belongsToOriginalMergedPart(categoryId, chosen)) {
+                            windowTargets += part(categoryId)
+                        }
+                        windowTargets += sub(categoryId, chosen)
+                    }
                 } else if (categoryId !in ORIGINAL_CATEGORY_IDS) {
                     targets += part(categoryId)
+                    if (membershipIndex == 0) windowTargets += part(categoryId)
                 }
             }
-            AttributedFact(fact.date, targets, fact.volumeKg)
+            AttributedFact(fact.date, targets, windowTargets, fact.volumeKg)
         }.filter { it.targets.isNotEmpty() }
 
-        val selectedFacts = attributed.filter { selectedId in it.targets }
+        val selectedTrendFacts = attributed.filter { selectedId in it.targets }
         val periodRange = periodRange(period, year, month)
-        val periodFacts = selectedFacts.filter { it.date in periodRange }
+        val periodFacts = selectedTrendFacts.filter { it.date in periodRange }
         val buckets = when (period) {
             SummaryPeriod.MONTH -> monthBuckets(periodFacts)
             SummaryPeriod.YEAR -> yearBuckets(periodFacts)
@@ -202,7 +210,8 @@ object PartTrendCalculator {
         val end = referenceDate ?: facts.maxOfOrNull { it.date }
         val start = end?.minusDays((window.days - 1).toLong())
         val windowFacts = if (end == null) emptyList() else {
-            selectedFacts.filter { it.date in start!!..end }
+            attributed
+                .filter { selectedId in it.windowTargets && it.date in start!!..end }
         }
         val totals = totals(windowFacts, window)
         return PartTrendResult(catalog, selectedId, start, end, buckets, totals)
@@ -211,8 +220,16 @@ object PartTrendCalculator {
     private data class AttributedFact(
         val date: LocalDate,
         val targets: Set<String>,
+        val windowTargets: Set<String>,
         val volumeKg: Double
     )
+
+    private fun belongsToOriginalMergedPart(categoryId: String, chosenSubcategoryId: String): Boolean =
+        when (categoryId) {
+            "back" -> chosenSubcategoryId !in setOf("upper_traps", "erector_spinae")
+            "legs" -> chosenSubcategoryId !in setOf("calves", "glutes")
+            else -> true
+        }
 
     private data class DateRange(val start: LocalDate, val endExclusive: LocalDate) {
         operator fun contains(date: LocalDate): Boolean = date >= start && date < endExclusive
