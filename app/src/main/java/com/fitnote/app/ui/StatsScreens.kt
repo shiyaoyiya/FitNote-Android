@@ -1,7 +1,6 @@
 package com.fitnote.app.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +23,7 @@ import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import com.fitnote.app.domain.Analytics
+import com.fitnote.app.domain.GlobalStrengthCalculator
 import com.fitnote.app.domain.SummaryDimension
 import com.fitnote.app.domain.SummaryPeriod
 import com.fitnote.app.domain.TrainingPeriodSummary
@@ -47,7 +47,7 @@ fun StatsScreen(vm: FitNoteViewModel, nav: NavController) {
         }
         when (tab) {
             0 -> VolumeStats(entries, stages, actions, days, dayTemplates)
-            1 -> StrengthStats(vm, actions, entries, stages, nav)
+            1 -> StrengthStats(actions, entries, stages, days, dayTemplates, nav)
             else -> PartStats(vm, entries, stages, actions)
         }
     }
@@ -237,22 +237,69 @@ private fun changeText(summary: TrainingPeriodSummary, dimension: SummaryDimensi
 
 @Composable
 private fun StrengthStats(
-    vm: FitNoteViewModel, actions: List<com.fitnote.app.data.ActionEntity>, entries: List<com.fitnote.app.data.EntryEntity>,
-    stages: List<com.fitnote.app.data.StageEntity>, nav: NavController
+    actions: List<ActionEntity>,
+    entries: List<EntryEntity>,
+    stages: List<StageEntity>,
+    days: List<DayEntity>,
+    dayTemplates: List<DayTemplateEntity>,
+    nav: NavController
 ) {
-    val records = remember(entries, stages, actions) { Analytics.strengthRecords(entries, stages, actions).sortedByDescending { it.oneRm } }
+    val records = remember(entries, stages, actions, days, dayTemplates) {
+        GlobalStrengthCalculator.calculate(entries, stages, actions, days, dayTemplates)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("估算 1RM 使用旧版 Epley 口径；选择动作查看历史最佳和对应训练日。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (records.isEmpty()) EmptyHint("还没有可估算的负重组记录。")
+        Text(
+            "估算 1RM 使用旧版 Epley 口径。每个动作分别保留最佳估算与历史最大重量，并可直接打开对应训练日。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (records.isEmpty()) {
+            Panel(Modifier.fillMaxWidth().testTag("strength-empty")) {
+                Text("还没有可估算的负重组记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         records.forEach { record ->
-            val action = actions.firstOrNull { it.id == record.actionId }
-            Panel(Modifier.fillMaxWidth().clickable { nav.navigate("day/${record.date}") }) {
-                Row {
-                    Column(Modifier.weight(1f)) {
-                        Text(action?.name ?: "归档动作", fontWeight = FontWeight.Bold)
-                        Text("${record.weightKg} kg × ${record.reps} 次 · ${record.date}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            val oneRm = record.bestEstimatedOneRm
+            val heaviest = record.bestWeight
+            Panel(Modifier.fillMaxWidth().testTag("strength-record-${record.actionId}")) {
+                Text(
+                    record.actionName,
+                    modifier = Modifier.testTag("strength-action-name-${record.actionId}"),
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "估算 1RM ${formatNumber(oneRm.estimatedOneRmKg)} kg",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "估算依据 ${formatNumber(oneRm.weightKg)} kg × ${oneRm.reps} 次 · ${oneRm.date}",
+                    modifier = Modifier.testTag("strength-one-rm-source-${record.actionId}"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                HorizontalDivider()
+                Text(
+                    "历史最佳重量 ${formatNumber(heaviest.weightKg)} kg × ${heaviest.reps} 次",
+                    modifier = Modifier.testTag("strength-best-weight-${record.actionId}"),
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "最佳重量日期 ${heaviest.date}",
+                    modifier = Modifier.testTag("strength-best-weight-date-${record.actionId}"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = { nav.navigate("day/${oneRm.date}") },
+                        modifier = Modifier.testTag("strength-open-one-rm-${record.actionId}")
+                    ) { Text("打开 1RM 训练日") }
+                    if (heaviest.date != oneRm.date) {
+                        OutlinedButton(
+                            onClick = { nav.navigate("day/${heaviest.date}") },
+                            modifier = Modifier.testTag("strength-open-best-weight-${record.actionId}")
+                        ) { Text("打开最佳重量训练日") }
                     }
-                    Column(horizontalAlignment = androidx.compose.ui.Alignment.End) { Text("${"%.1f".format(record.oneRm)} kg", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold); Text("估算 1RM / PR", style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }

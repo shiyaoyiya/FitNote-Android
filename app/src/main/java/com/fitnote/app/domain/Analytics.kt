@@ -51,13 +51,10 @@ object Analytics {
     }
 
     fun strengthRecords(entries: List<EntryEntity>, stages: List<StageEntity>, actions: List<ActionEntity>): List<StrengthRecord> {
-        val knownIds = actions.map { it.id }.toSet()
-        val byEntry = stages.groupBy { it.entryId }
-        return entries.asSequence().filter { !it.isPlaceholder && it.actionId in knownIds }.flatMap { entry ->
-            byEntry[entry.id].orEmpty().asSequence().filter { it.reps > 0 && it.weightKg > 0 }.map { stage ->
-                StrengthRecord(entry.actionId, TrainingRules.estimatedOneRm(stage.weightKg, stage.reps), stage.weightKg, stage.reps, entry.date)
-            }
-        }.groupBy { it.actionId }.map { (_, records) -> records.maxBy { it.oneRm } }
+        return GlobalStrengthCalculator.calculate(entries, stages, actions).map { record ->
+            val lift = record.bestEstimatedOneRm
+            StrengthRecord(record.actionId, lift.estimatedOneRmKg, lift.weightKg, lift.reps, lift.date)
+        }
     }
 
     fun partAssessments(
