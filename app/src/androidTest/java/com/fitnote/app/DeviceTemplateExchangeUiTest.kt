@@ -41,22 +41,26 @@ class DeviceTemplateExchangeUiTest {
     private val dao get() = db.dao()
 
     @Before
-    fun seed() = runBlocking {
-        db = AppDatabase.get(InstrumentationRegistry.getInstrumentation().targetContext)
-        db.withTransaction {
-            dao.clearTemplateActions(); dao.clearTemplates(); dao.clearActions()
-            dao.putActions(listOf(
-                ActionEntity("a:bench", "卧推", categories = "chest", bodyweightMode = "EXTERNAL"),
-                ActionEntity("a:row", "划船", categories = "back", bodyweightMode = "EXTERNAL")
-            ))
-            dao.putTemplates(listOf(
-                TemplateEntity("local-chest", "胸日", "#111111", 0),
-                TemplateEntity("local-back", "背日", "#222222", 1)
-            ))
-            dao.putTemplateActions(listOf(
-                TemplateActionEntity("local-chest", "a:bench", 0, 2),
-                TemplateActionEntity("local-back", "a:row", 0, 3)
-            ))
+    fun seed() {
+        compose.mainClock.autoAdvance = false
+        compose.mainClock.advanceTimeByFrame()
+        runBlocking {
+            db = AppDatabase.get(InstrumentationRegistry.getInstrumentation().targetContext)
+            db.withTransaction {
+                dao.clearTemplateActions(); dao.clearTemplates(); dao.clearActions()
+                dao.putActions(listOf(
+                    ActionEntity("a:bench", "卧推", categories = "chest", bodyweightMode = "EXTERNAL"),
+                    ActionEntity("a:row", "划船", categories = "back", bodyweightMode = "EXTERNAL")
+                ))
+                dao.putTemplates(listOf(
+                    TemplateEntity("local-chest", "胸日", "#111111", 0),
+                    TemplateEntity("local-back", "背日", "#222222", 1)
+                ))
+                dao.putTemplateActions(listOf(
+                    TemplateActionEntity("local-chest", "a:bench", 0, 2),
+                    TemplateActionEntity("local-back", "a:row", 0, 3)
+                ))
+            }
         }
         settle()
         compose.onNodeWithText("训练").performClick()
