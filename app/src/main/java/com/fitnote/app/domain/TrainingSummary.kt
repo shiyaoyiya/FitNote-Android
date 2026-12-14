@@ -125,8 +125,9 @@ object TrainingSummaryCalculator {
     ): YearMonth? = strengthFacts(entries, stages, actions, days, dayTemplates)
         .minOfOrNull { it.date }?.let(YearMonth::from)
 
-    private data class StrengthFact(
+    internal data class StrengthFact(
         val date: LocalDate,
+        val actionId: String,
         val volumeKg: Double
     )
 
@@ -146,7 +147,7 @@ object TrainingSummaryCalculator {
             }
         }
 
-    private fun strengthFacts(
+    internal fun strengthFacts(
         entries: List<EntryEntity>,
         stages: List<StageEntity>,
         actions: List<ActionEntity>,
@@ -188,7 +189,7 @@ object TrainingSummaryCalculator {
                 action?.isUnilateral == true
             )
             if (!total.isFinite()) return@mapNotNull null
-            StrengthFact(date, total)
+            StrengthFact(date, entry.actionId, total)
         }.toList()
     }
 

@@ -268,6 +268,12 @@ private fun PartStats(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val statConfig by vm.statConfig.collectAsStateWithLifecycle()
     val statBaselines by vm.statBaselines.collectAsStateWithLifecycle()
+    val days by vm.days.collectAsStateWithLifecycle()
+    val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
+    val subcategories by vm.subcategories.collectAsStateWithLifecycle()
+    val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
+    val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
     val saved = remember(settings.partBaselines) {
         settings.partBaselines.split(',').mapNotNull { pair -> val p = pair.split('='); if (p.size == 2) p[0] to (p[1].toDoubleOrNull() ?: 0.0) else null }.toMap()
     }
@@ -275,6 +281,11 @@ private fun PartStats(
     val parsed = remember(custom) { custom.split(',').mapNotNull { pair -> val p = pair.split('='); if (p.size == 2) p[0] to (p[1].toDoubleOrNull() ?: 0.0) else null }.toMap() }
     val items = remember(entries, stages, actions, parsed) { Analytics.partAssessments(entries, stages, actions, LocalDate.now(), parsed) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PartTrendPanel(
+            entries, stages, actions, days, dayTemplates,
+            categories, subcategories, actionCategories, actionSubcategories
+        )
+        HorizontalDivider()
         Text("十四天窗口内的训练负荷，与自定义或自适应基线比较。这里只反映训练分布，不用于诊断健康状态。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         statConfig?.let { config ->
             Panel(Modifier.fillMaxWidth()) {
