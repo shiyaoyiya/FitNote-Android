@@ -23,6 +23,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
     val dao = db.dao()
     val gateway = BackupGateway(db)
+    private val categoryService = CategoryService(db)
     private val settingsStore = SettingsStore(app)
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -61,6 +62,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             db.withTransaction {
                 if (dao.preferences() == null) dao.putPreferences(legacySettings)
             }
+            categoryService.ensureDefaults()
             reconcileSessions()
         }
     }
@@ -114,6 +116,34 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         val next = transform(current)
         settingsStore.update { next }
         dao.putPreferences(next.toEntity())
+    }
+
+    fun addCategory(name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
+        categoryCommand(onResult) { categoryService.addCategory(name) }
+
+    fun renameCategory(id: String, name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
+        categoryCommand(onResult) { categoryService.renameCategory(id, name) }
+
+    fun deleteCategory(id: String, migrateToId: String? = null, onResult: (CategoryCommandResult) -> Unit = {}) =
+        categoryCommand(onResult) { categoryService.deleteCategory(id, migrateToId) }
+
+    fun addSubcategory(categoryId: String, name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
+        categoryCommand(onResult) { categoryService.addSubcategory(categoryId, name) }
+
+    fun renameSubcategory(
+        categoryId: String, id: String, name: String, onResult: (CategoryCommandResult) -> Unit = {}
+    ) = categoryCommand(onResult) { categoryService.renameSubcategory(categoryId, id, name) }
+
+    fun deleteSubcategory(categoryId: String, id: String, onResult: (CategoryCommandResult) -> Unit = {}) =
+        categoryCommand(onResult) { categoryService.deleteSubcategory(categoryId, id) }
+
+    private fun categoryCommand(
+        onResult: (CategoryCommandResult) -> Unit,
+        command: suspend () -> CategoryCommandResult
+    ) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { command() }
+        notify(result.message)
+        onResult(result)
     }
 
     fun addOrUpdateAction(

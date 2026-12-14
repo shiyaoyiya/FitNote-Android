@@ -14,7 +14,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.data.CategoryEntity
+import com.fitnote.app.data.CategoryCommandResult
 import com.fitnote.app.data.ActionEntity
+import com.fitnote.app.data.ActionCategoryEntity
+import com.fitnote.app.data.ActionSubcategoryEntity
+import com.fitnote.app.data.SubcategoryEntity
+import com.fitnote.app.data.linkedActionIds
 import com.fitnote.app.domain.BodyweightMode
 import com.fitnote.app.domain.Analytics
 
@@ -31,6 +37,7 @@ fun ActionsScreen(vm: FitNoteViewModel) {
     var editing by remember { mutableStateOf<ActionEntity?>(null) }
     var creating by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
+    var managingCategories by remember { mutableStateOf(false) }
     val current = actions.filter { !it.archived && it.deletedAt == null }
     val categoryIds = (categories.sortedBy { it.position }.map { it.id } + Analytics.partNames.keys).distinct()
     val categoryLabels = Analytics.partNames + categories.associate { it.id to it.name }
@@ -41,7 +48,10 @@ fun ActionsScreen(vm: FitNoteViewModel) {
     }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("动作库", "当前 ${current.size} 个动作", action = {
-            Button(onClick = { creating = true }) { Text("新增") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { managingCategories = true }) { Text("管理部位") }
+                Button(onClick = { creating = true }) { Text("新增") }
+            }
         })
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), label = { Text("搜索动作或部位") }, singleLine = true)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -76,6 +86,12 @@ fun ActionsScreen(vm: FitNoteViewModel) {
     }
     if (creating || editing != null) {
         ActionEditor(vm, editing, onDismiss = { creating = false; editing = null })
+    }
+    if (managingCategories) {
+        CategoryManager(
+            vm, actions, categories, subcategories, actionCategories, actionSubcategories,
+            onDismiss = { managingCategories = false }
+        )
     }
 }
 
@@ -112,4 +128,159 @@ private fun ActionEditor(vm: FitNoteViewModel, existing: ActionEntity?, onDismis
     }, confirmButton = {
         Button(onClick = { vm.addOrUpdateAction(existing?.id, name, categories, subcategories, unilateral, mode, existing?.createdAt ?: System.currentTimeMillis()); onDismiss() }, Modifier.testTag("save-action")) { Text("保存") }
     }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+}
+
+@Composable
+private fun CategoryManager(
+    vm: FitNoteViewModel,
+    actions: List<ActionEntity>,
+    categories: List<CategoryEntity>,
+    subcategories: List<SubcategoryEntity>,
+    actionCategories: List<ActionCategoryEntity>,
+    actionSubcategories: List<ActionSubcategoryEntity>,
+    onDismiss: () -> Unit
+) {
+    var addingCategory by remember { mutableStateOf(false) }
+    var renamingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
+    var pendingDelete by remember { mutableStateOf<Pair<CategoryEntity, Int>?>(null) }
+    var addingSubcategoryTo by remember { mutableStateOf<CategoryEntity?>(null) }
+    var renamingSubcategory by remember { mutableStateOf<Pair<String, SubcategoryEntity>?>(null) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("管理身体部位") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                feedback?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+                Text("部位和子部位会随备份保存。删除仍有动作的部位前必须先选择迁移目标。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = { addingCategory = true }, Modifier.fillMaxWidth()) { Text("新增部位") }
+                categories.sortedBy { it.position }.forEach { category ->
+                    val linkedActions = linkedActionIds(category.id, actions, actionCategories, actionSubcategories)
+                    HorizontalDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(category.name + if (category.isDefault) " · 默认" else "", fontWeight = FontWeight.Bold)
+                            Text("${linkedActions.size} 个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(
+                            onClick = { renamingCategory = category },
+                            modifier = Modifier.testTag("rename-category-${category.id}")
+                        ) { Text("重命名") }
+                        TextButton(
+                            onClick = {
+                                vm.deleteCategory(category.id) { result ->
+                                    feedback = result.message
+                                    if (result.needsMigration) pendingDelete = category to result.affectedActions
+                                }
+                            },
+                            modifier = Modifier.testTag("delete-category-${category.id}")
+                        ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                    subcategories.filter { it.categoryId == category.id }.sortedBy { it.position }.forEach { sub ->
+                        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("· ${sub.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(
+                                onClick = { renamingSubcategory = category.id to sub },
+                                modifier = Modifier.testTag("rename-subcategory-${category.id}-${sub.id}")
+                            ) { Text("改名", style = MaterialTheme.typography.bodySmall) }
+                            TextButton(onClick = {
+                                vm.deleteSubcategory(category.id, sub.id) { result -> feedback = result.message }
+                            }, modifier = Modifier.testTag("delete-subcategory-${category.id}-${sub.id}")) {
+                                Text("删除", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = { addingSubcategoryTo = category },
+                        modifier = Modifier.testTag("add-subcategory-${category.id}")
+                    ) { Text("＋ 添加子部位") }
+                }
+                Text("至少保留一个部位；名称不能为空，也不能与同级名称重复。", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
+    )
+
+    addingCategory.takeIf { it }?.let {
+        NameEditorDialog("新增部位", "", onDismiss = { addingCategory = false }, onConfirm = { name, done ->
+            vm.addCategory(name, done)
+        })
+    }
+    renamingCategory?.let { category ->
+        NameEditorDialog("重命名 ${category.name}", category.name, onDismiss = { renamingCategory = null }, onConfirm = { name, done ->
+            vm.renameCategory(category.id, name, done)
+        })
+    }
+    addingSubcategoryTo?.let { category ->
+        NameEditorDialog("为 ${category.name} 添加子部位", "", onDismiss = { addingSubcategoryTo = null }, onConfirm = { name, done ->
+            vm.addSubcategory(category.id, name, done)
+        })
+    }
+    renamingSubcategory?.let { (categoryId, sub) ->
+        NameEditorDialog("重命名 ${sub.name}", sub.name, onDismiss = { renamingSubcategory = null }, onConfirm = { name, done ->
+            vm.renameSubcategory(categoryId, sub.id, name, done)
+        })
+    }
+    pendingDelete?.let { (category, actionCount) ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("迁移动作后删除 ${category.name}？") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("仍有 $actionCount 个动作使用这个部位。请选择接收全部动作的目标部位，或取消删除。动作及历史记录的身份不会改变。")
+                    categories.filter { it.id != category.id }.sortedBy { it.position }.forEach { target ->
+                        OutlinedButton(
+                            onClick = {
+                                vm.deleteCategory(category.id, target.id) { result ->
+                                    feedback = result.message
+                                    if (result.ok) pendingDelete = null
+                                }
+                            },
+                            Modifier.fillMaxWidth().testTag("migrate-${category.id}-to-${target.id}")
+                        ) { Text("迁移到 ${target.name} 并删除") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消删除") } }
+        )
+    }
+}
+
+@Composable
+private fun NameEditorDialog(
+    title: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String, (CategoryCommandResult) -> Unit) -> Unit
+) {
+    var value by remember(initial) { mutableStateOf(initial) }
+    var error by remember(initial) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value, { value = it; error = null }, Modifier.fillMaxWidth().testTag("category-name-input"),
+                    label = { Text("名称") }, singleLine = true
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                onConfirm(value) { result ->
+                    if (result.ok) onDismiss() else error = result.message
+                }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
