@@ -9,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.fitnote.app.ui.components.GlassSurface
+import com.fitnote.app.ui.components.LocalGlassBackdrop
+import com.fitnote.app.ui.components.LocalVisualEffectPlan
 
 @Composable
 fun ScreenTitle(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null) {
@@ -23,8 +26,32 @@ fun ScreenTitle(title: String, subtitle: String? = null, action: (@Composable ()
 
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    ElevatedCard(modifier, shape = RoundedCornerShape(24.dp), colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .78f))) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    val shape = RoundedCornerShape(24.dp)
+    val effects = LocalVisualEffectPlan.current
+    val backdrop = LocalGlassBackdrop.current
+    val tint = MaterialTheme.colorScheme.surface.copy(alpha = .78f)
+    val solidTint = MaterialTheme.colorScheme.surface.copy(alpha = .97f)
+    val panelContent: @Composable () -> Unit = {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    }
+    if (backdrop != null && (effects.useBackdrop || effects.useOpaqueFallback)) {
+        GlassSurface(
+            backdrop = backdrop,
+            modifier = modifier,
+            shape = shape,
+            tint = tint,
+            liquid = effects.useBackdrop,
+            fallbackTint = solidTint,
+            content = { panelContent() }
+        )
+    } else {
+        ElevatedCard(
+            modifier,
+            shape = shape,
+            colors = CardDefaults.elevatedCardColors(containerColor = tint)
+        ) {
+            panelContent()
+        }
     }
 }
 
