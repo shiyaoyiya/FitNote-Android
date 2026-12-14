@@ -38,7 +38,7 @@ class ActionLibraryPersistenceTest {
         vm.addOrUpdateAction(
             created.id, name, "arms", "", false, BodyweightMode.EXTERNAL, created.createdAt
         )
-        await {
+        awaitTrue {
             db.dao().actions().firstOrNull { it.id == created.id }?.categories == "arms" &&
                 db.dao().actionCategories().none { it.actionId == created.id && it.categoryId == "chest" }
         }
@@ -53,6 +53,14 @@ class ActionLibraryPersistenceTest {
         val deadline = System.currentTimeMillis() + 5_000
         while (true) {
             condition()?.let { return it }
+            check(System.currentTimeMillis() < deadline) { "等待动作分类保存超时" }
+            delay(50)
+        }
+    }
+
+    private suspend fun awaitTrue(condition: suspend () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!condition()) {
             check(System.currentTimeMillis() < deadline) { "等待动作分类保存超时" }
             delay(50)
         }

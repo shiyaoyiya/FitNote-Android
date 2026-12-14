@@ -69,7 +69,7 @@ class ActionLibraryUiTest {
         compose.onNodeWithTag("action-category-$categoryId").performClick()
         compose.onNodeWithTag("action-category-$categoryId").assertIsSelected()
         compose.onNodeWithText(subcategoryName).assertIsDisplayed()
-        compose.onNodeWithText(actionName).assertIsDisplayed()
+        compose.onNodeWithTag("action-library-action-a:$categoryId").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(generalActionName).assertIsDisplayed()
 
         compose.onNodeWithTag("action-library-search").performTextReplacement(actionName)
@@ -78,7 +78,7 @@ class ActionLibraryUiTest {
         }
         compose.onNodeWithTag("action-category-all").assertIsSelected()
         compose.onNodeWithTag("action-category-$categoryId").assertIsNotSelected()
-        compose.onNodeWithText(actionName).assertIsDisplayed()
+        compose.onNodeWithTag("action-library-action-a:$categoryId").performScrollTo().assertIsDisplayed()
 
         compose.onNodeWithTag("action-library-search").performTextReplacement(categoryName)
         compose.waitUntil(5_000) {

@@ -120,7 +120,11 @@ fun ActionsScreen(vm: FitNoteViewModel) {
                             Text("${subgroup.actions.size}个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         subgroup.actions.forEach { action ->
-                            Panel(Modifier.fillMaxWidth().clickable { editing = action }) {
+                            Panel(
+                                Modifier.fillMaxWidth()
+                                    .clickable { editing = action }
+                                    .testTag("action-library-action-${action.id}")
+                            ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Text(action.name, fontWeight = FontWeight.Bold)
