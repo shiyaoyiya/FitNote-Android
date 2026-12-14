@@ -2,6 +2,7 @@ package com.fitnote.app.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -468,6 +469,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                     initialWeight = matchingDraft?.weightInput ?: prior?.weightKg?.let { formatNumber(it) }.orEmpty(),
                     initialReps = matchingDraft?.repsInput ?: prior?.reps?.toString().orEmpty(),
                     settings = settings,
+                    onHistory = { nav.navigate("action-history/${Uri.encode(actionId)}") },
                     onAdd = { w, r ->
                         val reps = r.toIntOrNull() ?: return@ActionEntryCard
                         val weight = w.toDoubleOrNull() ?: 0.0
@@ -534,6 +536,7 @@ private fun RestTimerPanel(vm: FitNoteViewModel) {
 private fun ActionEntryCard(
     action: ActionEntity?, actionId: String, target: Int, entries: List<EntryEntity>, stages: List<StageEntity>,
     initialWeight: String, initialReps: String, settings: ThemeSettings,
+    onHistory: () -> Unit,
     onAdd: (String, String) -> Unit, onComplex: () -> Unit, onEdit: (EntryEntity) -> Unit,
     onDelete: (EntryEntity) -> Unit, onDraft: (String, String) -> Unit
 ) {
@@ -549,7 +552,13 @@ private fun ActionEntryCard(
                 Text(action?.name ?: "已删除动作（历史保留）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("${mode.label}${if (action?.isUnilateral == true) " · 单侧 ×2" else ""}${if (target > 0) " · 计划 $target 组" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("${entries.size}/${target.coerceAtLeast(entries.size)}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(
+                    onClick = onHistory,
+                    modifier = Modifier.testTag("workout-action-history-$actionId")
+                ) { Text("历史") }
+                Text("${entries.size}/${target.coerceAtLeast(entries.size)}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
         }
         entries.forEachIndexed { index, entry ->
             val ss = stages.filter { it.entryId == entry.id }.sortedBy { it.position }

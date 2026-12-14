@@ -40,7 +40,7 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
     val pending by vm.pendingImport.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val immersive = route.startsWith("workout/") || route.startsWith("template/")
+    val immersive = route.startsWith("workout/") || route.startsWith("template/") || route.startsWith("action-history/")
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(vm) {
         while (true) { kotlinx.coroutines.delay(30_000); vm.tick() }
@@ -66,7 +66,7 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
                     composable("home") { HomeScreen(vm, nav) }
                     composable("calendar") { CalendarScreen(vm, nav) }
                     composable("training") { TrainingHubScreen(vm, nav) }
-                    composable("actions") { ActionsScreen(vm) }
+                    composable("actions") { ActionsScreen(vm, nav) }
                     composable("stats") { StatsScreen(vm, nav) }
                     composable("profile") { ProfileScreen(vm, nav) }
                     composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
@@ -74,6 +74,12 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
                     composable("workout/{date}") { back -> WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
                     composable("template-preview/{id}") { back -> TemplatePreviewScreen(vm, nav, back.arguments?.getString("id").orEmpty()) }
                     composable("template/{id}") { back -> TemplateEditorScreen(vm, nav, back.arguments?.getString("id").orEmpty()) }
+                    composable("action-history/{actionId}") { back ->
+                        ActionHistoryScreen(
+                            actionId = back.arguments?.getString("actionId").orEmpty(),
+                            onBack = { nav.popBackStack() }
+                        )
+                    }
                 }
             }
             if (!immersive) {
