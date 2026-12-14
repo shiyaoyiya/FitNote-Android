@@ -27,6 +27,7 @@ import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
+import com.fitnote.app.planexchange.PlanExchangeDialog
 
 private val WEEKDAY_LABELS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -38,6 +39,7 @@ internal fun TrainingPlanEditorPanel(
 ) {
     val savedPlan by vm.plan.collectAsStateWithLifecycle()
     val savedSlots by vm.planSlots.collectAsStateWithLifecycle()
+    var showTextExchange by remember { mutableStateOf(false) }
     val active = remember(templates) {
         templates.filter { it.deletedAt == null }.sortedWith(
             compareBy<TemplateEntity> { it.position }.thenBy { it.id }
@@ -244,5 +246,21 @@ internal fun TrainingPlanEditorPanel(
             ) { Text("保存计划") }
             TextButton(onClick = { restore() }, modifier = Modifier.testTag("plan-restore")) { Text("还原") }
         }
+        TextButton(
+            onClick = { showTextExchange = true },
+            modifier = Modifier.testTag("plan-exchange-open")
+        ) { Text("复制 / 导入计划文本") }
+    }
+    if (showTextExchange) {
+        PlanExchangeDialog(
+            plan = savedPlan,
+            slots = savedSlots,
+            templates = templates,
+            onDismiss = { showTextExchange = false },
+            onConfirm = { importedMode, importedLength, importedSlots ->
+                vm.savePlan(importedMode, importedLength, importedSlots)
+                showTextExchange = false
+            }
+        )
     }
 }
