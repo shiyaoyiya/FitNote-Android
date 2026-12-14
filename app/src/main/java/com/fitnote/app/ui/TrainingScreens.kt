@@ -23,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -556,24 +555,9 @@ private fun ActionEntryCard(
 ) {
     var weight by remember(actionId) { mutableStateOf(initialWeight) }
     var reps by remember(actionId) { mutableStateOf(initialReps) }
-    var weightFocused by remember(actionId) { mutableStateOf(false) }
-    var repsFocused by remember(actionId) { mutableStateOf(false) }
     val weightFocus = remember { FocusRequester() }
     val repsFocus = remember { FocusRequester() }
     val mode = action?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL
-    val suggestion = remember(settings.bubbleFill, comparison.latestSets, entries.size, mode) {
-        if (settings.bubbleFill) {
-            TrainingInputSuggestionRules.forNextSet(
-                latestSets = comparison.latestSets,
-                savedSetCount = entries.size,
-                mode = mode
-            )
-        } else {
-            null
-        }
-    }
-    val showSuggestion = suggestion != null &&
-        ((weightFocused && weight.isBlank()) || (repsFocused && reps.isBlank()))
     if (weight.isNotBlank() || reps.isNotBlank()) LaunchedEffect(weight, reps) { onDraft(weight, reps) }
     Panel(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -619,36 +603,12 @@ private fun ActionEntryCard(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val firstIsWeight = settings.entryOrder != "repsFirst"
-            OutlinedTextField(weight, { weight = it }, Modifier.weight(1f).focusRequester(weightFocus)
-                .onFocusChanged { weightFocused = it.isFocused }.testTag("weight-$actionId"), label = { Text("重量 kg") }, singleLine = true,
+            OutlinedTextField(weight, { weight = it }, Modifier.weight(1f).focusRequester(weightFocus).testTag("weight-$actionId"), label = { Text("重量 kg") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = if (firstIsWeight) ImeAction.Next else ImeAction.Done),
                 keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }, onDone = { onAdd(weight, reps) }))
-            OutlinedTextField(reps, { reps = it }, Modifier.weight(1f).focusRequester(repsFocus)
-                .onFocusChanged { repsFocused = it.isFocused }.testTag("reps-$actionId"), label = { Text("次数") }, singleLine = true,
+            OutlinedTextField(reps, { reps = it }, Modifier.weight(1f).focusRequester(repsFocus).testTag("reps-$actionId"), label = { Text("次数") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = if (firstIsWeight) ImeAction.Done else ImeAction.Next),
                 keyboardActions = KeyboardActions(onDone = { onAdd(weight, reps) }, onNext = { weightFocus.requestFocus() }))
-        }
-        if (showSuggestion) {
-            val currentSuggestion = checkNotNull(suggestion)
-            Surface(
-                onClick = {
-                    if (weight.isBlank()) weight = currentSuggestion.weightText
-                    if (reps.isBlank()) reps = currentSuggestion.repsText
-                    weightFocused = false
-                    repsFocused = false
-                },
-                modifier = Modifier.fillMaxWidth().testTag("workout-suggestion-$actionId"),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Text(
-                    currentSuggestion.label,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { onAdd(weight, reps); if (settings.autoFill) { reps = reps }; weight = if (settings.autoFill) weight else "" }, Modifier.weight(1f).testTag("confirm-$actionId")) { Text("确认本组") }

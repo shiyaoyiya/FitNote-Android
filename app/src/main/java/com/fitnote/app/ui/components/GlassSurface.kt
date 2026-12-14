@@ -21,12 +21,10 @@ fun GlassSurface(
     shape: Shape = RoundedCornerShape(30.dp),
     tint: Color = Color.Transparent,
     reduced: Boolean = false,
-    liquid: Boolean = true,
-    fallbackTint: Color = tint,
     content: @Composable BoxScope.() -> Unit
 ) {
-    if (reduced || !liquid) {
-        Box(modifier = modifier.background(fallbackTint, shape), content = content)
+    if (reduced) {
+        Box(modifier = modifier.background(tint, shape), content = content)
         return
     }
     Box(
