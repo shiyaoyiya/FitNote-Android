@@ -22,14 +22,21 @@ import com.fitnote.app.domain.Analytics
 @Composable
 fun ActionsScreen(vm: FitNoteViewModel) {
     val actions by vm.actions.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
+    val subcategories by vm.subcategories.collectAsStateWithLifecycle()
+    val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
+    val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("全部") }
     var editing by remember { mutableStateOf<ActionEntity?>(null) }
     var creating by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     val current = actions.filter { !it.archived && it.deletedAt == null }
+    val categoryIds = (categories.sortedBy { it.position }.map { it.id } + Analytics.partNames.keys).distinct()
+    val categoryLabels = Analytics.partNames + categories.associate { it.id to it.name }
     val shown = current.filter { a ->
-        (category == "全部" || a.categories.split('|').contains(category)) &&
+        (category == "全部" || a.categories.split('|').contains(category) ||
+            actionCategories.any { it.actionId == a.id && it.categoryId == category }) &&
             (query.isBlank() || a.name.contains(query.trim(), ignoreCase = true) || a.categoryName.contains(query.trim(), ignoreCase = true))
     }
     Column(Modifier.fillMaxSize()) {
@@ -38,8 +45,8 @@ fun ActionsScreen(vm: FitNoteViewModel) {
         })
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), label = { Text("搜索动作或部位") }, singleLine = true)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            (listOf("全部") + Analytics.partNames.keys).forEach { c ->
-                FilterChip(category == c, { category = c }, label = { Text(if (c == "全部") c else Analytics.partNames[c] ?: c) })
+            (listOf("全部") + categoryIds).forEach { c ->
+                FilterChip(category == c, { category = c }, label = { Text(if (c == "全部") c else categoryLabels[c] ?: c) })
             }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -49,7 +56,10 @@ fun ActionsScreen(vm: FitNoteViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(action.name, fontWeight = FontWeight.Bold)
-                            Text((action.categories.split('|').filter { it.isNotBlank() }.joinToString(" · ") { Analytics.partNames[it] ?: it }).ifBlank { "未分类" } +
+                            val categoryText = action.categories.split('|').filter { it.isNotBlank() }.joinToString(" · ") { categoryLabels[it] ?: it }.ifBlank { "未分类" }
+                            val selectedSubcategoryIds = actionSubcategories.filter { it.actionId == action.id }.map { it.subcategoryId }.toSet()
+                            val subcategoryText = subcategories.filter { it.id in selectedSubcategoryIds }.joinToString(" · ") { it.name }
+                            Text(categoryText + (if (subcategoryText.isNotBlank()) " / $subcategoryText" else "") +
                                 " · ${runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrDefault(BodyweightMode.EXTERNAL).label}" +
                                 if (action.isUnilateral) " · 单侧" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

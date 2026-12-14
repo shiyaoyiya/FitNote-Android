@@ -12,9 +12,11 @@ import androidx.room.RoomDatabase
         EntryEntity::class, StageEntity::class, BodyProfileEntity::class,
         WeightRecordEntity::class, AnniversaryEntity::class, PlanEntity::class,
         PlanSlotEntity::class, BackupRecordEntity::class, TrainingDraftEntity::class,
-        RestTimerEntity::class
+        RestTimerEntity::class, CategoryEntity::class, SubcategoryEntity::class,
+        ActionCategoryEntity::class, ActionSubcategoryEntity::class, TrainingPreferencesEntity::class,
+        StatConfigEntity::class, StatBaselineEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -25,7 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, AppDatabase::class.java, "fitnote.db"
-            ).build().also { instance = it }
+            ).addMigrations(FitNoteMigrations.MIGRATION_1_2).build().also { instance = it }
         }
     }
 }

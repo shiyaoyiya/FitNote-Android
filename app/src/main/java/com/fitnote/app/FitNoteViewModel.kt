@@ -41,14 +41,28 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val planSlots = dao.observePlanSlots().cached(emptyList())
     val backupRecords = dao.observeBackupRecords().cached(emptyList())
     val timer = dao.observeTimer().cached(null)
-    val settings = settingsStore.settings.cached(ThemeSettings())
+    val preferences = dao.observePreferences().cached(TrainingPreferencesEntity())
+    val settings = preferences.map { (it ?: TrainingPreferencesEntity()).toThemeSettings() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ThemeSettings())
+    val categories = dao.observeCategories().cached(emptyList())
+    val subcategories = dao.observeSubcategories().cached(emptyList())
+    val actionCategories = dao.observeActionCategories().cached(emptyList())
+    val actionSubcategories = dao.observeActionSubcategories().cached(emptyList())
+    val statConfig = dao.observeStatConfig().cached(null)
+    val statBaselines = dao.observeStatBaselines().cached(emptyList())
 
     val pendingImport = MutableStateFlow<ParsedBackup?>(null)
     val busy = MutableStateFlow(false)
     val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { reconcileSessions() }
+        viewModelScope.launch(Dispatchers.IO) {
+            val legacySettings = settingsStore.settings.first().toEntity()
+            db.withTransaction {
+                if (dao.preferences() == null) dao.putPreferences(legacySettings)
+            }
+            reconcileSessions()
+        }
     }
 
     private fun notify(text: String) { message.tryEmit(text) }
@@ -71,9 +85,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         busy.value = true
         try {
             gateway.restore(parsed, overwrite)
-            if (overwrite) parsed.legacyDarkTheme?.let { settingsStore.inheritLegacyTheme(it) }
             pendingImport.value = null
-            notify("已${if (overwrite) "覆盖恢复" else "合并"}：${parsed.summary.days} 个训练日、${parsed.summary.entries} 条组记录")
+            notify("已${if (overwrite) "覆盖恢复" else "合并"}：${parsed.summary.days} 个有效日（文件共 ${parsed.summary.rawDayKeys} 个日期键）、${parsed.summary.entries} 条组记录")
             reconcileSessions()
         } catch (e: Exception) { notify("导入失败，原有数据未改变：${e.message ?: "写入错误"}") }
         finally { busy.value = false }
@@ -97,9 +110,11 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSettings(transform: (ThemeSettings) -> ThemeSettings) = viewModelScope.launch {
-        settingsStore.update(transform)
+        val current = (dao.preferences() ?: TrainingPreferencesEntity()).toThemeSettings()
+        val next = transform(current)
+        settingsStore.update { next }
+        dao.putPreferences(next.toEntity())
     }
-    suspend fun inheritTheme(isDark: Boolean) = settingsStore.inheritLegacyTheme(isDark)
 
     fun addOrUpdateAction(
         id: String?, name: String, categories: String, subcategories: String,
@@ -242,9 +257,32 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) = viewModelScope.launch(Dispatchers.IO) {
         if (slots.isEmpty()) { notify("请至少安排一个训练日"); return@launch }
+        val canonicalMode = if (mode == "weekly" || mode == "week") "weekly" else "cycle"
         db.withTransaction {
-            dao.putPlan(PlanEntity(mode = mode, cycleLength = if (mode == "weekly") 7 else cycleLength.coerceAtLeast(1)))
-            dao.clearPlanSlots(); dao.putPlanSlots(slots.map { PlanSlotEntity(it.first, it.second) })
+            val current = dao.plan()
+            val count = if (canonicalMode == "weekly") 7 else maxOf(cycleLength, (slots.maxOfOrNull { it.first } ?: 0) + 1).coerceAtLeast(1)
+            val chosen = slots.toMap().filterKeys { it in 0 until count }
+            val templateNames = dao.templates().associate { it.id to it.name }
+            val previous = dao.planSlots().filter { it.mode == canonicalMode }.associateBy { it.dayIndex }
+            dao.putPlan(
+                (current ?: PlanEntity()).copy(
+                    enabled = true,
+                    mode = canonicalMode,
+                    cycleLength = if (canonicalMode == "cycle") count else current?.cycleLength ?: 3
+                )
+            )
+            dao.clearPlanSlots(canonicalMode)
+            dao.putPlanSlots((0 until count).map { index ->
+                val templateId = chosen[index]
+                PlanSlotEntity(
+                    mode = canonicalMode,
+                    dayIndex = index,
+                    position = index,
+                    enabled = templateId != null,
+                    templateId = templateId,
+                    templateName = templateId?.let { templateNames[it] ?: previous[index]?.templateName } ?: ""
+                )
+            })
         }
         notify("分化计划已保存")
     }
@@ -306,12 +344,13 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun suggestedTemplateIndex(): Int? {
-        val now = System.currentTimeMillis()
         val activeTemplates = templates.value.filter { it.deletedAt == null }
-        val slots = planSlots.value.filter { slot -> activeTemplates.any { it.id == slot.templateId } }
+        val p = plan.value?.takeIf { it.enabled } ?: return null
+        val slots = planSlots.value.filter { slot ->
+            slot.mode == p.mode && slot.enabled && activeTemplates.any { it.id == slot.templateId }
+        }
         if (slots.isEmpty()) return null
-        val p = plan.value
-        if (p?.mode == "weekly") {
+        if (p.mode == "weekly") {
             val weekday = LocalDate.now().dayOfWeek.value - 1
             val slot = slots.firstOrNull { it.dayIndex == weekday } ?: return null
             return activeTemplates.indexOfFirst { it.id == slot.templateId }.takeIf { it >= 0 }
@@ -320,8 +359,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         val completedDates = days.value.filter { d ->
             !d.isRestDay && (d.finishedAt != null || resolve(d.date, d).state == SessionState.COMPLETED) && entries.value.any { it.date == d.date }
         }.map { it.date }.distinct().sorted()
-        val index = if (completedDates.isEmpty()) 0 else completedDates.size % (p?.cycleLength ?: ordered.size).coerceAtLeast(ordered.size)
-        val slot = ordered.firstOrNull { it.dayIndex == index } ?: ordered[index % ordered.size]
+        val index = if (completedDates.isEmpty()) 0 else completedDates.size % p.cycleLength.coerceAtLeast(1)
+        val slot = ordered.firstOrNull { it.dayIndex == index } ?: return null
         return activeTemplates.indexOfFirst { it.id == slot.templateId }.takeIf { it >= 0 }
     }
 }

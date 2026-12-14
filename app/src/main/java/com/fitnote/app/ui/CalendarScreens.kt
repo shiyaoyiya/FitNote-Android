@@ -46,7 +46,12 @@ fun HomeScreen(vm: FitNoteViewModel, nav: NavController) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("今日训练", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                        Text(day?.let { d -> vm.dayTemplates.value.firstOrNull { it.date == d.date }?.name ?: if (d.isRestDay) "休息日" else "自由训练" } ?: suggested?.name ?: "选择一个模板开始",
+                        Text(day?.let { d ->
+                            if (d.isRestDay) listOf("休息日", d.restReason).filter { it.isNotBlank() }.joinToString(" · ")
+                            else vm.dayTemplates.value.firstOrNull { it.date == d.date }?.let { snap ->
+                                if (snap.isAerobic) "${snap.name} · ${formatNumber(snap.aerobicMinutes ?: 0.0)} 分钟" else snap.name
+                            } ?: "自由训练"
+                        } ?: suggested?.name ?: "选择一个模板开始",
                             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("${stateLabel(resolution.state)} · 已记录 $todayEntries 组", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -196,7 +201,12 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle(date, day?.let { stateLabel(vm.resolve(date, it).state) } ?: "无记录", action = { TextButton(onClick = { nav.navigate("workout/$date") }) { Text("录入 / 编辑") } })
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (day?.isRestDay == true) Panel { Text("主动休息日", fontWeight = FontWeight.Bold); Text("不计入训练容量。") }
+            if (day?.isRestDay == true) Panel {
+                Text("主动休息日", fontWeight = FontWeight.Bold)
+                if (day.restReason.isNotBlank()) Text("休息理由：${day.restReason}")
+                if (day.color.isNotBlank()) Text("颜色：${day.color}", style = MaterialTheme.typography.bodySmall)
+                Text("不计入训练容量。")
+            }
             if (day == null && snaps.isEmpty()) EmptyHint("这一天没有训练或休息记录。")
             snaps.forEach { snap ->
                 Panel(Modifier.fillMaxWidth()) {
@@ -204,8 +214,9 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                         Box(Modifier.size(12.dp).background(colorFromHex(snap.color), CircleShape)); Spacer(Modifier.width(8.dp))
                         Text(snap.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
+                    if (snap.isAerobic) Text("有氧 · ${formatNumber(snap.aerobicMinutes ?: 0.0)} 分钟", color = MaterialTheme.colorScheme.primary)
                     val planned = dayActions.filter { it.date == date && it.templateId == snap.id }.sortedBy { it.position }
-                    if (planned.isEmpty()) Text("没有记录动作", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!snap.isAerobic && planned.isEmpty()) Text("没有记录动作", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     planned.forEach { plan ->
                         val action = actions.firstOrNull { it.id == plan.actionId }
                         val actionEntries = entries.filter { it.date == date && it.actionId == plan.actionId && !it.isPlaceholder }

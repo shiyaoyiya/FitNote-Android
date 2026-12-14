@@ -119,6 +119,8 @@ private fun PartStats(
     actions: List<com.fitnote.app.data.ActionEntity>
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val statConfig by vm.statConfig.collectAsStateWithLifecycle()
+    val statBaselines by vm.statBaselines.collectAsStateWithLifecycle()
     val saved = remember(settings.partBaselines) {
         settings.partBaselines.split(',').mapNotNull { pair -> val p = pair.split('='); if (p.size == 2) p[0] to (p[1].toDoubleOrNull() ?: 0.0) else null }.toMap()
     }
@@ -127,6 +129,23 @@ private fun PartStats(
     val items = remember(entries, stages, actions, parsed) { Analytics.partAssessments(entries, stages, actions, LocalDate.now(), parsed) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("十四天窗口内的训练负荷，与自定义或自适应基线比较。这里只反映训练分布，不用于诊断健康状态。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        statConfig?.let { config ->
+            Panel(Modifier.fillMaxWidth()) {
+                Text("原版训练基线（组 / 周）", fontWeight = FontWeight.SemiBold)
+                Text(if (config.adaptive) "自适应基线：开启" else "固定周区间", color = MaterialTheme.colorScheme.primary)
+                statBaselines.forEach { baseline ->
+                    val labels = mapOf(
+                        "chest" to "胸部", "back" to "背部", "legs" to "腿部", "glutes" to "臀部",
+                        "front_delt" to "前束", "side_delt" to "中束", "rear_delt" to "后束",
+                        "biceps" to "二头", "triceps" to "三头"
+                    )
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(labels[baseline.bodyPartId] ?: baseline.bodyPartId, Modifier.weight(1f))
+                        Text("${formatNumber(baseline.low)} ~ ${formatNumber(baseline.high)}")
+                    }
+                }
+            }
+        }
         if (items.any { it.loadKg > 0 }) {
             Panel(Modifier.fillMaxWidth()) {
                 Text("近 14 天部位负荷", fontWeight = FontWeight.SemiBold)

@@ -1,0 +1,64 @@
+package com.fitnote.app.data
+
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+object FitNoteMigrations {
+    val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE days ADD COLUMN restReason TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE day_templates ADD COLUMN aerobicMinutes REAL")
+            db.execSQL("ALTER TABLE plans ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE plans ADD COLUMN startOffset INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE plans ADD COLUMN lastActiveDate TEXT NOT NULL DEFAULT ''")
+
+            db.execSQL(
+                "CREATE TABLE plan_slots_v2 (mode TEXT NOT NULL, dayIndex INTEGER NOT NULL, " +
+                    "position INTEGER NOT NULL, enabled INTEGER NOT NULL, templateId TEXT, templateName TEXT NOT NULL, " +
+                    "PRIMARY KEY(mode, dayIndex))"
+            )
+            db.execSQL(
+                "INSERT OR REPLACE INTO plan_slots_v2(mode, dayIndex, position, enabled, templateId, templateName) " +
+                    "SELECT COALESCE((SELECT CASE WHEN mode IN ('week', 'weekly') THEN 'weekly' ELSE 'cycle' END " +
+                    "FROM plans WHERE id=1), 'cycle'), plan_slots.dayIndex, plan_slots.dayIndex, 1, plan_slots.templateId, " +
+                    "COALESCE((SELECT name FROM templates WHERE id=plan_slots.templateId), '') FROM plan_slots"
+            )
+            db.execSQL("DROP TABLE plan_slots")
+            db.execSQL("ALTER TABLE plan_slots_v2 RENAME TO plan_slots")
+
+            db.execSQL(
+                "CREATE TABLE categories (id TEXT NOT NULL, name TEXT NOT NULL, isDefault INTEGER NOT NULL, " +
+                    "position INTEGER NOT NULL, PRIMARY KEY(id))"
+            )
+            db.execSQL(
+                "CREATE TABLE subcategories (categoryId TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, " +
+                    "position INTEGER NOT NULL, PRIMARY KEY(categoryId, id))"
+            )
+            db.execSQL(
+                "CREATE TABLE action_categories (actionId TEXT NOT NULL, categoryId TEXT NOT NULL, " +
+                    "PRIMARY KEY(actionId, categoryId))"
+            )
+            db.execSQL(
+                "CREATE TABLE action_subcategories (actionId TEXT NOT NULL, categoryId TEXT NOT NULL, " +
+                    "subcategoryId TEXT NOT NULL, PRIMARY KEY(actionId, categoryId, subcategoryId))"
+            )
+            db.execSQL(
+                "CREATE TABLE training_preferences (id INTEGER NOT NULL, themeMode TEXT NOT NULL, " +
+                    "defaultRestSeconds INTEGER NOT NULL DEFAULT 90, autoFill INTEGER NOT NULL DEFAULT 1, " +
+                    "entryOrder TEXT NOT NULL, showTodayEntry INTEGER NOT NULL DEFAULT 1, " +
+                    "glassAutoDegrade INTEGER NOT NULL DEFAULT 1, bubbleFill INTEGER NOT NULL DEFAULT 1, " +
+                    "liquidGlassEnabled INTEGER NOT NULL DEFAULT 0, idleMinutes INTEGER NOT NULL DEFAULT 90, " +
+                    "partBaselines TEXT NOT NULL DEFAULT '', " +
+                    "PRIMARY KEY(id))"
+            )
+            db.execSQL(
+                "CREATE TABLE stat_config (id INTEGER NOT NULL, adaptive INTEGER NOT NULL, " +
+                    "sourceVersion INTEGER NOT NULL, PRIMARY KEY(id))"
+            )
+            db.execSQL(
+                "CREATE TABLE stat_baselines (bodyPartId TEXT NOT NULL, low REAL NOT NULL, high REAL NOT NULL, " +
+                    "PRIMARY KEY(bodyPartId))"
+            )
+        }
+    }
+}

@@ -43,10 +43,32 @@ class BackupFormatTest {
         }
     }
 
+    @Test fun `supported sections with damaged container types fail instead of silently dropping data`() {
+        val damaged = listOf(
+            """{"version":"1.0","data":{"fitness_categories":{}}}""",
+            """{"version":"1.0","data":{"fitness_actions":"卧推"}}""",
+            """{"version":"1.0","data":{"fitness_day_settings":[]}}""",
+            """{"version":"1.0","data":{"fitness_day_settings":{"splitPlan":"cycle"}}}""",
+            """{"version":"1.0","data":{"training_stat_config":"{broken"}}"""
+        )
+        damaged.forEach { assertTrue(runCatching { BackupFormat.parse(it) }.isFailure) }
+    }
+
+    @Test fun `string encoded original stat config is normalized into weekly ranges`() {
+        val text = """{"version":"1.0","data":{"training_stat_config":"{\"adaptive\":true,\"customRanges\":{\"legs\":{\"low\":21,\"high\":9}}}"}}"""
+        val parsed = BackupFormat.parse(text)
+        val config = requireNotNull(parsed.statConfig)
+        assertTrue(config.adaptive)
+        assertEquals(1, config.sourceVersion)
+        assertEquals(5.0, parsed.statBaselines.single { it.bodyPartId == "legs" }.low, 0.0)
+        assertEquals(11.0, parsed.statBaselines.single { it.bodyPartId == "legs" }.high, 0.0)
+    }
+
     @Test fun `synthetic 400-day compatibility baseline round trips counts`() {
         val original = syntheticBaseline()
         val first = BackupFormat.parse(original)
-        assertEquals(400, first.summary.days)
+        assertEquals(400, first.summary.rawDayKeys)
+        assertEquals(393, first.summary.days)
         assertEquals(80, first.summary.actions)
         assertEquals(3, first.summary.templates)
         assertEquals(9068, first.summary.entries)
@@ -57,6 +79,8 @@ class BackupFormatTest {
         val exported = BackupFormat.export(first.actions, first.templates, first.templateActions, first.days, first.dayTemplates, first.dayActions,
             first.entries, first.stages, null, emptyList(), emptyList())
         val second = BackupFormat.parse(exported)
+        assertEquals(393, second.summary.rawDayKeys)
+        assertEquals(393, second.summary.days)
         assertEquals(first.summary.days, second.summary.days)
         assertEquals(first.summary.actions, second.summary.actions)
         assertEquals(first.summary.entries, second.summary.entries)
@@ -68,14 +92,39 @@ class BackupFormatTest {
         val path = System.getenv("FITNOTE_REAL_BACKUP") ?: return
         val parsed = BackupFormat.parse(File(path).readText())
         assertNotNull(parsed)
+        assertEquals(400, parsed.summary.rawDayKeys)
         assertEquals(393, parsed.summary.days)
         assertEquals(80, parsed.summary.actions)
         assertEquals(3, parsed.summary.templates)
         assertEquals(9068, parsed.summary.entries)
         assertEquals(3282, parsed.summary.stages)
-        assertEquals(41, parsed.dayTemplates.map { it.name }.distinct().size)
+        assertEquals(40, parsed.dayTemplates.map { it.name }.distinct().size)
+        assertEquals(5, parsed.days.count { it.isRestDay && it.restReason.isNotBlank() })
         assertEquals(5, parsed.summary.archivedActions)
         assertEquals(7, parsed.summary.ignoredEmptyDays)
+        assertEquals(6, parsed.categories.size)
+        assertEquals(16, parsed.subcategories.size)
+        assertNotNull(parsed.preferences)
+        assertTrue(parsed.plan!!.enabled)
+        assertEquals(3, parsed.planSlots.count { it.mode == "cycle" })
+        assertEquals(7, parsed.planSlots.count { it.mode == "weekly" })
+        assertEquals(null, parsed.statConfig)
+        val exported = BackupFormat.export(
+            parsed.actions, parsed.templates, parsed.templateActions, parsed.days, parsed.dayTemplates,
+            parsed.dayActions, parsed.entries, parsed.stages, parsed.profile, parsed.weights, parsed.anniversaries,
+            preferences = parsed.preferences, categories = parsed.categories, subcategories = parsed.subcategories,
+            actionCategories = parsed.actionCategories, actionSubcategories = parsed.actionSubcategories,
+            plan = parsed.plan, planSlots = parsed.planSlots, statConfig = parsed.statConfig, statBaselines = parsed.statBaselines
+        )
+        val roundTrip = BackupFormat.parse(exported)
+        assertEquals(393, roundTrip.summary.rawDayKeys)
+        assertEquals(393, roundTrip.summary.days)
+        assertEquals(parsed.preferences, roundTrip.preferences)
+        assertEquals(parsed.categories, roundTrip.categories)
+        assertEquals(parsed.subcategories, roundTrip.subcategories)
+        assertEquals(parsed.planSlots, roundTrip.planSlots)
+        assertEquals(parsed.days, roundTrip.days)
+        assertEquals(parsed.dayTemplates, roundTrip.dayTemplates)
     }
 
     @Test fun `exported template summaries are recomputed from linked group facts`() {
@@ -104,6 +153,160 @@ class BackupFormatTest {
         assertNotNull(parsed.profile)
     }
 
+    @Test fun `string encoded original profile imports body facts without touching personal data fixtures`() {
+        val text = """{"version":"1.0","data":{"fitness_user_profile":"{\"gender\":\"female\",\"birthDate\":\"1990-06\",\"height\":165,\"weight\":55,\"activityFactor\":1.55,\"weightHistory\":[{\"date\":\"2026-12-01\",\"weight\":55}]}"}}"""
+        val parsed = BackupFormat.parse(text)
+        val profile = requireNotNull(parsed.profile)
+        assertEquals("female", profile.gender)
+        assertEquals("1990-06", profile.birthYearMonth)
+        assertEquals(165.0, profile.heightCm, 0.0)
+        assertEquals(listOf("2026-12-01" to 55.0), parsed.weights.map { it.date to it.weightKg })
+    }
+
+    @Test fun `supported original documents become native facts and survive canonical round trip`() {
+        val original = """
+            {"version":"1.0","backupType":"full","data":{
+              "fitness_categories":[
+                {"id":"chest","name":"胸部","isDefault":true,"order":0,"subcategories":[{"id":"upper","name":"上胸"}]},
+                {"id":"custom_back","name":"背肌","isDefault":false,"order":9,"subcategories":[]}
+              ],
+              "fitness_actions":[
+                {"id":"bench","name":"卧推","categories":["chest"],"subcategories":{"chest":["upper"]},"categoryName":"胸部","bodyweightMode":"external"},
+                {"id":"row","name":"划船","categories":["custom_back"],"subcategories":{},"bodyweightMode":"external"}
+              ],
+              "fitness_templates":[
+                {"id":"t1","name":"胸日","color":"#111111","actions":["卧推"],"actionSets":{"卧推":2}},
+                {"id":"t2","name":"背日","color":"#222222","actions":["划船"],"actionSets":{"划船":3}}
+              ],
+              "fitness_day_settings":{
+                "isDarkMode":false,"autoFillData":true,"bubbleFill":false,"weightFirst":true,
+                "idleMinutes":60,"todayTrainBtnVisible":false,"liquidGlassEnabled":true,
+                "autoStartTimer":true,"heavyTimerDuration":180,"lightTimerDuration":120,
+                "splitPlan":{
+                  "enabled":true,"mode":"cycle","startOffset":1,"lastActiveDate":"2026-12-12",
+                  "cycleDays":[{"template":"胸日","enabled":true},{"template":null,"enabled":false},{"template":"背日","enabled":true}],
+                  "weekPlan":[
+                    {"template":"胸日","enabled":true},{"template":null,"enabled":false},{"template":null,"enabled":false},
+                    {"template":"背日","enabled":true},{"template":null,"enabled":false},{"template":null,"enabled":false},{"template":null,"enabled":false}
+                  ]
+                }
+              },
+              "training_stat_config":{
+                "adaptive":true,
+                "customRanges":{"chest":{"low":20,"high":40},"back":{"low":30,"high":20}}
+              },
+              "fitness_daydata":{
+                "2026-12-10":{
+                  "color":"#ABCDEF","isRestDay":true,
+                  "templates":{"腿伤休整":{"totalWeight":0,"actionWeights":{}}}
+                },
+                "2026-12-11":{
+                  "color":"#AABBCC",
+                  "templates":{"慢跑":{"color":"#CCAA00","isAerobic":true,"totalWeight":35,"actionWeights":{}}},
+                  "entries":{}
+                },
+                "2026-12-12":{
+                  "color":"#123456",
+                  "templates":{"胸日":{
+                    "color":"#123456","actionOrder":["卧推"],"actionSets":{"卧推":2},
+                    "actionWeights":{"卧推":9999},"totalWeight":9999
+                  }},
+                  "entries":{"卧推":[{"type":"normal","stages":[{"reps":8,"weight":50}]}]}
+                },
+                "2026-12-13":{"heartRate":[120],"durationSec":600}
+              }
+            }}
+        """.trimIndent()
+
+        val parsed = BackupFormat.parse(original)
+        assertEquals(4, parsed.summary.rawDayKeys)
+        assertEquals(3, parsed.summary.days)
+        assertEquals(1, parsed.summary.ignoredEmptyDays)
+        assertEquals(listOf("chest", "custom_back"), parsed.categories.map { it.id })
+        assertEquals(listOf("upper"), parsed.subcategories.filter { it.categoryId == "chest" }.map { it.id })
+        assertEquals(listOf("chest"), parsed.actionCategories.filter { it.actionId == "a:bench" }.map { it.categoryId })
+        assertEquals(listOf("upper"), parsed.actionSubcategories.filter { it.actionId == "a:bench" }.map { it.subcategoryId })
+        assertEquals(
+            listOf("heartRate", "durationSec", "autoStartTimer", "heavyTimerDuration", "lightTimerDuration"),
+            parsed.summary.ignoredLegacyFields
+        )
+
+        val preferences = requireNotNull(parsed.preferences)
+        assertEquals("light", preferences.themeMode)
+        assertTrue(preferences.autoFill)
+        assertFalse(preferences.bubbleFill)
+        assertEquals("repsFirst", preferences.entryOrder)
+        assertEquals(60, preferences.idleMinutes)
+        assertFalse(preferences.showTodayEntry)
+        assertTrue(preferences.liquidGlassEnabled)
+
+        val plan = requireNotNull(parsed.plan)
+        assertTrue(plan.enabled)
+        assertEquals("cycle", plan.mode)
+        assertEquals(1, plan.startOffset)
+        assertEquals("2026-12-12", plan.lastActiveDate)
+        assertEquals(3, parsed.planSlots.count { it.mode == "cycle" })
+        assertEquals(7, parsed.planSlots.count { it.mode == "weekly" })
+        assertEquals(parsed.templates.single { it.name == "胸日" }.id,
+            parsed.planSlots.single { it.mode == "cycle" && it.dayIndex == 0 }.templateId)
+        assertFalse(parsed.planSlots.single { it.mode == "cycle" && it.dayIndex == 1 }.enabled)
+
+        val stat = requireNotNull(parsed.statConfig)
+        assertTrue(stat.adaptive)
+        assertEquals(10.0, parsed.statBaselines.single { it.bodyPartId == "chest" }.low, 0.0)
+        assertEquals(20.0, parsed.statBaselines.single { it.bodyPartId == "chest" }.high, 0.0)
+        assertEquals(10.0, parsed.statBaselines.single { it.bodyPartId == "back" }.low, 0.0)
+        assertEquals(15.0, parsed.statBaselines.single { it.bodyPartId == "back" }.high, 0.0)
+
+        assertEquals("腿伤休整", parsed.days.single { it.date == "2026-12-10" }.restReason)
+        assertEquals("#ABCDEF", parsed.days.single { it.date == "2026-12-10" }.color)
+        assertEquals(35.0, parsed.dayTemplates.single { it.date == "2026-12-11" }.aerobicMinutes!!, 0.0)
+        assertEquals("#CCAA00", parsed.dayTemplates.single { it.date == "2026-12-11" }.color)
+
+        val exported = BackupFormat.export(
+            parsed.actions, parsed.templates, parsed.templateActions, parsed.days, parsed.dayTemplates,
+            parsed.dayActions, parsed.entries, parsed.stages, parsed.profile, parsed.weights, parsed.anniversaries,
+            preferences = parsed.preferences, categories = parsed.categories, subcategories = parsed.subcategories,
+            actionCategories = parsed.actionCategories, actionSubcategories = parsed.actionSubcategories,
+            plan = parsed.plan, planSlots = parsed.planSlots, statConfig = parsed.statConfig, statBaselines = parsed.statBaselines
+        )
+        val exportedRoot = JsonParser.parseString(exported).asJsonObject
+        val data = exportedRoot.getAsJsonObject("data")
+        assertEquals("上胸", data.getAsJsonArray("fitness_categories").get(0).asJsonObject
+            .getAsJsonArray("subcategories").get(0).asJsonObject.get("name").asString)
+        assertEquals("upper", data.getAsJsonArray("fitness_actions").first { it.asJsonObject.get("name").asString == "卧推" }
+            .asJsonObject.getAsJsonObject("subcategories").getAsJsonArray("chest").get(0).asString)
+        val settings = data.getAsJsonObject("fitness_day_settings")
+        assertFalse(settings.has("autoStartTimer"))
+        assertFalse(settings.has("heavyTimerDuration"))
+        assertFalse(settings.has("lightTimerDuration"))
+        assertEquals("背日", settings.getAsJsonObject("splitPlan").getAsJsonArray("cycleDays").get(2)
+            .asJsonObject.get("template").asString)
+        assertEquals("背日", settings.getAsJsonObject("splitPlan").getAsJsonArray("weekPlan").get(3)
+            .asJsonObject.get("template").asString)
+        val statJson = data.getAsJsonObject("training_stat_config")
+        assertEquals(2, statJson.get("version").asInt)
+        assertEquals(10.0, statJson.getAsJsonObject("customRanges").getAsJsonObject("chest").get("low").asDouble, 0.0)
+        val rest = data.getAsJsonObject("fitness_daydata").getAsJsonObject("2026-12-10")
+        assertTrue(rest.getAsJsonObject("templates").has("腿伤休整"))
+        val aerobic = data.getAsJsonObject("fitness_daydata").getAsJsonObject("2026-12-11")
+            .getAsJsonObject("templates").getAsJsonObject("慢跑")
+        assertTrue(aerobic.get("isAerobic").asBoolean)
+        assertEquals(35.0, aerobic.get("totalWeight").asDouble, 0.0)
+        val strength = data.getAsJsonObject("fitness_daydata").getAsJsonObject("2026-12-12")
+            .getAsJsonObject("templates").getAsJsonObject("胸日")
+        assertEquals(400.0, strength.get("totalWeight").asDouble, 0.0)
+        assertEquals(400.0, strength.getAsJsonObject("actionWeights").get("卧推").asDouble, 0.0)
+
+        val second = BackupFormat.parse(exported)
+        assertEquals(parsed.preferences, second.preferences)
+        assertEquals(parsed.categories, second.categories)
+        assertEquals(parsed.planSlots, second.planSlots)
+        assertEquals(parsed.statBaselines, second.statBaselines)
+        assertEquals(parsed.days, second.days)
+        assertEquals(parsed.dayTemplates, second.dayTemplates)
+    }
+
     private fun syntheticBaseline(): String {
         val actions = JsonArray()
         repeat(80) { i ->
@@ -125,12 +328,12 @@ class BackupFormatTest {
         val daydata = JsonObject()
         var global = 0
         val today = LocalDate.of(2024, 1, 1)
-        repeat(400) { d ->
+        repeat(393) { d ->
             val date = today.plusDays(d.toLong()).toString()
             val entries = JsonObject()
             val order = JsonArray()
             val sets = JsonObject()
-            val count = if (d < 268) 23 else 22
+            val count = if (d < 29) 24 else 23
             repeat(count) { local ->
                 val actionName = when {
                     global < 5 -> "缺失动作 $global"

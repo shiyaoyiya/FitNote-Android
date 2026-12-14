@@ -120,11 +120,14 @@ private fun ImportDialog(vm: FitNoteViewModel) {
     val value = p ?: return
     AlertDialog(onDismissRequest = vm::cancelImport, title = { Text("确认导入这份备份？") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("训练日 ${value.summary.days} · 当前动作 ${value.summary.actions} · 模板 ${value.summary.templates}")
+            Text("文件日期键 ${value.summary.rawDayKeys} · 有效日 ${value.summary.days}")
+            Text("当前动作 ${value.summary.actions} · 模板 ${value.summary.templates}")
             Text("组记录 ${value.summary.entries} · 阶段 ${value.summary.stages} · 历史归档动作 ${value.summary.archivedActions}")
-            if (value.summary.ignoredEmptyDays > 0) Text("将忽略 ${value.summary.ignoredEmptyDays} 个只含已下线字段的日期。", color = MaterialTheme.colorScheme.primary)
+            if (value.summary.ignoredEmptyDays > 0) {
+                Text("忽略 ${value.summary.ignoredEmptyDays} 个只有废弃字段或没有训练事实的日期；它们不计入有效日。", color = MaterialTheme.colorScheme.primary)
+            }
             if (value.summary.ignoredLegacyFields.isNotEmpty()) Text("已下线的旧字段不会恢复：${value.summary.ignoredLegacyFields.joinToString().take(120)}")
-            Text("覆盖恢复会替换本机训练数据；合并按日期以文件为准，保留文件外的本机日期。")
+            Text("覆盖会一次替换本机训练及其兼容资料；合并按日期覆盖同一天，保留文件外日期，并合并分类。训练偏好、计划与统计基线有值时以文件为准。")
         }
     }, confirmButton = {
         Row {

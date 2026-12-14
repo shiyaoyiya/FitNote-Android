@@ -18,21 +18,42 @@ data class ParsedBackup(
     val weights: List<WeightRecordEntity>,
     val anniversaries: List<AnniversaryEntity>,
     val legacyDarkTheme: Boolean?,
-    val summary: BackupSummary
+    val summary: BackupSummary,
+    val preferences: TrainingPreferencesEntity? = null,
+    val categories: List<CategoryEntity> = emptyList(),
+    val subcategories: List<SubcategoryEntity> = emptyList(),
+    val actionCategories: List<ActionCategoryEntity> = emptyList(),
+    val actionSubcategories: List<ActionSubcategoryEntity> = emptyList(),
+    val plan: PlanEntity? = null,
+    val planSlots: List<PlanSlotEntity> = emptyList(),
+    val statConfig: StatConfigEntity? = null,
+    val statBaselines: List<StatBaselineEntity> = emptyList()
 )
 
 object BackupFormat {
     private val gson = GsonBuilder().setPrettyPrinting().serializeNulls().create()
-    private val supportedDayKeys = setOf("templates", "actions", "entries", "color", "isRestDay", "session")
+    private val supportedDayKeys = setOf("templates", "actions", "entries", "color", "isRestDay", "session", "restReason")
+    private val deprecatedSettingKeys = setOf("autoStartTimer", "heavyTimerDuration", "lightTimerDuration")
+    private val defaultStatRanges = linkedMapOf(
+        "chest" to (10.0 to 20.0), "back" to (12.0 to 32.0), "legs" to (10.0 to 24.0),
+        "glutes" to (8.0 to 24.0), "front_delt" to (0.0 to 6.0), "side_delt" to (8.0 to 20.0),
+        "rear_delt" to (6.0 to 14.0), "biceps" to (6.0 to 18.0), "triceps" to (6.0 to 18.0)
+    )
+    private val legacyActionCategories = mapOf("core" to "abs", "cardio" to "abs", "other" to "abs")
 
     fun parse(text: String): ParsedBackup {
         if (text.length > 30_000_000) error("备份文件超过 30 MB 限制")
         val root = try { JsonParser.parseString(text).asJsonObject } catch (_: Exception) { error("文件不是有效的 JSON") }
         require(root.str("version") == "1.0") { "仅支持版本 1.0 的 FitNote 备份" }
         val data = root.obj("data") ?: error("备份缺少 data")
+        validateSupportedContainers(data)
         val warnings = linkedSetOf<String>()
+        val categories = parseCategories(data)
+        val subcategories = parseSubcategories(data, categories)
         val actions = data.arr("fitness_actions").mapNotNull(::parseAction).distinctBy { it.id }.toMutableList()
         val byName = actions.associateBy { it.name }.toMutableMap()
+        val actionCategories = parseActionCategories(data, actions)
+        val actionSubcategories = parseActionSubcategories(data, actions)
         val templates = data.arr("fitness_templates").mapNotNull { parseTemplate(it, byName) }.distinctBy { it.id }
         val templateActions = mutableListOf<TemplateActionEntity>()
         templates.forEach { template -> templateActions += parseTemplateActions(template.id, data, byName) }
@@ -44,14 +65,20 @@ object BackupFormat {
         val stages = mutableListOf<StageEntity>()
         var explicitStageCount = 0
         var ignoredDays = 0
+        var rawDayKeys = 0
         var archived = 0
         data.obj("fitness_daydata")?.entrySet()?.forEach { (date, raw) ->
-            if (!raw.isJsonObject || !Regex("\\d{4}-\\d{2}-\\d{2}").matches(date)) return@forEach
+            if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(date)) return@forEach
+            if (!raw.isJsonObject) error("日期 $date 的训练数据格式损坏")
+            rawDayKeys++
             val day = raw.asJsonObject
             (day.keySet() - supportedDayKeys).forEach { if (it !in setOf("totalWeight", "actionWeights", "finishedAt", "timestamp")) warnings += it }
             val isRest = day.bool("isRestDay")
             val dayTemplates = day.obj("templates")
             val dayEntries = day.obj("entries")
+            val explicitRestReason = day.str("restReason")
+            val encodedRestReason = if (isRest && explicitRestReason.isBlank()) restReasonFromTemplate(dayTemplates) else ""
+            val restReason = explicitRestReason.ifBlank { encodedRestReason }
             val hasRealContent = isRest || dayTemplates?.size()?.let { it > 0 } == true || dayEntries?.size()?.let { it > 0 } == true
             if (!hasRealContent) { ignoredDays++; return@forEach }
             val session = day.obj("session")
@@ -59,6 +86,7 @@ object BackupFormat {
                 date = date,
                 isRestDay = isRest,
                 color = day.str("color"),
+                restReason = restReason,
                 startedAt = session?.long("startedAt"),
                 lastActiveAt = session?.long("lastActiveAt"),
                 finishedAt = session?.long("finishedAt"),
@@ -66,9 +94,14 @@ object BackupFormat {
             )
             dayTemplates?.entrySet()?.forEachIndexed { templateIndex, (name, value) ->
                 if (!value.isJsonObject) return@forEachIndexed
+                if (isRest && name == encodedRestReason) return@forEachIndexed
                 val tpl = value.asJsonObject
                 val snapshotId = "s:${date}:${hash(name)}:$templateIndex"
-                snapshots += DayTemplateEntity(snapshotId, date, name, tpl.str("color").ifBlank { day.str("color") }, templateIndex, tpl.bool("isAerobic"))
+                val aerobic = tpl.bool("isAerobic")
+                snapshots += DayTemplateEntity(
+                    snapshotId, date, name, tpl.str("color").ifBlank { day.str("color") }, templateIndex, aerobic,
+                    if (aerobic) tpl.number("totalWeight")?.takeIf { it >= 0 } ?: 0.0 else null
+                )
                 val order = tpl.arr("actionOrder").mapNotNull { it.stringOrNull() }
                     .ifEmpty { tpl.obj("actionWeights")?.keySet()?.toList().orEmpty() }
                     .ifEmpty { tpl.arr("actions").mapNotNull { it.stringOrNull() }.orEmpty() }
@@ -108,8 +141,9 @@ object BackupFormat {
                 }
             }
         }
-        val profile = parseProfile(data.obj("fitness_user_profile"))
-        val weights = parseWeights(data.obj("fitness_user_profile"))
+        val profileObject = parseEmbeddedObject(data.get("fitness_user_profile"), "fitness_user_profile")
+        val profile = parseProfile(profileObject)
+        val weights = parseWeights(profileObject)
         val anniversaries = data.arr("fitness_annivs").mapIndexedNotNull { index, value ->
             val o = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapIndexedNotNull null
             val title = o.str("title").ifBlank { o.str("name") }
@@ -117,16 +151,226 @@ object BackupFormat {
             if (title.isBlank() || !Regex("\\d{4}-\\d{2}-\\d{2}").matches(date)) null
             else AnniversaryEntity(o.str("id").ifBlank { "n:${hash(title + date)}:$index" }, title, date, o.boolOr("showOnHome", true))
         }
+        val settings = data.obj("fitness_day_settings") ?: data.obj("fitness_settings")
+        val parsedSettings = parseTrainingSettings(settings, templates, warnings)
+        val parsedStats = parseStatConfig(data.get("training_stat_config"))
         return ParsedBackup(
             actions.distinctBy { it.id }, templates, templateActions.distinctBy { it.templateId + it.actionId },
             days.distinctBy { it.date }, snapshots, dayActions.distinctBy { it.date + it.templateId + it.actionId },
             entries.distinctBy { it.id }, stages.distinctBy { it.id }, profile, weights, anniversaries,
-            data.obj("fitness_day_settings")?.let { if (it.has("isDarkMode")) it.bool("isDarkMode") else null }
-                ?: data.obj("fitness_settings")?.let { if (it.has("isDarkMode")) it.bool("isDarkMode") else null },
+            parsedSettings.preferences?.let { it.themeMode == "dark" },
             BackupSummary(days.size, actions.count { !it.archived && it.deletedAt == null }, templates.size,
                 entries.size, explicitStageCount, actions.count { it.archived }, ignoredDays,
-                warnings.toList(), root.str("backupType") != "incremental")
+                warnings.toList(), root.str("backupType") != "incremental", rawDayKeys),
+            preferences = parsedSettings.preferences,
+            categories = categories.distinctBy { it.id },
+            subcategories = subcategories.distinctBy { it.categoryId + it.id },
+            actionCategories = actionCategories.distinctBy { it.actionId + it.categoryId },
+            actionSubcategories = actionSubcategories.distinctBy { it.actionId + ":" + it.categoryId + ":" + it.subcategoryId },
+            plan = parsedSettings.plan,
+            planSlots = parsedSettings.planSlots,
+            statConfig = parsedStats.first,
+            statBaselines = parsedStats.second
         )
+    }
+
+    private data class ParsedTrainingSettings(
+        val preferences: TrainingPreferencesEntity?,
+        val plan: PlanEntity?,
+        val planSlots: List<PlanSlotEntity>
+    )
+
+    private fun validateSupportedContainers(data: JsonObject) {
+        listOf("fitness_categories", "fitness_actions", "fitness_templates", "fitness_annivs").forEach { name ->
+            val value = data.valueOrNull(name)
+            if (value != null && !value.isJsonArray) error("$name 格式损坏")
+        }
+        listOf("fitness_daydata", "fitness_day_settings", "fitness_settings").forEach { name ->
+            val value = data.valueOrNull(name)
+            if (value != null && !value.isJsonObject) error("$name 格式损坏")
+        }
+        data.valueOrNull("fitness_user_profile")?.let { value ->
+            if (!value.isJsonObject && !value.isJsonPrimitive) error("fitness_user_profile 格式损坏")
+        }
+    }
+
+    private fun parseEmbeddedObject(element: JsonElement?, name: String): JsonObject? {
+        if (element == null || element.isJsonNull) return null
+        if (element.isJsonObject) return element.asJsonObject
+        if (element.isJsonPrimitive) {
+            return runCatching { JsonParser.parseString(element.asString).asJsonObject }.getOrNull()
+                ?: error("$name 格式损坏")
+        }
+        error("$name 格式损坏")
+    }
+
+    private fun parseCategories(data: JsonObject): List<CategoryEntity> =
+        data.arr("fitness_categories").mapIndexedNotNull { index, value ->
+            val o = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapIndexedNotNull null
+            val name = o.str("name").trim()
+            if (name.isBlank()) return@mapIndexedNotNull null
+            CategoryEntity(
+                id = o.str("id").ifBlank { stable("c:", name) },
+                name = name,
+                isDefault = o.boolOr("isDefault", false),
+                position = o.int("order") ?: index
+            )
+        }
+
+    private fun parseSubcategories(data: JsonObject, categories: List<CategoryEntity>): List<SubcategoryEntity> {
+        val known = categories.associateBy { it.id }
+        return data.arr("fitness_categories").flatMap { value ->
+            val o = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@flatMap emptyList()
+            val categoryId = o.str("id").ifBlank { stable("c:", o.str("name").trim()) }
+            if (categoryId !in known) emptyList() else o.arr("subcategories").mapIndexedNotNull { index, subValue ->
+                val sub = subValue.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapIndexedNotNull null
+                val name = sub.str("name").trim()
+                if (name.isBlank()) return@mapIndexedNotNull null
+                SubcategoryEntity(categoryId, sub.str("id").ifBlank { stable("sub:", categoryId + ":" + name) }, name, index)
+            }
+        }
+    }
+
+    private fun parseActionCategories(data: JsonObject, actions: List<ActionEntity>): List<ActionCategoryEntity> {
+        val rawActions = data.arr("fitness_actions")
+        return actions.flatMap { action ->
+            val raw = rawActions.firstOrNull {
+                it.isJsonObject && actionId(it.asJsonObject, it.asJsonObject.str("name").trim()) == action.id
+            }?.asJsonObject ?: return@flatMap emptyList()
+            actionCategoryIds(raw).map { ActionCategoryEntity(action.id, it) }
+        }
+    }
+
+    private fun parseActionSubcategories(data: JsonObject, actions: List<ActionEntity>): List<ActionSubcategoryEntity> {
+        val rawActions = data.arr("fitness_actions")
+        return actions.flatMap { action ->
+            val raw = rawActions.firstOrNull {
+                it.isJsonObject && actionId(it.asJsonObject, it.asJsonObject.str("name").trim()) == action.id
+            }?.asJsonObject ?: return@flatMap emptyList()
+            val categoryIds = actionCategoryIds(raw)
+            val map = raw.obj("subcategories")
+            if (map != null) {
+                map.entrySet().flatMap { (categoryId, values) ->
+                    subcategoryIds(values).map { ActionSubcategoryEntity(action.id, categoryId, it) }
+                }
+            } else {
+                val primary = categoryIds.firstOrNull() ?: return@flatMap emptyList()
+                subcategoryIds(raw.get("subcategories")).map { ActionSubcategoryEntity(action.id, primary, it) }
+            }
+        }
+    }
+
+    private fun actionCategoryIds(action: JsonObject): List<String> =
+        listValues(action.get("categories")).ifEmpty {
+            listOfNotNull(action.str("categoryName").takeIf { it.isNotBlank() })
+        }.map { legacyActionCategories[it] ?: it }.distinct()
+
+    private fun subcategoryIds(element: JsonElement?): List<String> {
+        if (element == null || element.isJsonNull) return emptyList()
+        if (element.isJsonPrimitive) return listOf(element.asString).filter { it.isNotBlank() }
+        if (!element.isJsonArray) return emptyList()
+        return element.asJsonArray.mapNotNull { child ->
+            when {
+                child.isJsonPrimitive -> child.asString.takeIf { it.isNotBlank() }
+                child.isJsonObject -> child.asJsonObject.str("id").ifBlank { child.asJsonObject.str("name") }.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+    }
+
+    private fun restReasonFromTemplate(templates: JsonObject?): String {
+        if (templates == null || templates.size() != 1) return ""
+        val entry = templates.entrySet().single()
+        val template = entry.value.takeIf { it.isJsonObject }?.asJsonObject ?: return ""
+        val actionOrder = template.arr("actionOrder").size()
+        val actions = template.arr("actions").size()
+        val weights = template.obj("actionWeights")?.size() ?: 0
+        return entry.key.takeIf { actionOrder == 0 && actions == 0 && weights == 0 }.orEmpty()
+    }
+
+    private fun parseTrainingSettings(
+        settings: JsonObject?,
+        templates: List<TemplateEntity>,
+        warnings: MutableSet<String>
+    ): ParsedTrainingSettings {
+        if (settings == null) return ParsedTrainingSettings(null, null, emptyList())
+        deprecatedSettingKeys.filterTo(warnings) { settings.has(it) }
+        val theme = if (settings.has("isDarkMode")) {
+            if (settings.boolOr("isDarkMode", false)) "dark" else "light"
+        } else {
+            "dark"
+        }
+        val idle = settings.int("idleMinutes")?.takeIf { it in setOf(30, 60, 90, 120) } ?: 90
+        val preferences = TrainingPreferencesEntity(
+            themeMode = theme,
+            defaultRestSeconds = 90,
+            autoFill = settings.boolOr("autoFillData", false),
+            entryOrder = if (settings.boolOr("weightFirst", false)) "repsFirst" else "weightFirst",
+            showTodayEntry = settings.boolOr("todayTrainBtnVisible", true),
+            glassAutoDegrade = true,
+            bubbleFill = settings.boolOr("bubbleFill", true),
+            liquidGlassEnabled = settings.boolOr("liquidGlassEnabled", false),
+            idleMinutes = idle
+        )
+        val splitValue = settings.valueOrNull("splitPlan")
+        if (splitValue != null && !splitValue.isJsonObject) error("fitness_day_settings.splitPlan 格式损坏")
+        val split = splitValue?.asJsonObject ?: return ParsedTrainingSettings(preferences, null, emptyList())
+        val cycleValue = split.valueOrNull("cycleDays")
+        if (cycleValue != null && !cycleValue.isJsonArray) error("splitPlan.cycleDays 格式损坏")
+        val weekValue = split.valueOrNull("weekPlan")
+        if (weekValue != null && !weekValue.isJsonArray) error("splitPlan.weekPlan 格式损坏")
+        val mode = if (split.str("mode").equals("week", true) || split.str("mode").equals("weekly", true)) "weekly" else "cycle"
+        val cycle = cycleValue?.asJsonArray ?: JsonArray()
+        val week = split.valueOrNull("weekPlan")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: JsonArray().apply { repeat(7) { add(JsonObject().apply { add("template", JsonNull.INSTANCE); addProperty("enabled", false) }) } }
+        val slots = mutableListOf<PlanSlotEntity>()
+        cycle.forEachIndexed { index, value -> slots += parsePlanSlot("cycle", index, value, templates) }
+        week.forEachIndexed { index, value -> slots += parsePlanSlot("weekly", index, value, templates) }
+        val plan = PlanEntity(
+            enabled = split.boolOr("enabled", false),
+            mode = mode,
+            cycleLength = cycle.size(),
+            startOffset = split.int("startOffset") ?: 0,
+            lastActiveDate = split.str("lastActiveDate")
+        )
+        return ParsedTrainingSettings(preferences, plan, slots.distinctBy { it.mode to it.dayIndex })
+    }
+
+    private fun parsePlanSlot(mode: String, index: Int, value: JsonElement, templates: List<TemplateEntity>): PlanSlotEntity {
+        val o = value.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
+        val name = o.str("template").trim()
+        return PlanSlotEntity(
+            mode = mode,
+            dayIndex = index,
+            position = index,
+            enabled = o.boolOr("enabled", false),
+            templateId = templates.firstOrNull { it.name == name }?.id,
+            templateName = name
+        )
+    }
+
+    private fun parseStatConfig(element: JsonElement?): Pair<StatConfigEntity?, List<StatBaselineEntity>> {
+        if (element == null || element.isJsonNull) return null to emptyList()
+        val raw = when {
+            element.isJsonObject -> element.asJsonObject
+            element.isJsonPrimitive -> runCatching { JsonParser.parseString(element.asString).asJsonObject }.getOrNull()
+                ?: error("training_stat_config 格式损坏")
+            else -> error("training_stat_config 格式损坏")
+        }
+        val version = raw.int("version")
+        val ranges = defaultStatRanges.mapValuesTo(linkedMapOf()) { it.value }
+        raw.obj("customRanges")?.entrySet()?.forEach { (id, value) ->
+            if (id !in defaultStatRanges) return@forEach
+            val range = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val rawLow = range.number("low")?.takeIf { it.isFinite() && it >= 0 } ?: return@forEach
+            val rawHigh = range.number("high")?.takeIf { it.isFinite() && it >= 0 } ?: return@forEach
+            val divisor = if (version == 2) 1.0 else 2.0
+            val low = kotlin.math.floor(rawLow / divisor + 0.5)
+            val high = kotlin.math.floor(rawHigh / divisor + 0.5)
+            ranges[id] = minOf(low, high) to maxOf(low, high)
+        }
+        val config = StatConfigEntity(adaptive = raw.boolOr("adaptive", false), sourceVersion = if (version == 2) 2 else 1)
+        return config to ranges.map { (id, range) -> StatBaselineEntity(id, range.first, range.second) }
     }
 
     private fun parseAction(el: JsonElement): ActionEntity? {
@@ -134,19 +378,26 @@ object BackupFormat {
         val o = el.asJsonObject
         val name = o.str("name").trim()
         if (name.isEmpty()) return null
-        val rawId = o.str("fitnoteId").ifBlank { o.str("id") }
-        val categories = listValues(o.get("categories")).ifEmpty { listOfNotNull(o.str("categoryName").takeIf { it.isNotBlank() }) }
+        val categories = actionCategoryIds(o)
+        val subcategories = o.obj("subcategories")?.entrySet()?.flatMap { (categoryId, values) ->
+            subcategoryIds(values).map { "$categoryId:$it" }
+        }.orEmpty()
         return ActionEntity(
-            id = stable("a:", rawId.ifBlank { "name:$name" }),
+            id = actionId(o, name),
             name = name,
             categories = categories.joinToString("|"),
-            subcategories = listValues(o.get("subcategories")).joinToString("|"),
+            subcategories = subcategories.joinToString("|"),
             categoryName = o.str("categoryName").ifBlank { categories.firstOrNull().orEmpty() },
             createdAt = o.long("createdAt") ?: 0,
             isUnilateral = o.bool("isUnilateral"),
             bodyweightMode = normalizeMode(o.str("bodyweightMode")),
             deletedAt = o.long("deletedAt"), archived = o.bool("archived")
         )
+    }
+
+    private fun actionId(action: JsonObject, name: String): String {
+        val rawId = action.str("fitnoteId").ifBlank { action.str("id") }
+        return stable("a:", rawId.ifBlank { "name:$name" })
     }
 
     private fun parseTemplate(el: JsonElement, actions: Map<String, ActionEntity>): TemplateEntity? {
@@ -230,7 +481,16 @@ object BackupFormat {
         actions: List<ActionEntity>, templates: List<TemplateEntity>, templateActions: List<TemplateActionEntity>,
         days: List<DayEntity>, dayTemplates: List<DayTemplateEntity>, dayActions: List<DayActionEntity>,
         entries: List<EntryEntity>, stages: List<StageEntity>, profile: BodyProfileEntity?,
-        weights: List<WeightRecordEntity>, anniversaries: List<AnniversaryEntity>, backupType: String = "full"
+        weights: List<WeightRecordEntity>, anniversaries: List<AnniversaryEntity>, backupType: String = "full",
+        preferences: TrainingPreferencesEntity? = null,
+        categories: List<CategoryEntity> = emptyList(),
+        subcategories: List<SubcategoryEntity> = emptyList(),
+        actionCategories: List<ActionCategoryEntity> = emptyList(),
+        actionSubcategories: List<ActionSubcategoryEntity> = emptyList(),
+        plan: PlanEntity? = null,
+        planSlots: List<PlanSlotEntity> = emptyList(),
+        statConfig: StatConfigEntity? = null,
+        statBaselines: List<StatBaselineEntity> = emptyList()
     ): String {
         val actionMap = actions.associateBy { it.id }
         val stagesByEntry = stages.groupBy { it.entryId }
@@ -239,14 +499,38 @@ object BackupFormat {
         root.addProperty("backupType", backupType)
         root.addProperty("backupTime", System.currentTimeMillis())
         val data = JsonObject()
+        if (categories.isNotEmpty()) {
+            data.add("fitness_categories", JsonArray().apply {
+                categories.sortedBy { it.position }.forEach { category ->
+                    add(JsonObject().apply {
+                        addProperty("id", category.id)
+                        addProperty("name", category.name)
+                        addProperty("isDefault", category.isDefault)
+                        addProperty("order", category.position)
+                        add("subcategories", JsonArray().apply {
+                            subcategories.filter { it.categoryId == category.id }.sortedBy { it.position }.forEach { sub ->
+                                add(JsonObject().apply { addProperty("id", sub.id); addProperty("name", sub.name) })
+                            }
+                        })
+                    })
+                }
+            })
+        }
         data.add("fitness_actions", JsonArray().apply {
             actions.forEach { action ->
+                val categoryIds = actionCategories.filter { it.actionId == action.id }.map { it.categoryId }
+                    .ifEmpty { action.categories.split('|').filter { it.isNotBlank() } }
+                val selectedSubcategories = actionSubcategories.filter { it.actionId == action.id }
                 add(JsonObject().apply {
                     addProperty("id", action.id)
                     addProperty("fitnoteId", action.id)
                     addProperty("name", action.name)
-                    add("categories", JsonArray().apply { action.categories.split('|').filter { it.isNotBlank() }.forEach { add(it) } })
-                    add("subcategories", JsonArray().apply { action.subcategories.split('|').filter { it.isNotBlank() }.forEach { add(it) } })
+                    add("categories", JsonArray().apply { categoryIds.forEach { add(it) } })
+                    add("subcategories", JsonObject().apply {
+                        selectedSubcategories.groupBy { it.categoryId }.forEach { (categoryId, refs) ->
+                            add(categoryId, JsonArray().apply { refs.forEach { add(it.subcategoryId) } })
+                        }
+                    })
                     addProperty("categoryName", action.categoryName)
                     addProperty("createdAt", action.createdAt)
                     addProperty("isUnilateral", action.isUnilateral)
@@ -287,6 +571,59 @@ object BackupFormat {
                 })
             }
         })
+        if (preferences != null) {
+            data.add("fitness_day_settings", JsonObject().apply {
+                addProperty("isDarkMode", preferences.themeMode == "dark")
+                addProperty("autoFillData", preferences.autoFill)
+                addProperty("bubbleFill", preferences.bubbleFill)
+                addProperty("weightFirst", preferences.entryOrder == "repsFirst")
+                addProperty("idleMinutes", preferences.idleMinutes)
+                addProperty("todayTrainBtnVisible", preferences.showTodayEntry)
+                addProperty("liquidGlassEnabled", preferences.liquidGlassEnabled)
+                if (plan != null) {
+                    val templateMap = templates.associateBy { it.id }
+                    val cycleCount = maxOf(
+                        plan.cycleLength,
+                        planSlots.filter { it.mode == "cycle" }.maxOfOrNull { it.dayIndex + 1 } ?: 0
+                    )
+                    fun dayArray(mode: String, count: Int) = JsonArray().apply {
+                        repeat(count) { index ->
+                            val slot = planSlots.firstOrNull { it.mode == mode && it.dayIndex == index }
+                            add(JsonObject().apply {
+                                val name = slot?.let { it.templateName.ifBlank { templateMap[it.templateId]?.name.orEmpty() } }.orEmpty()
+                                if (name.isBlank()) add("template", JsonNull.INSTANCE) else addProperty("template", name)
+                                addProperty("enabled", slot?.enabled ?: false)
+                            })
+                        }
+                    }
+                    add("splitPlan", JsonObject().apply {
+                        addProperty("enabled", plan.enabled)
+                        addProperty("mode", if (plan.mode == "weekly") "week" else "cycle")
+                        add("cycleDays", dayArray("cycle", cycleCount))
+                        add("weekPlan", dayArray("weekly", 7))
+                        addProperty("startOffset", plan.startOffset)
+                        addProperty("lastActiveDate", plan.lastActiveDate)
+                    })
+                }
+            })
+        }
+        if (statConfig != null) {
+            val ranges = statBaselines.associateBy { it.bodyPartId }
+            data.add("training_stat_config", JsonObject().apply {
+                addProperty("adaptive", statConfig.adaptive)
+                add("customRanges", JsonObject().apply {
+                    defaultStatRanges.keys.forEach { id ->
+                        val fallback = defaultStatRanges.getValue(id)
+                        val range = ranges[id]
+                        add(id, JsonObject().apply {
+                            addProperty("low", range?.low ?: fallback.first)
+                            addProperty("high", range?.high ?: fallback.second)
+                        })
+                    }
+                })
+                addProperty("version", 2)
+            })
+        }
         data.add("fitness_annivs", JsonArray().apply {
             anniversaries.forEach { a ->
                 add(JsonObject().apply { addProperty("id", a.id); addProperty("title", a.title); addProperty("date", a.date); addProperty("showOnHome", a.showOnHome) })
@@ -318,10 +655,20 @@ object BackupFormat {
                     addProperty("color", snapshot.color)
                     if (snapshot.isAerobic) addProperty("isAerobic", true)
                     add("actionOrder", JsonArray().apply { links.forEach { actionMap[it.actionId]?.name?.let { name -> add(name) } } })
-                    add("actionWeights", weightsMap)
+                    if (snapshot.isAerobic) add("actionWeights", JsonObject()) else add("actionWeights", weightsMap)
                     add("actionSets", JsonObject().apply { links.forEach { link -> actionMap[link.actionId]?.name?.let { addProperty(it, link.targetSets) } } })
-                    addProperty("totalWeight", weightsMap.entrySet().sumOf { it.value.asDouble })
+                    addProperty("totalWeight", if (snapshot.isAerobic) snapshot.aerobicMinutes ?: 0.0 else weightsMap.entrySet().sumOf { it.value.asDouble })
                 })
+            }
+            if (day.isRestDay) {
+                if (snapshots.isEmpty()) {
+                    tplObj.add(day.restReason.ifBlank { "休息" }, JsonObject().apply {
+                        addProperty("totalWeight", 0.0)
+                        add("actionWeights", JsonObject())
+                    })
+                } else if (day.restReason.isNotBlank()) {
+                    o.addProperty("restReason", day.restReason)
+                }
             }
             o.add("templates", tplObj)
             val entObj = JsonObject()

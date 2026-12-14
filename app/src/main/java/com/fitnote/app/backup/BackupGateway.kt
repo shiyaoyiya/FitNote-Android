@@ -3,18 +3,25 @@ package com.fitnote.app.backup
 import androidx.room.withTransaction
 import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.BackupRecordEntity
+import com.fitnote.app.data.TrainingPreferencesEntity
 
 class BackupGateway(private val db: AppDatabase) {
     private val dao = db.dao()
 
     fun preview(text: String): ParsedBackup = BackupFormat.parse(text)
 
-    suspend fun restore(parsed: ParsedBackup, overwrite: Boolean) {
+    suspend fun restore(parsed: ParsedBackup, overwrite: Boolean) =
+        restoreWithFaultInjection(parsed, overwrite) {}
+
+    internal suspend fun restoreWithFaultInjection(parsed: ParsedBackup, overwrite: Boolean, beforeCommit: suspend () -> Unit) {
         db.withTransaction {
+            val existingPreferences = dao.preferences()
             if (overwrite) {
                 dao.clearStages(); dao.clearEntries(); dao.clearDayActions(); dao.clearDayTemplates(); dao.clearDays()
                 dao.clearTemplateActions(); dao.clearTemplates(); dao.clearActions()
-                dao.clearPlanSlots(); dao.clearPlans(); dao.clearAnniversaries(); dao.clearWeights(); dao.clearProfile(); dao.clearDrafts()
+                dao.clearActionSubcategories(); dao.clearActionCategories(); dao.clearSubcategories(); dao.clearCategories()
+                dao.clearPlanSlots(); dao.clearPlans(); dao.clearPreferences(); dao.clearStatBaselines(); dao.clearStatConfig()
+                dao.clearAnniversaries(); dao.clearWeights(); dao.clearProfile(); dao.clearDrafts()
             } else {
                 parsed.days.forEach { day ->
                     dao.deleteStagesForDay(day.date)
@@ -38,6 +45,51 @@ class BackupGateway(private val db: AppDatabase) {
                     }
                 }
             }
+            val incomingPreferences = parsed.preferences ?: if (overwrite) TrainingPreferencesEntity() else null
+            incomingPreferences?.let { incoming ->
+                dao.putPreferences(
+                    incoming.copy(
+                        defaultRestSeconds = existingPreferences?.defaultRestSeconds ?: incoming.defaultRestSeconds,
+                        glassAutoDegrade = existingPreferences?.glassAutoDegrade ?: incoming.glassAutoDegrade,
+                        partBaselines = existingPreferences?.partBaselines ?: incoming.partBaselines
+                    )
+                )
+            }
+            if (overwrite) {
+                dao.putCategories(parsed.categories)
+                dao.putSubcategories(parsed.subcategories)
+                dao.putActionCategories(parsed.actionCategories)
+                dao.putActionSubcategories(parsed.actionSubcategories)
+            } else {
+                val categoryIds = dao.categories().mapTo(mutableSetOf()) { it.id }
+                parsed.categories.filter { it.id !in categoryIds }.forEach { dao.putCategories(listOf(it)); categoryIds += it.id }
+                val subcategoryIds = dao.subcategories().mapTo(mutableSetOf()) { it.categoryId to it.id }
+                parsed.subcategories.filter { (it.categoryId to it.id) !in subcategoryIds }.forEach {
+                    dao.putSubcategories(listOf(it)); subcategoryIds += it.categoryId to it.id
+                }
+                val categoryRefs = dao.actionCategories().mapTo(mutableSetOf()) { it.actionId to it.categoryId }
+                parsed.actionCategories.filter { (it.actionId to it.categoryId) !in categoryRefs }.forEach {
+                    dao.putActionCategories(listOf(it)); categoryRefs += it.actionId to it.categoryId
+                }
+                val subcategoryRefs = dao.actionSubcategories().mapTo(mutableSetOf()) {
+                    Triple(it.actionId, it.categoryId, it.subcategoryId)
+                }
+                parsed.actionSubcategories.filter {
+                    Triple(it.actionId, it.categoryId, it.subcategoryId) !in subcategoryRefs
+                }.forEach {
+                    dao.putActionSubcategories(listOf(it)); subcategoryRefs += Triple(it.actionId, it.categoryId, it.subcategoryId)
+                }
+            }
+            if (overwrite || parsed.preferences != null) {
+                dao.clearPlanSlots(); dao.clearPlans()
+                parsed.plan?.let { dao.putPlan(it) }
+                dao.putPlanSlots(parsed.planSlots)
+            }
+            if (overwrite || parsed.statConfig != null) {
+                dao.clearStatBaselines(); dao.clearStatConfig()
+                parsed.statConfig?.let { dao.putStatConfig(it) }
+                dao.putStatBaselines(parsed.statBaselines)
+            }
             dao.putDays(parsed.days)
             dao.putDayTemplates(parsed.dayTemplates)
             dao.putDayActions(parsed.dayActions)
@@ -46,13 +98,19 @@ class BackupGateway(private val db: AppDatabase) {
             parsed.profile?.let { dao.putProfile(it) }
             if (parsed.weights.isNotEmpty()) dao.putWeights(parsed.weights)
             if (parsed.anniversaries.isNotEmpty()) dao.putAnniversaries(parsed.anniversaries)
+            beforeCommit()
         }
     }
 
     suspend fun export(backupType: String = "full"): String = db.withTransaction {
         BackupFormat.export(
             dao.actions(), dao.templates(), dao.templateActions(), dao.days(), dao.dayTemplates(),
-            dao.dayActions(), dao.entries(), dao.stages(), dao.profile(), dao.weights(), dao.anniversaries(), backupType
+            dao.dayActions(), dao.entries(), dao.stages(), dao.profile(), dao.weights(), dao.anniversaries(), backupType,
+            preferences = dao.preferences() ?: TrainingPreferencesEntity(),
+            categories = dao.categories(), subcategories = dao.subcategories(),
+            actionCategories = dao.actionCategories(), actionSubcategories = dao.actionSubcategories(),
+            plan = dao.plan(), planSlots = dao.planSlots(),
+            statConfig = dao.statConfig(), statBaselines = dao.statBaselines()
         )
     }
 

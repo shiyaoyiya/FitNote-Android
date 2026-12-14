@@ -36,6 +36,34 @@ interface FitNoteDao {
     fun observePlan(): Flow<PlanEntity?>
     @Query("SELECT * FROM plan_slots ORDER BY dayIndex")
     fun observePlanSlots(): Flow<List<PlanSlotEntity>>
+    @Query("SELECT * FROM categories ORDER BY position, id")
+    fun observeCategories(): Flow<List<CategoryEntity>>
+    @Query("SELECT * FROM categories ORDER BY position, id")
+    suspend fun categories(): List<CategoryEntity>
+    @Query("SELECT * FROM subcategories ORDER BY categoryId, position, id")
+    fun observeSubcategories(): Flow<List<SubcategoryEntity>>
+    @Query("SELECT * FROM subcategories ORDER BY categoryId, position, id")
+    suspend fun subcategories(): List<SubcategoryEntity>
+    @Query("SELECT * FROM action_categories ORDER BY actionId, categoryId")
+    fun observeActionCategories(): Flow<List<ActionCategoryEntity>>
+    @Query("SELECT * FROM action_categories ORDER BY actionId, categoryId")
+    suspend fun actionCategories(): List<ActionCategoryEntity>
+    @Query("SELECT * FROM action_subcategories ORDER BY actionId, categoryId, subcategoryId")
+    fun observeActionSubcategories(): Flow<List<ActionSubcategoryEntity>>
+    @Query("SELECT * FROM action_subcategories ORDER BY actionId, categoryId, subcategoryId")
+    suspend fun actionSubcategories(): List<ActionSubcategoryEntity>
+    @Query("SELECT * FROM training_preferences WHERE id=1")
+    fun observePreferences(): Flow<TrainingPreferencesEntity?>
+    @Query("SELECT * FROM training_preferences WHERE id=1")
+    suspend fun preferences(): TrainingPreferencesEntity?
+    @Query("SELECT * FROM stat_config WHERE id=1")
+    fun observeStatConfig(): Flow<StatConfigEntity?>
+    @Query("SELECT * FROM stat_config WHERE id=1")
+    suspend fun statConfig(): StatConfigEntity?
+    @Query("SELECT * FROM stat_baselines ORDER BY bodyPartId")
+    fun observeStatBaselines(): Flow<List<StatBaselineEntity>>
+    @Query("SELECT * FROM stat_baselines ORDER BY bodyPartId")
+    suspend fun statBaselines(): List<StatBaselineEntity>
     @Query("SELECT * FROM backup_records ORDER BY generatedAt DESC")
     fun observeBackupRecords(): Flow<List<BackupRecordEntity>>
     @Query("SELECT * FROM training_drafts WHERE date=:date")
@@ -119,6 +147,20 @@ interface FitNoteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putPlanSlots(items: List<PlanSlotEntity>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putCategories(items: List<CategoryEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putSubcategories(items: List<SubcategoryEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putActionCategories(items: List<ActionCategoryEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putActionSubcategories(items: List<ActionSubcategoryEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putPreferences(item: TrainingPreferencesEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putStatConfig(item: StatConfigEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putStatBaselines(items: List<StatBaselineEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putBackupRecord(item: BackupRecordEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putDraft(item: TrainingDraftEntity)
@@ -144,6 +186,14 @@ interface FitNoteDao {
     @Query("DELETE FROM anniversaries") suspend fun clearAnniversaries()
     @Query("DELETE FROM plans") suspend fun clearPlans()
     @Query("DELETE FROM plan_slots") suspend fun clearPlanSlots()
+    @Query("DELETE FROM plan_slots WHERE mode=:mode") suspend fun clearPlanSlots(mode: String)
+    @Query("DELETE FROM categories") suspend fun clearCategories()
+    @Query("DELETE FROM subcategories") suspend fun clearSubcategories()
+    @Query("DELETE FROM action_categories") suspend fun clearActionCategories()
+    @Query("DELETE FROM action_subcategories") suspend fun clearActionSubcategories()
+    @Query("DELETE FROM training_preferences") suspend fun clearPreferences()
+    @Query("DELETE FROM stat_config") suspend fun clearStatConfig()
+    @Query("DELETE FROM stat_baselines") suspend fun clearStatBaselines()
     @Query("DELETE FROM training_drafts") suspend fun clearDrafts()
     @Query("DELETE FROM anniversaries WHERE id=:id") suspend fun deleteAnniversary(id: String)
     @Query("DELETE FROM training_drafts WHERE date=:date") suspend fun deleteDraft(date: String)

@@ -1,5 +1,6 @@
 package com.fitnote.app.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -39,6 +40,7 @@ data class DayEntity(
     @PrimaryKey val date: String,
     val isRestDay: Boolean = false,
     val color: String = "",
+    @ColumnInfo(defaultValue = "''") val restReason: String = "",
     val startedAt: Long? = null,
     val lastActiveAt: Long? = null,
     val finishedAt: Long? = null,
@@ -52,7 +54,8 @@ data class DayTemplateEntity(
     val name: String,
     val color: String,
     val position: Int = 0,
-    val isAerobic: Boolean = false
+    val isAerobic: Boolean = false,
+    val aerobicMinutes: Double? = null
 )
 
 @Entity(tableName = "day_actions", primaryKeys = ["date", "templateId", "actionId"])
@@ -115,14 +118,79 @@ data class AnniversaryEntity(
 @Entity(tableName = "plans")
 data class PlanEntity(
     @PrimaryKey val id: Int = 1,
+    @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
     val mode: String = "cycle",
-    val cycleLength: Int = 3
+    val cycleLength: Int = 3,
+    @ColumnInfo(defaultValue = "0") val startOffset: Int = 0,
+    @ColumnInfo(defaultValue = "''") val lastActiveDate: String = ""
 )
 
-@Entity(tableName = "plan_slots", primaryKeys = ["dayIndex", "templateId"])
+@Entity(tableName = "plan_slots", primaryKeys = ["mode", "dayIndex"])
 data class PlanSlotEntity(
+    val mode: String,
     val dayIndex: Int,
-    val templateId: String
+    val position: Int = dayIndex,
+    val enabled: Boolean = true,
+    val templateId: String? = null,
+    val templateName: String = ""
+)
+
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val isDefault: Boolean = false,
+    val position: Int = 0
+)
+
+@Entity(tableName = "subcategories", primaryKeys = ["categoryId", "id"])
+data class SubcategoryEntity(
+    val categoryId: String,
+    val id: String,
+    val name: String,
+    val position: Int = 0
+)
+
+@Entity(tableName = "action_categories", primaryKeys = ["actionId", "categoryId"])
+data class ActionCategoryEntity(
+    val actionId: String,
+    val categoryId: String
+)
+
+@Entity(tableName = "action_subcategories", primaryKeys = ["actionId", "categoryId", "subcategoryId"])
+data class ActionSubcategoryEntity(
+    val actionId: String,
+    val categoryId: String,
+    val subcategoryId: String
+)
+
+@Entity(tableName = "training_preferences")
+data class TrainingPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val themeMode: String = "system",
+    @ColumnInfo(defaultValue = "90") val defaultRestSeconds: Int = 90,
+    @ColumnInfo(defaultValue = "1") val autoFill: Boolean = true,
+    val entryOrder: String = "weightFirst",
+    @ColumnInfo(defaultValue = "1") val showTodayEntry: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val glassAutoDegrade: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val bubbleFill: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val liquidGlassEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "90") val idleMinutes: Int = 90,
+    @ColumnInfo(defaultValue = "''") val partBaselines: String = ""
+)
+
+@Entity(tableName = "stat_config")
+data class StatConfigEntity(
+    @PrimaryKey val id: Int = 1,
+    val adaptive: Boolean = false,
+    val sourceVersion: Int = 2
+)
+
+@Entity(tableName = "stat_baselines")
+data class StatBaselineEntity(
+    @PrimaryKey val bodyPartId: String,
+    val low: Double,
+    val high: Double
 )
 
 @Entity(tableName = "backup_records")

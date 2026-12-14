@@ -66,7 +66,8 @@ data class BackupSummary(
     val archivedActions: Int,
     val ignoredEmptyDays: Int,
     val ignoredLegacyFields: List<String>,
-    val isFull: Boolean
+    val isFull: Boolean,
+    val rawDayKeys: Int = days
 )
 
 data class ThemeSettings(
@@ -76,5 +77,8 @@ data class ThemeSettings(
     val entryOrder: String = "weightFirst",
     val showTodayEntry: Boolean = true,
     val glassAutoDegrade: Boolean = true,
-    val partBaselines: String = ""
+    val partBaselines: String = "",
+    val bubbleFill: Boolean = true,
+    val liquidGlassEnabled: Boolean = false,
+    val idleMinutes: Int = 90
 )
