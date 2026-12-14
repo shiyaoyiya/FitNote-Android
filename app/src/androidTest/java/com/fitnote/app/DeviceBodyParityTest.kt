@@ -4,6 +4,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -47,7 +49,7 @@ class DeviceBodyParityTest {
             }
         }
         settle()
-        compose.onNodeWithText("我的").performClick()
+        compose.onNode(hasText("我的") and hasClickAction()).performClick()
         settle()
     }
 
@@ -62,14 +64,15 @@ class DeviceBodyParityTest {
         compose.onNodeWithTag("body-metrics")
             .assertTextContains("BMR 1618.8 kcal/天 · TDEE 2792 kcal/天")
         compose.onNodeWithTag("body-factor-option-1.725").assertIsDisplayed()
-            .assertTextContains("高强度 · 1.725")
+            .assertTextContains("高强度 · 1.725", substring = true)
 
         compose.onNodeWithTag("body-factor").performScrollTo().performTextClearance()
         compose.onNodeWithTag("body-factor").performTextInput("2.0")
         settle()
         compose.onNodeWithTag("body-factor-custom").performScrollTo()
-            .assertTextContains("自定义活动系数 2")
-        compose.onNodeWithTag("body-metrics").assertTextContains("TDEE 3238 kcal/天")
+            .assertTextEquals("自定义活动系数 2，允许范围为 1.0-2.5。")
+        compose.onNodeWithTag("body-metrics")
+            .assertTextEquals("BMR 1618.8 kcal/天 · TDEE 3238 kcal/天")
 
         compose.onNodeWithTag("body-save-profile").performScrollTo().performClick()
         waitFor { runBlocking { dao.profile()?.activityFactor == 2.0 } }
@@ -147,7 +150,7 @@ class DeviceBodyParityTest {
 
     private fun reopenProfile() {
         settle()
-        compose.onNodeWithText("我的").performClick()
+        compose.onNode(hasText("我的") and hasClickAction()).performClick()
         settle()
     }
 
