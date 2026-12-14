@@ -16,7 +16,8 @@ class FeedbackViewModel(app: Application) : AndroidViewModel(app) {
         serverProvider = {
             AccountUrl.normalize(settings.readServerUrl()).getOrDefault(settings.readServerUrl())
         },
-        sessionProvider = { sessions.read() }
+        sessionProvider = { sessions.read() },
+        pendingStore = AndroidFeedbackPendingStore(app)
     )
 
     val state = repository.state

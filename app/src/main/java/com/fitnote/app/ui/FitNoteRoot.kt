@@ -28,6 +28,7 @@ import androidx.navigation.compose.rememberNavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.account.AccountConnectionScreen
 import com.fitnote.app.account.AccountViewModel
+import com.fitnote.app.account.SessionState
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
 import com.fitnote.app.domain.SystemVisualState
@@ -52,6 +53,13 @@ fun FitNoteRoot(
     val nav = rememberNavController()
     val accountVm: AccountViewModel = viewModel()
     val accountState by accountVm.state.collectAsStateWithLifecycle()
+    val feedbackVm: FeedbackViewModel = viewModel()
+    val feedbackIdentity = (accountState.session as? SessionState.Authenticated)
+        ?.session
+        ?.let { "${it.serverUrl}|${it.user.id ?: it.user.username}" }
+    LaunchedEffect(feedbackIdentity) {
+        feedbackVm.onIdentityChanged(feedbackIdentity)
+    }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
     val backdrop = rememberLayerBackdrop()
@@ -104,7 +112,6 @@ fun FitNoteRoot(
                     composable("profile") { ProfileScreen(vm, nav) }
                     composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
                     composable("feedback") {
-                        val feedbackVm: FeedbackViewModel = viewModel()
                         FeedbackRoute(
                             accountState = accountState.session,
                             vm = feedbackVm,

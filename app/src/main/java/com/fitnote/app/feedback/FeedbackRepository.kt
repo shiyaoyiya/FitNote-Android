@@ -14,13 +14,9 @@ class FeedbackRepository(
     private val serverProvider: () -> String,
     private val sessionProvider: () -> AccountSession?,
     private val pageSize: Int = 10,
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    private val pendingStore: FeedbackPendingStore? = null
 ) {
-    private data class PendingSubmission(
-        val draft: FeedbackDraft,
-        val baselineIds: Set<Long>
-    )
-
     private val mutex = Mutex()
     private val identityLock = Any()
     private val _state = MutableStateFlow(FeedbackUiState())
@@ -28,14 +24,29 @@ class FeedbackRepository(
 
     private var identity: String? = null
     private var generation = 0L
-    private var pending: PendingSubmission? = null
+    private var pending: PendingFeedback? = null
 
     fun onIdentityChanged(next: String?): Boolean = synchronized(identityLock) {
         if (next == identity) return@synchronized false
         identity = next
         generation += 1
-        pending = null
-        _state.value = FeedbackUiState()
+        val stored = next?.let { pendingStore?.read(it) }
+        if (next == null || stored == null) pendingStore?.clear()
+        pending = stored
+        _state.value = if (stored == null) {
+            FeedbackUiState()
+        } else {
+            FeedbackUiState(
+                form = FeedbackForm(
+                    stored.draft.category,
+                    stored.draft.title,
+                    stored.draft.content
+                ),
+                submit = FeedbackSubmitState.Unknown(
+                    "上次提交结果尚未确认。请先核对反馈列表，避免重复提交。"
+                )
+            )
+        }
         true
     }
 
@@ -103,7 +114,6 @@ class FeedbackRepository(
             if (generation != activeGeneration) {
                 false
             } else {
-                pending = PendingSubmission(draft, current.items.map { it.id }.toSet())
                 _state.value = current.copy(
                     form = clean,
                     validationErrors = FeedbackRules.validate(clean),
@@ -114,6 +124,68 @@ class FeedbackRepository(
             }
         }
         if (!started) return@withLock
+
+        val baseline = when (val scan = scanOwnFeedback(session, activeGeneration)) {
+            is FeedbackScan.Cancelled -> return@withLock
+            is FeedbackScan.Failure -> {
+                val failure = scan.failure
+                commitIfActive(activeGeneration) {
+                    it.copy(
+                        submit = FeedbackSubmitState.Failed(
+                            message = if (failure.kind == ApiFailureKind.UNAUTHORIZED) {
+                                "登录状态已失效，请到账号与连接重新登录"
+                            } else {
+                                "提交前无法确认已有反馈：${failure.message}"
+                            },
+                            canRetry = failure.kind != ApiFailureKind.UNAUTHORIZED &&
+                                failure.kind != ApiFailureKind.INVALID_ADDRESS,
+                            requiresLogin = failure.kind == ApiFailureKind.UNAUTHORIZED
+                        )
+                    )
+                }
+                return@withLock
+            }
+            is FeedbackScan.Success -> scan
+        }
+        if (!baseline.complete) {
+            commitIfActive(activeGeneration) {
+                it.copy(
+                    submit = FeedbackSubmitState.Failed(
+                        "已有反馈过多，暂时无法完成防重复核对，本次没有提交",
+                        canRetry = false
+                    )
+                )
+            }
+            return@withLock
+        }
+        val prepared = synchronized(identityLock) {
+            if (generation != activeGeneration) {
+                false
+            } else {
+                val value = PendingFeedback(
+                    draft = draft,
+                    baselineIds = baseline.items.mapTo(linkedSetOf()) { it.id }
+                )
+                val saved = runCatching {
+                    identity?.let { pendingStore?.write(it, value) }
+                }.isSuccess
+                if (saved) pending = value
+                saved
+            }
+        }
+        if (!prepared) {
+            commitIfActive(activeGeneration) {
+                if (it.submit is FeedbackSubmitState.Submitting) {
+                    it.copy(
+                        submit = FeedbackSubmitState.Failed(
+                            "无法安全保存待确认提交，本次没有发送",
+                            canRetry = true
+                        )
+                    )
+                } else it
+            }
+            return@withLock
+        }
 
         when (val result = api.submit(session.serverUrl, session.accessToken, draft, NETWORK_TIMEOUT_MILLIS)) {
             is ApiResult.Success -> {
@@ -331,46 +403,31 @@ class FeedbackRepository(
         }
         if (!started) return@withLock
 
-        val scanned = mutableListOf<FeedbackItem>()
-        var rawCount = 0
-        var pages = 0
-        var latestTotal = 0L
-        while (pages < MAX_VERIFY_PAGES) {
-            val pageNumber = pages + 1
-            when (
-                val result = api.mine(
-                    session.serverUrl,
-                    session.accessToken,
-                    pageNumber,
-                    pageSize,
-                    NETWORK_TIMEOUT_MILLIS
-                )
-            ) {
-                is ApiResult.Success -> {
-                    if (!isActive(activeGeneration)) return@withLock
-                    pages = pageNumber
-                    latestTotal = result.value.total
-                    scanned += result.value.items
-                    rawCount += result.value.items.size
-                    if (
-                        result.value.items.isEmpty() ||
-                        rawCount >= result.value.total
-                    ) break
-                }
-                is ApiResult.Failure -> {
-                    commitIfActive(activeGeneration) {
-                        it.copy(
-                            submit = FeedbackSubmitState.Unknown(
-                                "提交结果尚未确认。核对失败：${messageOf(result)}。请稍后重试核对，避免重复提交。"
-                            )
+        val scan = when (val result = scanOwnFeedback(session, activeGeneration)) {
+            is FeedbackScan.Cancelled -> return@withLock
+            is FeedbackScan.Failure -> {
+                commitIfActive(activeGeneration) {
+                    it.copy(
+                        submit = FeedbackSubmitState.Unknown(
+                            "提交结果尚未确认。核对失败：${messageOf(result.failure)}。请稍后重试核对，避免重复提交。"
                         )
-                    }
-                    return@withLock
+                    )
                 }
+                return@withLock
             }
+            is FeedbackScan.Success -> result
         }
-        if (!isActive(activeGeneration)) return@withLock
-        val completeItems = scanned.distinctBy { it.id }
+        if (!scan.complete) {
+            commitIfActive(activeGeneration) {
+                it.copy(
+                    submit = FeedbackSubmitState.Unknown(
+                        "提交结果尚未确认。反馈列表尚未完整扫描，请稍后重试核对，避免重复提交。"
+                    )
+                )
+            }
+            return@withLock
+        }
+        val completeItems = scan.items
         val found = completeItems.firstOrNull { item ->
             item.id !in checking.baselineIds &&
                 item.categoryCode == checking.draft.category &&
@@ -386,10 +443,10 @@ class FeedbackRepository(
                     showValidation = false,
                     submit = FeedbackSubmitState.Success(found.id, "已确认反馈提交成功，感谢反馈！"),
                     items = completeItems,
-                    total = latestTotal,
-                    loadedPage = pages,
+                    total = scan.total,
+                    loadedPage = scan.pages,
                     hasLoaded = true,
-                    hasMore = completeItems.size < latestTotal,
+                    hasMore = completeItems.size.toLong() < scan.total,
                     loading = false,
                     loadingMore = false,
                     listError = null,
@@ -406,10 +463,10 @@ class FeedbackRepository(
                         canRetry = true
                     ),
                     items = completeItems,
-                    total = latestTotal,
-                    loadedPage = pages,
+                    total = scan.total,
+                    loadedPage = scan.pages,
                     hasLoaded = true,
-                    hasMore = completeItems.size < latestTotal,
+                    hasMore = completeItems.size.toLong() < scan.total,
                     loading = false,
                     loadingMore = false,
                     listError = null,
@@ -419,6 +476,60 @@ class FeedbackRepository(
                 )
             }
         }
+    }
+
+    private sealed interface FeedbackScan {
+        data object Cancelled : FeedbackScan
+        data class Failure(val failure: ApiResult.Failure) : FeedbackScan
+        data class Success(
+            val items: List<FeedbackItem>,
+            val pages: Int,
+            val total: Long,
+            val complete: Boolean
+        ) : FeedbackScan
+    }
+
+    private suspend fun scanOwnFeedback(
+        session: AccountSession,
+        activeGeneration: Long
+    ): FeedbackScan {
+        val scanned = mutableListOf<FeedbackItem>()
+        var rawCount = 0
+        var pages = 0
+        var latestTotal = 0L
+        var complete = false
+        while (pages < MAX_VERIFY_PAGES) {
+            val pageNumber = pages + 1
+            when (
+                val result = api.mine(
+                    session.serverUrl,
+                    session.accessToken,
+                    pageNumber,
+                    pageSize,
+                    NETWORK_TIMEOUT_MILLIS
+                )
+            ) {
+                is ApiResult.Success -> {
+                    if (!isActive(activeGeneration)) return FeedbackScan.Cancelled
+                    pages = pageNumber
+                    latestTotal = result.value.total
+                    scanned += result.value.items
+                    rawCount += result.value.items.size
+                    if (result.value.items.isEmpty() || rawCount >= result.value.total) {
+                        complete = true
+                        break
+                    }
+                }
+                is ApiResult.Failure -> return FeedbackScan.Failure(result)
+            }
+        }
+        if (!isActive(activeGeneration)) return FeedbackScan.Cancelled
+        return FeedbackScan.Success(
+            items = scanned.distinctBy { it.id },
+            pages = pages,
+            total = latestTotal,
+            complete = complete
+        )
     }
 
     private fun activeSessionOrNull(): AccountSession? {
@@ -440,7 +551,10 @@ class FeedbackRepository(
         if (generation != expectedGeneration) {
             false
         } else {
-            if (clearPending) pending = null
+            if (clearPending) {
+                pending = null
+                pendingStore?.clear()
+            }
             _state.value = transform(_state.value)
             true
         }

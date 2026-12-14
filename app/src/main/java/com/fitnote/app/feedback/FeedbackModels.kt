@@ -31,6 +31,17 @@ data class FeedbackDraft(
     val content: String
 )
 
+data class PendingFeedback(
+    val draft: FeedbackDraft,
+    val baselineIds: Set<Long>
+)
+
+interface FeedbackPendingStore {
+    fun read(identity: String): PendingFeedback?
+    fun write(identity: String, pending: PendingFeedback)
+    fun clear()
+}
+
 data class FeedbackItem(
     val id: Long,
     val categoryCode: Int,
