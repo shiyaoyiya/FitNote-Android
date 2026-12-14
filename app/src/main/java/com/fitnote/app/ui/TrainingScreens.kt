@@ -50,6 +50,7 @@ fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
     val days by vm.days.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var pendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
+    val selectedForExport = remember { mutableStateListOf<String>() }
     val today = LocalDate.now().toString()
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练", "选择模板开始，或整理你的计划")
@@ -95,6 +96,19 @@ fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
                     val links = templateActions.filter { it.templateId == tpl.id }.sortedBy { it.position }
                     Panel(Modifier.fillMaxWidth().testTag("template-card-${tpl.id}")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = tpl.id in selectedForExport,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        if (tpl.id !in selectedForExport) selectedForExport += tpl.id
+                                    } else {
+                                        selectedForExport.remove(tpl.id)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .testTag("select-template-${tpl.id}")
+                                    .semantics { contentDescription = "选择导出 ${tpl.name}" }
+                            )
                             Box(Modifier.size(13.dp).background(colorFromHex(tpl.color), CircleShape)); Spacer(Modifier.width(9.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(tpl.name, fontWeight = FontWeight.Bold)
@@ -125,6 +139,7 @@ fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
                         }
                     }
                 }
+                TemplateExchangeSection(vm, active, selectedForExport)
                 if (deleted.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Text("已删除模板", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -161,6 +176,7 @@ fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
         )
     }
+    TemplateExchangePreviewDialog(vm)
 }
 
 @Composable

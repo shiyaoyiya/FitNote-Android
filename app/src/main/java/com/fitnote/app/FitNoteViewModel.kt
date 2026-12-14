@@ -7,6 +7,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.TemplateExchangeService
+import com.fitnote.app.backup.TemplateImportPreview
+import com.fitnote.app.backup.TemplateImportRequest
 import com.fitnote.app.data.*
 import com.fitnote.app.domain.*
 import com.fitnote.app.platform.TimerScheduler
@@ -23,6 +26,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
     val dao = db.dao()
     val gateway = BackupGateway(db)
+    private val templateExchange = TemplateExchangeService(db)
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
     private val settingsStore = SettingsStore(app)
@@ -54,6 +58,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val statBaselines = dao.observeStatBaselines().cached(emptyList())
 
     val pendingImport = MutableStateFlow<ParsedBackup?>(null)
+    val pendingTemplateExchange = MutableStateFlow<TemplateImportPreview?>(null)
     val busy = MutableStateFlow(false)
     val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -111,6 +116,68 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun exportText(onReady: (String) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         onReady(gateway.export())
     }
+
+    fun previewTemplateExchange(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        busy.value = true
+        try {
+            pendingTemplateExchange.value = null
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                it.readNBytes(2_000_001)
+            } ?: error("无法读取所选文件")
+            require(bytes.size <= 2_000_000) { "模板 JSON 超过 2 MB 限制" }
+            pendingTemplateExchange.value = templateExchange.preview(bytes.decodeToString())
+        } catch (e: Exception) {
+            notify("模板 JSON 无法预览：${e.message ?: "文件解析失败"}")
+        } finally { busy.value = false }
+    }
+
+    fun previewTemplateExchangeText(text: String) = viewModelScope.launch(Dispatchers.IO) {
+        busy.value = true
+        try {
+            pendingTemplateExchange.value = null
+            pendingTemplateExchange.value = templateExchange.preview(text)
+        } catch (e: Exception) {
+            notify("模板 JSON 无法预览：${e.message ?: "文件解析失败"}")
+        } finally { busy.value = false }
+    }
+
+    fun cancelTemplateExchange() { pendingTemplateExchange.value = null }
+
+    fun confirmTemplateExchange(request: TemplateImportRequest, onDone: (Boolean) -> Unit = {}) =
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = pendingTemplateExchange.value ?: return@launch
+            busy.value = true
+            var ok = false
+            try {
+                templateExchange.import(preview.document, request)
+                pendingTemplateExchange.value = null
+                val skipped = preview.templates.count {
+                    it.existingTemplateId != null && it.sourceId !in request.overwriteTemplateIds
+                }
+                val imported = preview.templates.size - skipped
+                notify("模板导入完成：处理 $imported 个，跳过 $skipped 个；训练历史未改变")
+                ok = true
+            } catch (e: Exception) {
+                notify("模板导入失败，本地数据未改变：${e.message ?: "写入错误"}")
+            } finally {
+                busy.value = false
+                onDone(ok)
+            }
+        }
+
+    fun exportTemplatesTo(uri: Uri, templateIds: Set<String>) =
+        viewModelScope.launch(Dispatchers.IO) {
+            busy.value = true
+            try {
+                require(templateIds.isNotEmpty()) { "请先选择要导出的模板" }
+                val json = templateExchange.export(templateIds)
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
+                    ?: error("无法打开导出位置")
+                notify("已导出 ${templateIds.size} 个模板；文件只包含模板和动作定义")
+            } catch (e: Exception) {
+                notify("模板导出失败：${e.message ?: "写入错误"}")
+            } finally { busy.value = false }
+        }
 
     fun updateSettings(transform: (ThemeSettings) -> ThemeSettings) = viewModelScope.launch {
         val current = (dao.preferences() ?: TrainingPreferencesEntity()).toThemeSettings()
