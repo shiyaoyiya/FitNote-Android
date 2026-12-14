@@ -2,6 +2,7 @@ package com.fitnote.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,7 +25,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.domain.SystemVisualState
+import com.fitnote.app.domain.VisualPreferences
 import com.fitnote.app.ui.components.GlassSurface
+import com.fitnote.app.ui.components.LocalGlassBackdrop
+import com.fitnote.app.ui.components.LocalVisualEffects
 import com.fitnote.app.ui.theme.*
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -30,7 +37,13 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 private val tabs = listOf("calendar" to "日历", "training" to "训练", "actions" to "动作", "stats" to "统计", "profile" to "我的")
 
 @Composable
-fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean) {
+fun FitNoteRoot(
+    vm: FitNoteViewModel,
+    dark: Boolean,
+    systemReduceMotion: Boolean,
+    systemReduceTransparency: Boolean = false,
+    systemHighContrast: Boolean = false
+) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
@@ -40,11 +53,23 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
     val pending by vm.pendingImport.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val visualPlan = VisualPreferences.resolve(
+        settings,
+        SystemVisualState(
+            reduceMotion = systemReduceMotion,
+            reduceTransparency = systemReduceTransparency,
+            highContrast = systemHighContrast
+        )
+    )
     val immersive = route.startsWith("workout/") || route.startsWith("template/") || route.startsWith("action-history/")
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(vm) {
         while (true) { kotlinx.coroutines.delay(30_000); vm.tick() }
     }
+    CompositionLocalProvider(
+        LocalVisualEffects provides visualPlan,
+        LocalGlassBackdrop provides backdrop
+    ) {
     Box(Modifier.fillMaxSize()) {
         AmbientBackground(dark, Modifier.fillMaxSize().layerBackdrop(backdrop))
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -85,11 +110,27 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
             if (!immersive) {
                 GlassSurface(backdrop, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).height(66.dp),
                     shape = RoundedCornerShape(33.dp), tint = colors.surface.copy(alpha = if (dark) .48f else .72f),
-                    reduced = settings.glassAutoDegrade && systemReduceMotion) {
+                    useBackdrop = visualPlan.useBackdrop,
+                    fallbackTint = colors.surface) {
                     Row(Modifier.fillMaxSize().padding(horizontal = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         tabs.forEach { (target, label) ->
                             val selected = route == target
-                            Box(Modifier.weight(1f).height(48.dp).background(if (selected) colors.primary.copy(alpha = .15f) else Color.Transparent, RoundedCornerShape(24.dp))
+                            val tabShape = RoundedCornerShape(24.dp)
+                            val indicator = if (selected && visualPlan.useBubbleFill) {
+                                Modifier.background(colors.primary.copy(alpha = .15f), tabShape)
+                            } else if (selected) {
+                                Modifier.border(1.dp, colors.primary, tabShape)
+                            } else Modifier
+                            Box(Modifier.weight(1f).height(48.dp).then(indicator)
+                                .semantics {
+                                    if (selected) {
+                                        stateDescription = if (visualPlan.useBubbleFill) {
+                                            "气泡填充已启用"
+                                        } else {
+                                            "气泡填充已关闭"
+                                        }
+                                    }
+                                }
                                 .clickable {
                                     nav.navigate(target) {
                                         popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -105,6 +146,7 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (immersive) 16.dp else 86.dp))
+    }
     }
     if (pending != null) ImportDialog(vm)
 }

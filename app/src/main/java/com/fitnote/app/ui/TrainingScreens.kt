@@ -603,10 +603,13 @@ private fun ActionEntryCard(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val firstIsWeight = settings.entryOrder != "repsFirst"
-            OutlinedTextField(weight, { weight = it }, Modifier.weight(1f).focusRequester(weightFocus).testTag("weight-$actionId"), label = { Text("重量 kg") }, singleLine = true,
+            val bubble = if (settings.bubbleFill) {
+                Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = .55f), RoundedCornerShape(28.dp))
+            } else Modifier
+            OutlinedTextField(weight, { weight = it }, Modifier.weight(1f).then(bubble).focusRequester(weightFocus).testTag("weight-$actionId"), label = { Text("重量 kg") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = if (firstIsWeight) ImeAction.Next else ImeAction.Done),
                 keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }, onDone = { onAdd(weight, reps) }))
-            OutlinedTextField(reps, { reps = it }, Modifier.weight(1f).focusRequester(repsFocus).testTag("reps-$actionId"), label = { Text("次数") }, singleLine = true,
+            OutlinedTextField(reps, { reps = it }, Modifier.weight(1f).then(bubble).focusRequester(repsFocus).testTag("reps-$actionId"), label = { Text("次数") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = if (firstIsWeight) ImeAction.Done else ImeAction.Next),
                 keyboardActions = KeyboardActions(onDone = { onAdd(weight, reps) }, onNext = { weightFocus.requestFocus() }))
         }
