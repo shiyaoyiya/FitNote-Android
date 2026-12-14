@@ -464,8 +464,20 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                 val actionEntries = entries.filter { it.date == date && it.actionId == actionId && !it.isPlaceholder }
                 val prior = actionEntries.lastOrNull()?.let { e -> stages.firstOrNull { it.entryId == e.id } }
                 val matchingDraft = draft?.takeIf { it.selectedActionId == actionId }
+                val comparison = remember(actionId, date, entries, stages, actions, days, snapshots) {
+                    TrainingCardComparisonRules.calculate(
+                        action = action,
+                        trainingDate = date,
+                        entries = entries,
+                        stages = stages,
+                        days = days,
+                        dayTemplates = snapshots,
+                        actionId = actionId
+                    )
+                }
                 ActionEntryCard(
                     action = action, actionId = actionId, target = target, entries = actionEntries, stages = stages,
+                    comparison = comparison,
                     initialWeight = matchingDraft?.weightInput ?: prior?.weightKg?.let { formatNumber(it) }.orEmpty(),
                     initialReps = matchingDraft?.repsInput ?: prior?.reps?.toString().orEmpty(),
                     settings = settings,
@@ -535,6 +547,7 @@ private fun RestTimerPanel(vm: FitNoteViewModel) {
 @Composable
 private fun ActionEntryCard(
     action: ActionEntity?, actionId: String, target: Int, entries: List<EntryEntity>, stages: List<StageEntity>,
+    comparison: TrainingCardComparison,
     initialWeight: String, initialReps: String, settings: ThemeSettings,
     onHistory: () -> Unit,
     onAdd: (String, String) -> Unit, onComplex: () -> Unit, onEdit: (EntryEntity) -> Unit,
@@ -560,11 +573,13 @@ private fun ActionEntryCard(
                 Text("${entries.size}/${target.coerceAtLeast(entries.size)}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
         }
+        LatestTrainingSummary(actionId, mode, comparison)
         entries.forEachIndexed { index, entry ->
             val ss = stages.filter { it.entryId == entry.id }.sortedBy { it.position }
             val type = runCatching { SetType.valueOf(entry.type) }.getOrDefault(SetType.NORMAL)
             val domain = Entry(entry.id, entry.actionId, type, false, ss.map { Stage(it.id, it.position, it.reps, it.weightKg) })
             val total = TrainingRules.entryTotal(domain, mode, action?.isUnilateral == true)
+            val setComparison = comparison.sets.firstOrNull { it.entryId == entry.id }
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .65f), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { onEdit(entry) }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${index + 1}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -572,6 +587,15 @@ private fun ActionEntryCard(
                     Column(Modifier.weight(1f)) {
                         Text("${type.label} · " + ss.joinToString(" + ") { "${it.reps}×${formatNumber(it.weightKg)}kg" })
                         Text("容量 ${formatNumber(total)} kg", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            comparisonText(setComparison, mode),
+                            color = comparisonColor(setComparison?.outcome),
+                            fontWeight = if (setComparison?.outcome == SetComparisonOutcome.IMPROVED ||
+                                setComparison?.outcome == SetComparisonOutcome.REGRESSED
+                            ) FontWeight.SemiBold else FontWeight.Normal,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("workout-comparison-$actionId-${index + 1}")
+                        )
                     }
                     TextButton(onClick = { onDelete(entry) }) { Text("删") }
                 }
@@ -591,6 +615,71 @@ private fun ActionEntryCard(
             OutlinedButton(onClick = onComplex, Modifier.weight(1f).testTag("complex-$actionId")) { Text("复杂组 / 面板") }
         }
     }
+}
+
+@Composable
+private fun LatestTrainingSummary(
+    actionId: String,
+    mode: BodyweightMode,
+    comparison: TrainingCardComparison
+) {
+    Column(
+        Modifier.fillMaxWidth().testTag("workout-latest-$actionId"),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            if (comparison.latestDate == null) "最近一次有效训练：暂无有效历史"
+            else "最近一次有效训练：${comparison.latestDate}",
+            color = if (comparison.latestDate == null) MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodySmall
+        )
+        comparison.latestSets.forEachIndexed { index, set ->
+            Text(
+                "上次第${index + 1}组：${historicalSetText(set, mode)}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("workout-last-set-$actionId-${index + 1}")
+            )
+        }
+    }
+}
+
+private fun historicalSetText(set: HistoricalTrainingSet, mode: BodyweightMode): String {
+    val stages = set.stages.joinToString(" + ") { stage ->
+        val weight = formatNumber(kotlin.math.abs(stage.weightKg))
+        when (mode) {
+            BodyweightMode.BODYWEIGHT -> "${stage.reps}次"
+            BodyweightMode.ASSISTED -> "${stage.reps}次(-${weight}kg)"
+            BodyweightMode.WEIGHTED -> "${stage.reps}次(+${weight}kg)"
+            BodyweightMode.EXTERNAL -> if (stage.weightKg > 0) "${stage.reps}×${formatNumber(stage.weightKg)}kg" else "${stage.reps}次"
+        }
+    }
+    return stages + if (set.type != SetType.NORMAL) " · ${set.type.label}" else ""
+}
+
+private fun comparisonText(comparison: TrainingSetComparison?, mode: BodyweightMode): String {
+    if (comparison == null) return "本次组：未计入有效比较"
+    val previous = comparison.previousAmount
+    return when (comparison.outcome) {
+        SetComparisonOutcome.NO_HISTORY -> "与上次相比：暂无有效历史"
+        SetComparisonOutcome.NO_CORRESPONDING_SET -> "与上次相比：上次无对应组"
+        SetComparisonOutcome.UNCHANGED -> "与上次相比：持平"
+        SetComparisonOutcome.IMPROVED, SetComparisonOutcome.REGRESSED -> {
+            if (mode == BodyweightMode.ASSISTED) return "与上次相比：${comparison.outcome.label}"
+            val delta = comparison.currentAmount - previous!!
+            val sign = if (delta > 0) "+" else ""
+            "与上次相比：${comparison.outcome.label} · $sign${formatNumber(delta)} ${comparison.unit.label}"
+        }
+    }
+}
+
+@Composable
+private fun comparisonColor(outcome: SetComparisonOutcome?): Color = when (outcome) {
+    SetComparisonOutcome.IMPROVED -> MaterialTheme.colorScheme.primary
+    SetComparisonOutcome.REGRESSED -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
