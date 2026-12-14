@@ -725,7 +725,7 @@ object BackupFormat {
         "compound", "超级组", "复合" -> "COMPOUND"
         else -> "NORMAL"
     }
-    private fun normalizeMode(raw: String): String = when (raw.lowercase()) {
+    internal fun normalizeMode(raw: String): String = when (raw.lowercase()) {
         "bodyweight", "self", "自重" -> "BODYWEIGHT"
         "assisted", "assist", "辅助" -> "ASSISTED"
         "weighted", "负重自重" -> "WEIGHTED"
