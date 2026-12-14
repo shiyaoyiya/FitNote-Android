@@ -128,6 +128,7 @@ object TrainingSummaryCalculator {
     internal data class StrengthFact(
         val date: LocalDate,
         val actionId: String,
+        val entryId: String,
         val volumeKg: Double
     )
 
@@ -189,7 +190,7 @@ object TrainingSummaryCalculator {
                 action?.isUnilateral == true
             )
             if (!total.isFinite()) return@mapNotNull null
-            StrengthFact(date, entry.actionId, total)
+            StrengthFact(date, entry.actionId, entry.id, total)
         }.toList()
     }
 

@@ -1,6 +1,8 @@
 package com.fitnote.app.domain
 
 import com.fitnote.app.data.ActionEntity
+import com.fitnote.app.data.DayEntity
+import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import org.junit.Assert.assertEquals
@@ -48,7 +50,7 @@ class ActionHistoryRulesTest {
     }
 
     @Test
-    fun `capacity uses saved action mode and unilateral rule while one rep maximum uses the heaviest stage`() {
+    fun `capacity uses saved action mode and unilateral rule`() {
         val unilateralAssisted = action.copy(bodyweightMode = "ASSISTED", isUnilateral = true)
         val entries = listOf(
             EntryEntity("a", "2026-12-01", actionId = action.id, position = 0, type = "NORMAL"),
@@ -69,6 +71,70 @@ class ActionHistoryRulesTest {
         assertEquals(5, history.first().maxReps)
         assertEquals(35.0, history.first().estimatedOneRmKg, 0.001)
         assertEquals("5次(-20kg)+10次(-10kg)", history.last().entries.single().displayText)
+    }
+
+    @Test
+    fun `estimated one rep maximum uses the best saved stage like the strength record summary`() {
+        val entries = listOf(
+            EntryEntity("heavy-single", "2026-12-13", actionId = action.id, position = 0, type = "NORMAL"),
+            EntryEntity("lighter-high-reps", "2026-12-13", actionId = action.id, position = 1, type = "NORMAL")
+        )
+        val stages = listOf(
+            StageEntity("heavy-single-stage", "heavy-single", 0, reps = 1, weightKg = 100.0),
+            StageEntity("lighter-high-reps-stage", "lighter-high-reps", 0, reps = 15, weightKg = 80.0)
+        )
+
+        val history = ActionHistoryRules.sessions(action, entries, stages)
+        val strengthRecord = Analytics.strengthRecords(entries, stages, listOf(action)).single()
+
+        assertEquals(120.0, strengthRecord.oneRm, 0.001)
+        assertEquals(strengthRecord.oneRm, history.single().estimatedOneRmKg, 0.001)
+    }
+
+    @Test
+    fun `history only includes facts that are valid effective strength training`() {
+        val validDate = "2026-12-13"
+        val restDate = "2026-12-12"
+        val linkedAerobicDate = "2026-12-11"
+        val aerobicOnlyDate = "2026-12-10"
+        val entries = listOf(
+            EntryEntity("valid", validDate, actionId = action.id, position = 0, type = "NORMAL"),
+            EntryEntity("rest", restDate, actionId = action.id, position = 0, type = "NORMAL"),
+            EntryEntity("linked-aerobic", linkedAerobicDate, "aerobic-linked", action.id, position = 0, type = "NORMAL"),
+            EntryEntity("aerobic-only", aerobicOnlyDate, actionId = action.id, position = 0, type = "NORMAL"),
+            EntryEntity("bad-date", "2026-99-99", actionId = action.id, position = 0, type = "NORMAL"),
+            EntryEntity("infinite-volume", "2026-12-09", actionId = action.id, position = 0, type = "NORMAL")
+        )
+        val stages = listOf(
+            StageEntity("valid-stage", "valid", 0, reps = 8, weightKg = 50.0),
+            StageEntity("rest-stage", "rest", 0, reps = 8, weightKg = 60.0),
+            StageEntity("linked-aerobic-stage", "linked-aerobic", 0, reps = 8, weightKg = 70.0),
+            StageEntity("aerobic-only-stage", "aerobic-only", 0, reps = 8, weightKg = 80.0),
+            StageEntity("bad-date-stage", "bad-date", 0, reps = 8, weightKg = 90.0),
+            StageEntity("infinite-stage", "infinite-volume", 0, reps = 10, weightKg = Double.MAX_VALUE)
+        )
+
+        val history = ActionHistoryRules.sessions(
+            action = action,
+            entries = entries,
+            stages = stages,
+            days = listOf(
+                DayEntity(validDate),
+                DayEntity(restDate, isRestDay = true),
+                DayEntity(linkedAerobicDate),
+                DayEntity(aerobicOnlyDate),
+                DayEntity("2026-12-09")
+            ),
+            dayTemplates = listOf(
+                DayTemplateEntity("strength", validDate, "力量", "#112233"),
+                DayTemplateEntity("aerobic-linked", linkedAerobicDate, "跑步", "#445566", isAerobic = true),
+                DayTemplateEntity("aerobic-only-template", aerobicOnlyDate, "单车", "#778899", isAerobic = true)
+            )
+        )
+
+        assertEquals(listOf(validDate), history.map { it.date })
+        assertEquals(400.0, history.single().totalVolumeKg, 0.001)
+        assertEquals(listOf("valid"), history.single().entries.map { it.entryId })
     }
 
     @Test

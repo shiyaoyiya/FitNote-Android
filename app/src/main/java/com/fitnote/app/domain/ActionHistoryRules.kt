@@ -1,6 +1,8 @@
 package com.fitnote.app.domain
 
 import com.fitnote.app.data.ActionEntity
+import com.fitnote.app.data.DayEntity
+import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import java.math.BigDecimal
@@ -47,45 +49,64 @@ object ActionHistoryRules {
     fun sessions(
         action: ActionEntity,
         entries: List<EntryEntity>,
-        stages: List<StageEntity>
+        stages: List<StageEntity>,
+        days: List<DayEntity> = emptyList(),
+        dayTemplates: List<DayTemplateEntity> = emptyList()
     ): List<ActionHistorySession> {
         val mode = enumOrDefault(action.bodyweightMode, BodyweightMode.EXTERNAL)
+        val actionEntries = entries.filter { it.actionId == action.id }
+        val facts = TrainingSummaryCalculator.strengthFacts(
+            entries = actionEntries,
+            stages = stages,
+            actions = listOf(action),
+            days = days,
+            dayTemplates = dayTemplates
+        )
         val stagesByEntry = stages.groupBy { it.entryId }
-        val dated = entries.asSequence()
-            .filter { it.actionId == action.id && !it.isPlaceholder }
-            .mapNotNull { entry ->
+        val entriesById = actionEntries.associateBy { it.id }
+        val dated = facts.asSequence()
+            .mapNotNull { fact ->
+                val entry = entriesById[fact.entryId] ?: return@mapNotNull null
                 val saved = stagesByEntry[entry.id].orEmpty()
                     .sortedWith(compareBy<StageEntity> { it.position }.thenBy { it.id })
                     .filter { it.reps > 0 && it.weightKg.isFinite() }
                 if (saved.isEmpty()) return@mapNotNull null
                 val type = enumOrDefault(entry.type, SetType.NORMAL)
                 val stages = saved.map { Stage(it.id, it.position, it.reps, it.weightKg) }
-                val domainEntry = Entry(entry.id, entry.actionId, type, false, stages)
-                val volume = round(TrainingRules.entryTotal(domainEntry, mode, action.isUnilateral))
-                entry to ActionHistorySet(
-                    entryId = entry.id,
-                    type = type,
-                    stages = stages,
-                    volumeKg = volume,
-                    displayText = stageText(type, stages, mode)
+                Triple(
+                    entry,
+                    fact.volumeKg,
+                    ActionHistorySet(
+                        entryId = entry.id,
+                        type = type,
+                        stages = stages,
+                        volumeKg = round(fact.volumeKg),
+                        displayText = stageText(type, stages, mode)
+                    )
                 )
             }
             .groupBy { it.first.date }
 
         val ordered = dated.keys.sortedDescending().map { date ->
-            val dayEntries = dated.getValue(date)
-                .sortedWith(compareBy<Pair<EntryEntity, ActionHistorySet>> { it.first.position }
+            val dayRecords = dated.getValue(date)
+                .sortedWith(compareBy<Triple<EntryEntity, Double, ActionHistorySet>> { it.first.position }
                     .thenBy { it.first.createdAt }.thenBy { it.first.id })
-                .map { it.second }
-            val total = round(dayEntries.sumOf { it.volumeKg })
-            val heaviest = dayEntries.asSequence()
+            val dayEntries = dayRecords
+                .map { it.third }
+            val total = round(dayRecords.sumOf { it.second })
+            val allStages = dayEntries.asSequence()
                 .flatMap { it.stages.asSequence() }
+            val heaviest = allStages
                 .filter { it.weightKg > 0 && it.reps > 0 }
                 .fold(null as Stage?) { best, stage ->
                     if (best == null || stage.weightKg > best.weightKg) stage else best
                 }
             val maxWeight = heaviest?.weightKg ?: 0.0
             val maxReps = heaviest?.reps ?: 0
+            val estimatedOneRm = dayEntries.asSequence()
+                .flatMap { it.stages.asSequence() }
+                .maxOfOrNull { TrainingRules.estimatedOneRm(it.weightKg, it.reps) }
+                ?: 0.0
             ActionHistorySession(
                 date = date,
                 displayDate = date.replace('-', '/'),
@@ -94,7 +115,7 @@ object ActionHistoryRules {
                 deltaFromPreviousKg = null,
                 maxWeightKg = maxWeight,
                 maxReps = maxReps,
-                estimatedOneRmKg = round(TrainingRules.estimatedOneRm(maxWeight, maxReps))
+                estimatedOneRmKg = round(estimatedOneRm)
             )
         }
         return ordered.mapIndexed { index, session ->

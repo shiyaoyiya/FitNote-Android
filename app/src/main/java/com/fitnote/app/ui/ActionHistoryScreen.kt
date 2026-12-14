@@ -72,12 +72,14 @@ import kotlin.math.min
 fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
     val vm: ActionHistoryViewModel = viewModel(key = "action-history-$actionId")
     val actions by vm.actions.collectAsStateWithLifecycle()
+    val days by vm.days.collectAsStateWithLifecycle()
+    val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val action = actions.firstOrNull { it.id == actionId }
-    val history = remember(action, entries, stages) {
-        action?.let { ActionHistoryRules.sessions(it, entries, stages) }.orEmpty()
+    val history = remember(action, entries, stages, days, dayTemplates) {
+        action?.let { ActionHistoryRules.sessions(it, entries, stages, days, dayTemplates) }.orEmpty()
     }
     val actionName = action?.name ?: "历史动作"
     var editableName by remember(actionId) { mutableStateOf(action?.name.orEmpty()) }

@@ -7,6 +7,8 @@ import com.fitnote.app.data.ActionHistoryService
 import com.fitnote.app.data.ActionHistoryCommandResult
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.AppDatabase
+import com.fitnote.app.data.DayEntity
+import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,10 @@ class ActionHistoryViewModel(application: Application) : AndroidViewModel(applic
     private val service = ActionHistoryService(db)
 
     val actions: StateFlow<List<ActionEntity>> = dao.observeActions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val days: StateFlow<List<DayEntity>> = dao.observeDays()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val dayTemplates: StateFlow<List<DayTemplateEntity>> = dao.observeDayTemplates()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val entries: StateFlow<List<EntryEntity>> = dao.observeEntries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
