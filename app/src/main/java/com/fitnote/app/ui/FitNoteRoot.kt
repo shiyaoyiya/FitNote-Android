@@ -32,6 +32,8 @@ import com.fitnote.app.account.SessionState
 import com.fitnote.app.announcements.AnnouncementScreen
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
+import com.fitnote.app.reminders.ReminderViewModel
+import com.fitnote.app.reminders.TrainingReminderScreen
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
 import com.fitnote.app.ui.components.GlassSurface
@@ -49,12 +51,22 @@ fun FitNoteRoot(
     dark: Boolean,
     systemReduceMotion: Boolean,
     systemReduceTransparency: Boolean = false,
-    systemHighContrast: Boolean = false
+    systemHighContrast: Boolean = false,
+    pendingWorkoutDate: String? = null,
+    onWorkoutNavigated: () -> Unit = {}
 ) {
     val nav = rememberNavController()
+    LaunchedEffect(pendingWorkoutDate, nav) {
+        val date = pendingWorkoutDate?.takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
+        if (date != null) {
+            nav.navigate("workout/$date") { launchSingleTop = true }
+            onWorkoutNavigated()
+        }
+    }
     val accountVm: AccountViewModel = viewModel()
     val accountState by accountVm.state.collectAsStateWithLifecycle()
     val feedbackVm: FeedbackViewModel = viewModel()
+    val reminderVm: ReminderViewModel = viewModel()
     val feedbackIdentity = (accountState.session as? SessionState.Authenticated)
         ?.session
         ?.let { "${it.serverUrl}|${it.user.id ?: it.user.username}" }
@@ -99,6 +111,7 @@ fun FitNoteRoot(
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { nav.navigate("announcements") { launchSingleTop = true } }) { Text("公告") }
                         TextButton(onClick = { nav.navigate("feedback") { launchSingleTop = true } }) { Text("反馈") }
+                        TextButton(onClick = { nav.navigate("reminders") { launchSingleTop = true } }) { Text("提醒") }
                         TextButton(onClick = { nav.navigate("account") { launchSingleTop = true } }) { Text("账号与连接") }
                     }
                 }
@@ -121,6 +134,9 @@ fun FitNoteRoot(
                             onBack = { nav.popBackStack() },
                             onLogin = { nav.navigate("account") { launchSingleTop = true } }
                         )
+                    }
+                    composable("reminders") {
+                        TrainingReminderScreen(reminderVm, vm, onBack = { nav.popBackStack() })
                     }
                     composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
                     composable("day/{date}") { back -> DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }

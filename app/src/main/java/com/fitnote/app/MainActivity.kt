@@ -25,13 +25,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.platform.TimerScheduler
+import com.fitnote.app.reminders.TrainingReminderContract
 import com.fitnote.app.ui.FitNoteRoot
 import com.fitnote.app.ui.theme.FitNoteTheme
+import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
+    private val pendingWorkoutDate = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingWorkoutDate.value = reminderWorkoutDate(intent)
         TimerScheduler.createChannels(this)
         setContent {
             val vm: FitNoteViewModel = viewModel()
@@ -45,10 +50,27 @@ class MainActivity : ComponentActivity() {
                     dark,
                     systemVisualState.reduceMotion,
                     systemVisualState.reduceTransparency,
-                    systemVisualState.highContrast
+                    systemVisualState.highContrast,
+                    pendingWorkoutDate.value,
+                    onWorkoutNavigated = {
+                        pendingWorkoutDate.value = null
+                        intent?.removeExtra(TrainingReminderContract.WORKOUT_DATE_EXTRA)
+                    }
                 )
             }
         }
+    }
+
+    public override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingWorkoutDate.value = reminderWorkoutDate(intent)
+    }
+
+    private fun reminderWorkoutDate(intent: Intent?): String? {
+        if (intent?.action != TrainingReminderContract.ACTION_OPEN_TRAINING) return null
+        val raw = intent.getStringExtra(TrainingReminderContract.WORKOUT_DATE_EXTRA) ?: return null
+        return runCatching { LocalDate.parse(raw).toString() }.getOrNull()
     }
 }
 
