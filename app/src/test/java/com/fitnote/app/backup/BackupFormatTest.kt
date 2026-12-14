@@ -163,6 +163,12 @@ class BackupFormatTest {
         assertEquals(listOf("2026-12-01" to 55.0), parsed.weights.map { it.date to it.weightKg })
     }
 
+    @Test fun `original profile without an activity factor keeps the conservative default`() {
+        val text = """{"version":"1.0","data":{"fitness_user_profile":"{\"gender\":\"male\",\"birthDate\":\"1990-01\",\"height\":175,\"weight\":70}"}}"""
+        val profile = requireNotNull(BackupFormat.parse(text).profile)
+        assertEquals(1.2, profile.activityFactor, 0.0)
+    }
+
     @Test fun `supported original documents become native facts and survive canonical round trip`() {
         val original = """
             {"version":"1.0","backupType":"full","data":{

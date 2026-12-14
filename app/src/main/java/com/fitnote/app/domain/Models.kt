@@ -54,7 +54,7 @@ data class BodyProfile(
     val birthYearMonth: String = "",
     val heightCm: Double = 0.0,
     val weightKg: Double = 0.0,
-    val activityFactor: Double = 1.375
+    val activityFactor: Double = 1.2
 )
 
 data class BackupSummary(

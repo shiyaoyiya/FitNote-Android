@@ -2,8 +2,6 @@ package com.fitnote.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,19 +11,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
-import com.fitnote.app.data.BodyProfileEntity
-import com.fitnote.app.domain.BodyProfile
 import com.fitnote.app.domain.ThemeSettings
-import com.fitnote.app.domain.TrainingRules
 import java.time.LocalDate
 
 @Composable
@@ -53,7 +45,7 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
             if (records.any { !it.success }) TextButton(onClick = { vm.retryBackup(records.first { !it.success }.sessionKey) }) { Text("重试失败的自动备份") }
         }
         SettingsPanel(settings, vm)
-        BodyPanel(vm, profile, weights)
+        BodyDataPanel(vm, profile, weights)
         PlanPanel(vm, templates, nav)
         AnniversaryPanel(vm, anniversaries)
         Spacer(Modifier.height(28.dp))
@@ -101,59 +93,6 @@ private fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f)); Switch(checked, onChange) }
-}
-
-@Composable
-private fun BodyPanel(vm: FitNoteViewModel, stored: BodyProfileEntity?, weights: List<com.fitnote.app.data.WeightRecordEntity>) {
-    var gender by remember(stored?.gender) { mutableStateOf(if (stored?.gender == "female") "女" else "男") }
-    var birth by remember(stored?.birthYearMonth) { mutableStateOf(stored?.birthYearMonth.orEmpty()) }
-    var height by remember(stored?.heightCm) { mutableStateOf(stored?.heightCm?.takeIf { it > 0 }?.let { formatNumber(it) }.orEmpty()) }
-    var weight by remember(stored?.weightKg) { mutableStateOf(stored?.weightKg?.takeIf { it > 0 }?.let { formatNumber(it) }.orEmpty()) }
-    var factor by remember(stored?.activityFactor) { mutableStateOf(formatNumber(stored?.activityFactor ?: 1.375)) }
-    var newDate by remember { mutableStateOf(LocalDate.now().toString()) }
-    var newWeight by remember { mutableStateOf("") }
-    val domain = BodyProfile(gender, birth, height.toDoubleOrNull() ?: 0.0, weight.toDoubleOrNull() ?: 0.0, factor.toDoubleOrNull() ?: 0.0)
-    Panel(Modifier.fillMaxWidth()) {
-        Text("身体档案与体重", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(gender == "男", { gender = "男" }, label = { Text("男") }); FilterChip(gender == "女", { gender = "女" }, label = { Text("女") })
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(birth, { birth = it }, Modifier.weight(1f), label = { Text("出生年月") }, placeholder = { Text("1990-06") }, singleLine = true)
-            OutlinedTextField(height, { height = it }, Modifier.weight(1f), label = { Text("身高 cm") }, singleLine = true)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(weight, { weight = it }, Modifier.weight(1f), label = { Text("体重 kg") }, singleLine = true)
-            OutlinedTextField(factor, { factor = it }, Modifier.weight(1f), label = { Text("活动系数") }, singleLine = true)
-        }
-        Button(onClick = { vm.saveBodyProfile(gender, birth, height.toDoubleOrNull() ?: 0.0, weight.toDoubleOrNull() ?: 0.0, factor.toDoubleOrNull() ?: 0.0) }, Modifier.fillMaxWidth()) { Text("保存并记录今日体重") }
-        val bmr = TrainingRules.bmr(domain); val tdee = TrainingRules.tdee(domain)
-        if (bmr > 0) Text("BMR ${"%.1f".format(bmr)} kcal/天 · TDEE ${"%.0f".format(tdee)} kcal/天", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-        if (weights.size >= 2) {
-            val min = weights.minOf { it.weightKg }; val max = weights.maxOf { it.weightKg }; val span = (max - min).coerceAtLeast(1.0)
-            val chartColor = MaterialTheme.colorScheme.primary
-            Canvas(Modifier.fillMaxWidth().height(120.dp)) {
-                val path = Path()
-                weights.forEachIndexed { i, w ->
-                    val x = if (weights.size == 1) 0f else size.width * i / (weights.size - 1)
-                    val y = size.height - ((w.weightKg - min) / span * size.height * .82 + size.height * .09).toFloat()
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(path, chartColor, style = Stroke(width = 4.dp.toPx()))
-                weights.forEachIndexed { i, w ->
-                    val x = if (weights.size == 1) 0f else size.width * i / (weights.size - 1)
-                    val y = size.height - ((w.weightKg - min) / span * size.height * .82 + size.height * .09).toFloat()
-                    drawCircle(chartColor, 5.dp.toPx(), Offset(x, y))
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(newDate, { newDate = it }, Modifier.weight(1.2f), label = { Text("日期") }, singleLine = true)
-            OutlinedTextField(newWeight, { newWeight = it }, Modifier.weight(.8f), label = { Text("kg") }, singleLine = true)
-            TextButton(onClick = { vm.recordWeight(newDate, newWeight.toDoubleOrNull() ?: 0.0); newWeight = "" }) { Text("记录") }
-        }
-        if (weights.isNotEmpty()) Text("已有 ${weights.size} 条体重记录，最近 ${weights.last().date} · ${formatNumber(weights.last().weightKg)} kg", style = MaterialTheme.typography.bodySmall)
-    }
 }
 
 @Composable

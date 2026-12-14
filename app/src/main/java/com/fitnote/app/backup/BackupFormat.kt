@@ -462,7 +462,7 @@ object BackupFormat {
             birthYearMonth = o.str("birthDate").ifBlank { o.str("birthYearMonth") },
             heightCm = o.number("height") ?: 0.0,
             weightKg = weight,
-            activityFactor = o.number("activityFactor") ?: 1.375,
+            activityFactor = o.number("activityFactor") ?: 1.2,
             updatedAt = System.currentTimeMillis()
         )
     }
