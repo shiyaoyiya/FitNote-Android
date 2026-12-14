@@ -377,31 +377,36 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteAnniversary(id: String) = viewModelScope.launch(Dispatchers.IO) { dao.deleteAnniversary(id) }
 
     fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) = viewModelScope.launch(Dispatchers.IO) {
-        if (slots.isEmpty()) { notify("请至少安排一个训练日"); return@launch }
-        val canonicalMode = if (mode == "weekly" || mode == "week") "weekly" else "cycle"
+        val canonicalMode = TrainingPlanRules.normalizeMode(mode)
+        val count = TrainingPlanRules.planLength(canonicalMode, cycleLength)
         db.withTransaction {
             val current = dao.plan()
-            val count = if (canonicalMode == "weekly") 7 else maxOf(cycleLength, (slots.maxOfOrNull { it.first } ?: 0) + 1).coerceAtLeast(1)
-            val chosen = slots.toMap().filterKeys { it in 0 until count }
-            val templateNames = dao.templates().associate { it.id to it.name }
-            val previous = dao.planSlots().filter { it.mode == canonicalMode }.associateBy { it.dayIndex }
+            val activeTemplates = dao.templates().filter { it.deletedAt == null }.associateBy { it.id }
+            val chosen = slots.toMap()
+                .filterKeys { it in 0 until count }
+                .mapValues { (_, templateId) -> activeTemplates[templateId] }
+                .filterValues { it != null }
+                .mapValues { (_, template) -> requireNotNull(template) }
+            val sameMode = current != null && TrainingPlanRules.normalizeMode(current.mode) == canonicalMode
             dao.putPlan(
                 (current ?: PlanEntity()).copy(
                     enabled = true,
                     mode = canonicalMode,
-                    cycleLength = if (canonicalMode == "cycle") count else current?.cycleLength ?: 3
+                    cycleLength = if (canonicalMode == "cycle") count else (current?.cycleLength ?: 3).coerceIn(1, TrainingPlanRules.MAX_CYCLE_DAYS),
+                    startOffset = if (sameMode) Math.floorMod(current.startOffset, count) else 0,
+                    lastActiveDate = if (sameMode) current.lastActiveDate else ""
                 )
             )
             dao.clearPlanSlots(canonicalMode)
             dao.putPlanSlots((0 until count).map { index ->
-                val templateId = chosen[index]
+                val template = chosen[index]
                 PlanSlotEntity(
                     mode = canonicalMode,
                     dayIndex = index,
                     position = index,
-                    enabled = templateId != null,
-                    templateId = templateId,
-                    templateName = templateId?.let { templateNames[it] ?: previous[index]?.templateName } ?: ""
+                    enabled = template != null,
+                    templateId = template?.id,
+                    templateName = template?.name.orEmpty()
                 )
             })
         }
@@ -464,24 +469,16 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         return TrainingRules.resolveSession(sessionFacts(d), System.currentTimeMillis())
     }
 
-    fun suggestedTemplateIndex(): Int? {
+    fun suggestedTemplateIndex(date: LocalDate = LocalDate.now()): Int? {
         val activeTemplates = templates.value.filter { it.deletedAt == null }
-        val p = plan.value?.takeIf { it.enabled } ?: return null
-        val slots = planSlots.value.filter { slot ->
-            slot.mode == p.mode && slot.enabled && activeTemplates.any { it.id == slot.templateId }
-        }
-        if (slots.isEmpty()) return null
-        if (p.mode == "weekly") {
-            val weekday = LocalDate.now().dayOfWeek.value - 1
-            val slot = slots.firstOrNull { it.dayIndex == weekday } ?: return null
-            return activeTemplates.indexOfFirst { it.id == slot.templateId }.takeIf { it >= 0 }
-        }
-        val ordered = slots.sortedBy { it.dayIndex }
-        val completedDates = days.value.filter { d ->
-            !d.isRestDay && (d.finishedAt != null || resolve(d.date, d).state == SessionState.COMPLETED) && entries.value.any { it.date == d.date }
-        }.map { it.date }.distinct().sorted()
-        val index = if (completedDates.isEmpty()) 0 else completedDates.size % p.cycleLength.coerceAtLeast(1)
-        val slot = ordered.firstOrNull { it.dayIndex == index } ?: return null
-        return activeTemplates.indexOfFirst { it.id == slot.templateId }.takeIf { it >= 0 }
+        val suggested = TrainingPlanRules.resolveDay(
+            plan = plan.value,
+            slots = planSlots.value,
+            templates = activeTemplates,
+            dayTemplates = dayTemplates.value,
+            days = days.value,
+            date = date
+        ) as? PlanDayResolution.Training ?: return null
+        return activeTemplates.indexOfFirst { it.id == suggested.templateId }.takeIf { it >= 0 }
     }
 }

@@ -102,50 +102,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 
 @Composable
 private fun PlanPanel(vm: FitNoteViewModel, templates: List<com.fitnote.app.data.TemplateEntity>, nav: NavController) {
-    val savedPlan by vm.plan.collectAsStateWithLifecycle()
-    val savedSlots by vm.planSlots.collectAsStateWithLifecycle()
-    val active = templates.filter { it.deletedAt == null }
-    var mode by remember(savedPlan?.mode) { mutableStateOf(if (savedPlan?.mode == "weekly") "weekly" else "cycle") }
-    var length by remember(savedPlan?.cycleLength) { mutableIntStateOf(savedPlan?.cycleLength ?: 3) }
-    val slots = remember(mode, savedSlots) {
-        mutableStateMapOf<Int, String>().apply {
-            savedSlots.filter { it.mode == mode && it.enabled }.forEach { slot ->
-                slot.templateId?.let { put(slot.dayIndex, it) }
-            }
-        }
-    }
-    Panel(Modifier.fillMaxWidth()) {
-        Text("分化计划", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("设置循环或按周计划，首页会依据历史推断当前建议。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        savedPlan?.let { Text(if (it.enabled) "原版分化计划：已启用" else "原版分化计划：已停用，内容仍保留", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(mode == "cycle", { mode = "cycle" }, label = { Text("循环") }); FilterChip(mode == "weekly", { mode = "weekly" }, label = { Text("按周") })
-        }
-        if (mode == "cycle") Row(verticalAlignment = Alignment.CenterVertically) { Text("循环长度 $length 天"); TextButton(onClick = { length = (length - 1).coerceAtLeast(1) }) { Text("−") }; TextButton(onClick = { length = (length + 1).coerceAtMost(7) }) { Text("+") } }
-        if (active.isEmpty()) { Text("先创建模板再安排计划。", color = MaterialTheme.colorScheme.onSurfaceVariant); TextButton(onClick = { nav.navigate("template/_new") }) { Text("去创建模板") } }
-        val count = if (mode == "weekly") 7 else length
-        repeat(count) { index ->
-            val current = slots[index]?.let { id -> active.firstOrNull { it.id == id } }
-            val stored = savedSlots.firstOrNull { it.mode == mode && it.dayIndex == index }
-            val missingName = stored?.takeIf { it.enabled && it.templateId == null }?.templateName?.ifBlank { "模板已缺失" }
-            Row(Modifier.fillMaxWidth().clickable {
-                if (active.isNotEmpty()) { val at = active.indexOfFirst { it.id == slots[index] }; slots[index] = active[(at + 1) % active.size].id }
-            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (mode == "weekly") listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[index] else "第 ${index + 1} 天", Modifier.width(72.dp), fontWeight = FontWeight.SemiBold)
-                Text(current?.name ?: missingName ?: "休息 / 未安排", color = if (current == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
-            }
-        }
-        if (active.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.savePlan(mode, length, slots.filterKeys { it < count }.map { it.key to it.value }) }) { Text("保存计划") }
-                TextButton(onClick = {
-                    length = savedPlan?.cycleLength ?: 3
-                    slots.clear()
-                    savedSlots.filter { it.mode == mode && it.enabled }.forEach { slot -> slot.templateId?.let { slots[slot.dayIndex] = it } }
-                }) { Text("还原") }
-            }
-        }
-    }
+    TrainingPlanEditorPanel(vm, templates, nav)
 }
 
 @Composable
