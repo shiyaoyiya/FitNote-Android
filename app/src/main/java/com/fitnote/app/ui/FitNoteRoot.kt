@@ -28,6 +28,7 @@ import androidx.navigation.compose.rememberNavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.account.AccountConnectionScreen
 import com.fitnote.app.account.AccountViewModel
+import com.fitnote.app.announcements.AnnouncementScreen
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
 import com.fitnote.app.ui.components.GlassSurface
@@ -85,6 +86,7 @@ fun FitNoteRoot(
                                 nav.navigate("home") { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true }
                             })
                         Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { nav.navigate("announcements") { launchSingleTop = true } }) { Text("公告") }
                         TextButton(onClick = { nav.navigate("account") { launchSingleTop = true } }) { Text("账号与连接") }
                     }
                 }
@@ -99,6 +101,7 @@ fun FitNoteRoot(
                     composable("stats") { StatsScreen(vm, nav) }
                     composable("profile") { ProfileScreen(vm, nav) }
                     composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
+                    composable("announcements") { AnnouncementScreen(onBack = { nav.popBackStack() }) }
                     composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
                     composable("day/{date}") { back -> DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
                     composable("workout/{date}") { back -> WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
