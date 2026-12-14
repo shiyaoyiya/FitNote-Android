@@ -35,6 +35,11 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ScreenTitle("我的", "备份、身体数据与训练偏好")
         Panel(Modifier.fillMaxWidth()) {
+            Text("使用说明", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("不联网也能阅读有效组、容量、训练状态、统计、备份与账号离线边界。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { nav.navigate("guide") }) { Text("查看新手指引") }
+        }
+        Panel(Modifier.fillMaxWidth()) {
             Text("兼容备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("版本 1.0 明文 JSON。导入先预览，覆盖或合并都只在一个事务中提交。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

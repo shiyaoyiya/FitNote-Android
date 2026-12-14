@@ -69,6 +69,7 @@ fun FitNoteRoot(vm: FitNoteViewModel, dark: Boolean, systemReduceMotion: Boolean
                     composable("actions") { ActionsScreen(vm) }
                     composable("stats") { StatsScreen(vm, nav) }
                     composable("profile") { ProfileScreen(vm, nav) }
+                    composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
                     composable("day/{date}") { back -> DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
                     composable("workout/{date}") { back -> WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
                     composable("template-preview/{id}") { back -> TemplatePreviewScreen(vm, nav, back.arguments?.getString("id").orEmpty()) }
