@@ -1,18 +1,13 @@
 package com.fitnote.app.ui.components
 
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.fitnote.app.domain.GlassFallbackReason
-import com.fitnote.app.domain.VisualEffectPlan
+import com.fitnote.app.domain.VisualPreferences
+import com.fitnote.app.domain.SystemVisualState
+import com.fitnote.app.domain.ThemeSettings
 import com.kyant.backdrop.Backdrop
 
-val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
-
-val LocalVisualEffectPlan = compositionLocalOf {
-    VisualEffectPlan(
-        useBackdrop = false,
-        useOpaqueFallback = false,
-        useBubbleFill = true,
-        fallbackReason = GlassFallbackReason.USER_DISABLED
-    )
+val LocalVisualEffects = staticCompositionLocalOf {
+    VisualPreferences.resolve(ThemeSettings(), SystemVisualState())
 }
+
+val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }

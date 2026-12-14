@@ -7,77 +7,81 @@ import org.junit.Test
 
 class VisualPreferencesTest {
     @Test
-    fun liquidGlassIsOffByDefaultEvenWhenTheSystemCanAnimateBackdrops() {
-        val plan = VisualPreferences.resolve(
-            settings = ThemeSettings(),
-            system = SystemVisualState()
-        )
+    fun originalDefaultsUseSolidSurfaceAndBubbleFill() {
+        val plan = VisualPreferences.resolve(ThemeSettings(), SystemVisualState())
 
         assertFalse(plan.useBackdrop)
-        assertEquals(GlassFallbackReason.USER_DISABLED, plan.fallbackReason)
+        assertTrue(plan.useOpaqueFallback)
         assertTrue(plan.useBubbleFill)
+        assertEquals(GlassFallbackReason.USER_DISABLED, plan.fallbackReason)
     }
 
     @Test
-    fun enabledLiquidGlassUsesBackdropOnlyWithoutReducedTransparency() {
-        val plan = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = true),
-            system = SystemVisualState()
+    fun manualGlassAndBubbleChoicesAreIndependent() {
+        val glassOnly = VisualPreferences.resolve(
+            ThemeSettings(liquidGlassEnabled = true, bubbleFill = false),
+            SystemVisualState()
+        )
+        val bubblesOnly = VisualPreferences.resolve(
+            ThemeSettings(liquidGlassEnabled = false, bubbleFill = true),
+            SystemVisualState()
         )
 
-        assertTrue(plan.useBackdrop)
-        assertEquals(GlassFallbackReason.NONE, plan.fallbackReason)
+        assertTrue(glassOnly.useBackdrop)
+        assertFalse(glassOnly.useOpaqueFallback)
+        assertFalse(glassOnly.useBubbleFill)
+        assertFalse(bubblesOnly.useBackdrop)
+        assertTrue(bubblesOnly.useOpaqueFallback)
+        assertTrue(bubblesOnly.useBubbleFill)
     }
 
     @Test
-    fun reduceMotionHonorsTheAutomaticFallbackPreference() {
+    fun reducedMotionUsesTheConfiguredAutomaticFallback() {
         val automatic = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = true),
-            system = SystemVisualState(reduceMotion = true)
+            ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = true),
+            SystemVisualState(reduceMotion = true)
         )
         val manual = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
-            system = SystemVisualState(reduceMotion = true)
+            ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
+            SystemVisualState(reduceMotion = true)
         )
 
-        assertEquals(GlassFallbackReason.REDUCED_MOTION, automatic.fallbackReason)
         assertFalse(automatic.useBackdrop)
-        assertEquals(GlassFallbackReason.NONE, manual.fallbackReason)
+        assertTrue(automatic.useOpaqueFallback)
+        assertEquals(GlassFallbackReason.REDUCED_MOTION, automatic.fallbackReason)
         assertTrue(manual.useBackdrop)
+        assertEquals(GlassFallbackReason.NONE, manual.fallbackReason)
     }
 
     @Test
-    fun reducedTransparencyAndHighContrastAlwaysForceReadableSolidSurfaces() {
-        val transparency = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
-            system = SystemVisualState(reduceTransparency = true)
-        )
-        val highContrast = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
-            system = SystemVisualState(highContrastText = true)
-        )
+    fun reducedTransparencyAndHighContrastAlwaysKeepAnOpaqueSurface() {
+        listOf(
+            SystemVisualState(reduceTransparency = true),
+            SystemVisualState(highContrast = true)
+        ).forEach { system ->
+            val plan = VisualPreferences.resolve(
+                ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
+                system
+            )
 
-        assertEquals(GlassFallbackReason.REDUCED_TRANSPARENCY, transparency.fallbackReason)
-        assertFalse(transparency.useBackdrop)
-        assertTrue(transparency.useOpaqueFallback)
-        assertEquals(GlassFallbackReason.REDUCED_TRANSPARENCY, highContrast.fallbackReason)
-        assertFalse(highContrast.useBackdrop)
-        assertTrue(highContrast.useOpaqueFallback)
+            assertFalse(plan.useBackdrop)
+            assertTrue(plan.useOpaqueFallback)
+            assertEquals(GlassFallbackReason.REDUCED_TRANSPARENCY, plan.fallbackReason)
+        }
     }
 
     @Test
-    fun bubbleFillRemainsAnIndependentManualPreference() {
-        val enabled = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = false, bubbleFill = true),
-            system = SystemVisualState(reduceMotion = true)
+    fun switchingGlassOffNeverChangesBubblePreference() {
+        val before = VisualPreferences.resolve(
+            ThemeSettings(liquidGlassEnabled = true, bubbleFill = true),
+            SystemVisualState()
         )
-        val disabled = VisualPreferences.resolve(
-            settings = ThemeSettings(liquidGlassEnabled = true, bubbleFill = false),
-            system = SystemVisualState()
+        val after = VisualPreferences.resolve(
+            ThemeSettings(liquidGlassEnabled = false, bubbleFill = true),
+            SystemVisualState()
         )
 
-        assertTrue(enabled.useBubbleFill)
-        assertFalse(disabled.useBubbleFill)
-        assertTrue(disabled.useBackdrop)
+        assertTrue(before.useBubbleFill)
+        assertTrue(after.useBubbleFill)
     }
 }

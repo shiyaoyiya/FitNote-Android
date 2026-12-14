@@ -11,7 +11,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.components.GlassSurface
 import com.fitnote.app.ui.components.LocalGlassBackdrop
-import com.fitnote.app.ui.components.LocalVisualEffectPlan
+import com.fitnote.app.ui.components.LocalVisualEffects
 
 @Composable
 fun ScreenTitle(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null) {
@@ -27,20 +27,19 @@ fun ScreenTitle(title: String, subtitle: String? = null, action: (@Composable ()
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(24.dp)
-    val effects = LocalVisualEffectPlan.current
+    val effects = LocalVisualEffects.current
     val backdrop = LocalGlassBackdrop.current
-    val tint = MaterialTheme.colorScheme.surface.copy(alpha = .78f)
     val solidTint = MaterialTheme.colorScheme.surface.copy(alpha = .97f)
     val panelContent: @Composable () -> Unit = {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
-    if (backdrop != null && (effects.useBackdrop || effects.useOpaqueFallback)) {
+    if (backdrop != null) {
         GlassSurface(
             backdrop = backdrop,
             modifier = modifier,
             shape = shape,
-            tint = tint,
-            liquid = effects.useBackdrop,
+            tint = if (effects.useOpaqueFallback) solidTint else MaterialTheme.colorScheme.surface.copy(alpha = .78f),
+            useBackdrop = effects.useBackdrop,
             fallbackTint = solidTint,
             content = { panelContent() }
         )
@@ -48,7 +47,7 @@ fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
         ElevatedCard(
             modifier,
             shape = shape,
-            colors = CardDefaults.elevatedCardColors(containerColor = tint)
+            colors = CardDefaults.elevatedCardColors(containerColor = solidTint)
         ) {
             panelContent()
         }

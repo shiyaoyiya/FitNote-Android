@@ -8,6 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
@@ -20,17 +22,19 @@ fun GlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(30.dp),
     tint: Color = Color.Transparent,
-    reduced: Boolean = false,
-    liquid: Boolean = true,
+    useBackdrop: Boolean = true,
     fallbackTint: Color = tint,
     content: @Composable BoxScope.() -> Unit
 ) {
-    if (reduced || !liquid) {
-        Box(modifier = modifier.background(fallbackTint, shape), content = content)
+    val describedModifier = modifier.semantics {
+        stateDescription = if (useBackdrop) "液态玻璃已启用" else "实体表面降级"
+    }
+    if (!useBackdrop) {
+        Box(describedModifier.background(fallbackTint, shape), content = content)
         return
     }
     Box(
-        modifier = modifier.drawBackdrop(
+        modifier = describedModifier.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
