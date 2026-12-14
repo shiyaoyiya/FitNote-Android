@@ -28,6 +28,8 @@ import androidx.navigation.compose.rememberNavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.account.AccountConnectionScreen
 import com.fitnote.app.account.AccountViewModel
+import com.fitnote.app.feedback.FeedbackRoute
+import com.fitnote.app.feedback.FeedbackViewModel
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
 import com.fitnote.app.ui.components.GlassSurface
@@ -49,6 +51,7 @@ fun FitNoteRoot(
 ) {
     val nav = rememberNavController()
     val accountVm: AccountViewModel = viewModel()
+    val accountState by accountVm.state.collectAsStateWithLifecycle()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
     val backdrop = rememberLayerBackdrop()
@@ -85,6 +88,7 @@ fun FitNoteRoot(
                                 nav.navigate("home") { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true }
                             })
                         Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { nav.navigate("feedback") { launchSingleTop = true } }) { Text("反馈") }
                         TextButton(onClick = { nav.navigate("account") { launchSingleTop = true } }) { Text("账号与连接") }
                     }
                 }
@@ -99,6 +103,15 @@ fun FitNoteRoot(
                     composable("stats") { StatsScreen(vm, nav) }
                     composable("profile") { ProfileScreen(vm, nav) }
                     composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
+                    composable("feedback") {
+                        val feedbackVm: FeedbackViewModel = viewModel()
+                        FeedbackRoute(
+                            accountState = accountState.session,
+                            vm = feedbackVm,
+                            onBack = { nav.popBackStack() },
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } }
+                        )
+                    }
                     composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
                     composable("day/{date}") { back -> DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
                     composable("workout/{date}") { back -> WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
