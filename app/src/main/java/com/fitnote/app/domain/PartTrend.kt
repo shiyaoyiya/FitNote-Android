@@ -163,6 +163,37 @@ object PartTrendCalculator {
             ?: catalog.firstOrNull()?.let { it.options.firstOrNull()?.id ?: it.id }
             ?: selectedTargetId.orEmpty()
 
+        val facts = TrainingSummaryCalculator.strengthFacts(entries, stages, actions, days, dayTemplates)
+        val attributed = attributeFacts(
+            facts, actions, categories, subcategories, actionCategories, actionSubcategories
+        )
+
+        val selectedTrendFacts = attributed.filter { selectedId in it.targets }
+        val periodRange = periodRange(period, year, month)
+        val periodFacts = selectedTrendFacts.filter { it.date in periodRange }
+        val buckets = when (period) {
+            SummaryPeriod.MONTH -> monthBuckets(periodFacts)
+            SummaryPeriod.YEAR -> yearBuckets(periodFacts)
+        }
+
+        val end = referenceDate ?: facts.maxOfOrNull { it.date }
+        val start = end?.minusDays((window.days - 1).toLong())
+        val windowFacts = if (end == null) emptyList() else {
+            attributed
+                .filter { selectedId in it.windowTargets && it.date in start!!..end }
+        }
+        val totals = totals(windowFacts, window)
+        return PartTrendResult(catalog, selectedId, start, end, buckets, totals)
+    }
+
+    internal fun attributeFacts(
+        facts: List<TrainingSummaryCalculator.StrengthFact>,
+        actions: List<ActionEntity>,
+        categories: List<CategoryEntity>,
+        subcategories: List<SubcategoryEntity>,
+        actionCategories: List<ActionCategoryEntity>,
+        actionSubcategories: List<ActionSubcategoryEntity>
+    ): List<AttributedFact> {
         val orderedCategories = categories.sortedWith(compareBy<CategoryEntity> { it.position }.thenBy { it.id })
         val categoryIds = orderedCategories.mapTo(mutableSetOf()) { it.id }
         val definitions = subcategories
@@ -170,9 +201,7 @@ object PartTrendCalculator {
             .groupBy { it.categoryId }
         val definitionsById = definitions.mapValues { (_, items) -> items.associateBy { it.id } }
         val actionMap = actions.associateBy { it.id }
-        val facts = TrainingSummaryCalculator.strengthFacts(entries, stages, actions, days, dayTemplates)
-
-        val attributed = facts.mapNotNull { fact ->
+        return facts.mapNotNull { fact ->
             val action = actionMap[fact.actionId] ?: return@mapNotNull null
             val memberships = ActionLibrary.categoryIdsFor(action, actionCategories).filter { it in categoryIds }
             val targets = linkedSetOf<String>()
@@ -198,26 +227,9 @@ object PartTrendCalculator {
             }
             AttributedFact(fact.date, targets, windowTargets, fact.volumeKg)
         }.filter { it.targets.isNotEmpty() }
-
-        val selectedTrendFacts = attributed.filter { selectedId in it.targets }
-        val periodRange = periodRange(period, year, month)
-        val periodFacts = selectedTrendFacts.filter { it.date in periodRange }
-        val buckets = when (period) {
-            SummaryPeriod.MONTH -> monthBuckets(periodFacts)
-            SummaryPeriod.YEAR -> yearBuckets(periodFacts)
-        }
-
-        val end = referenceDate ?: facts.maxOfOrNull { it.date }
-        val start = end?.minusDays((window.days - 1).toLong())
-        val windowFacts = if (end == null) emptyList() else {
-            attributed
-                .filter { selectedId in it.windowTargets && it.date in start!!..end }
-        }
-        val totals = totals(windowFacts, window)
-        return PartTrendResult(catalog, selectedId, start, end, buckets, totals)
     }
 
-    private data class AttributedFact(
+    internal data class AttributedFact(
         val date: LocalDate,
         val targets: Set<String>,
         val windowTargets: Set<String>,
