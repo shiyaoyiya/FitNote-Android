@@ -12,19 +12,33 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.data.ActionEntity
+import com.fitnote.app.data.DayEntity
+import com.fitnote.app.data.DayTemplateEntity
+import com.fitnote.app.data.EntryEntity
+import com.fitnote.app.data.StageEntity
 import com.fitnote.app.domain.Analytics
+import com.fitnote.app.domain.SummaryDimension
+import com.fitnote.app.domain.SummaryPeriod
+import com.fitnote.app.domain.TrainingPeriodSummary
+import com.fitnote.app.domain.TrainingSummaryCalculator
 import java.time.LocalDate
+import java.time.YearMonth
+import kotlin.math.abs
 
 @Composable
 fun StatsScreen(vm: FitNoteViewModel, nav: NavController) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
+    val days by vm.days.collectAsStateWithLifecycle()
+    val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练统计", "所有指标由已保存的训练事实重新计算")
@@ -32,7 +46,7 @@ fun StatsScreen(vm: FitNoteViewModel, nav: NavController) {
             listOf("训练量", "力量与 PR", "部位状态").forEachIndexed { i, label -> Tab(tab == i, { tab = i }, text = { Text(label) }) }
         }
         when (tab) {
-            0 -> VolumeStats(entries, stages, actions)
+            0 -> VolumeStats(entries, stages, actions, days, dayTemplates)
             1 -> StrengthStats(vm, actions, entries, stages, nav)
             else -> PartStats(vm, entries, stages, actions)
         }
@@ -40,30 +54,135 @@ fun StatsScreen(vm: FitNoteViewModel, nav: NavController) {
 }
 
 @Composable
-private fun VolumeStats(entries: List<com.fitnote.app.data.EntryEntity>, stages: List<com.fitnote.app.data.StageEntity>, actions: List<com.fitnote.app.data.ActionEntity>) {
-    val all = remember(entries, stages, actions) { Analytics.dailyTraining(entries, stages, actions) }
-    var range by remember { mutableIntStateOf(30) }
-    val cutoff = LocalDate.now().minusDays((range - 1).toLong()).toString()
-    val facts = if (range == 0) all else all.filter { it.date >= cutoff }
+private fun VolumeStats(
+    entries: List<EntryEntity>,
+    stages: List<StageEntity>,
+    actions: List<ActionEntity>,
+    days: List<DayEntity>,
+    dayTemplates: List<DayTemplateEntity>
+) {
+    val thisMonth = YearMonth.from(LocalDate.now())
+    var period by remember { mutableStateOf(SummaryPeriod.MONTH) }
+    var selectedMonth by remember { mutableStateOf(thisMonth) }
+    var dimension by remember { mutableStateOf(SummaryDimension.TRAINING_DAYS) }
+    val earliest = remember(entries, stages, actions, days, dayTemplates) {
+        TrainingSummaryCalculator.earliestTrainingMonth(entries, stages, actions, days, dayTemplates)
+    }
+    val minimumMonth = (earliest ?: thisMonth).coerceAtMost(thisMonth)
+    LaunchedEffect(minimumMonth) {
+        if (selectedMonth < minimumMonth) selectedMonth = minimumMonth
+    }
+    val summary = remember(entries, stages, actions, days, dayTemplates, period, selectedMonth) {
+        TrainingSummaryCalculator.calculate(
+            entries, stages, actions, days, dayTemplates,
+            period, selectedMonth.year, selectedMonth.monthValue
+        )
+    }
+    val periodLabel = when (period) {
+        SummaryPeriod.MONTH -> "${selectedMonth.year}年${selectedMonth.monthValue}月"
+        SummaryPeriod.YEAR -> "${selectedMonth.year}年"
+    }
+    val previousLabel = when (period) {
+        SummaryPeriod.MONTH -> selectedMonth.minusMonths(1).let { "${it.year}年${it.monthValue}月" }
+        SummaryPeriod.YEAR -> "${selectedMonth.year - 1}年"
+    }
+    val canGoPrevious = when (period) {
+        SummaryPeriod.MONTH -> selectedMonth > minimumMonth
+        SummaryPeriod.YEAR -> selectedMonth.year > minimumMonth.year
+    }
+    val canGoNext = selectedMonth < thisMonth
+    fun movePeriod(step: Long) {
+        selectedMonth = when (period) {
+            SummaryPeriod.MONTH -> selectedMonth.plusMonths(step).coerceIn(minimumMonth, thisMonth)
+            SummaryPeriod.YEAR -> selectedMonth.plusYears(step)
+                .let { candidate -> YearMonth.of(candidate.year.coerceIn(minimumMonth.year, thisMonth.year), candidate.monthValue) }
+        }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(7 to "7 天", 30 to "30 天", 0 to "全部").forEach { (v, label) -> FilterChip(range == v, { range = v }, label = { Text(label) }) }
+            SummaryPeriod.entries.forEach { option ->
+                FilterChip(
+                    selected = period == option,
+                    onClick = { period = option },
+                    label = { Text(option.label) },
+                    modifier = Modifier.testTag("stats-summary-period-${option.name}")
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            TextButton(
+                onClick = { movePeriod(-1) },
+                enabled = canGoPrevious,
+                modifier = Modifier.testTag("stats-summary-previous")
+            ) { Text("上一期") }
+            Text(
+                periodLabel,
+                Modifier.weight(1f).testTag("stats-summary-period-label"),
+                fontWeight = FontWeight.Bold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            TextButton(
+                onClick = { movePeriod(1) },
+                enabled = canGoNext,
+                modifier = Modifier.testTag("stats-summary-next")
+            ) { Text("下一期") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricCard("总容量", "${formatNumber(facts.sumOf { it.volumeKg })} kg", Modifier.weight(1f))
-            MetricCard("有效组", "${facts.sumOf { it.sets }}", Modifier.weight(1f))
-            MetricCard("次数", "${facts.sumOf { it.reps }}", Modifier.weight(1f))
+            SummaryDimension.entries.forEach { option ->
+                FilterChip(
+                    selected = dimension == option,
+                    onClick = { dimension = option },
+                    label = { Text(option.label) },
+                    modifier = Modifier.testTag("stats-summary-dimension-${option.name}")
+                )
+            }
+        }
+        Panel(Modifier.fillMaxWidth().testTag("stats-summary-highlight")) {
+            Text("所选期间", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Text(
+                "${dimension.label} ${dimensionValue(summary, dimension)}",
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.testTag("stats-summary-selected-value")
+            )
+            Text(
+                "${changeText(summary, dimension)} · 对比 $previousLabel",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.testTag("stats-summary-selected-change")
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCard(
+                "训练天数",
+                "${summary.totals.trainingDays}",
+                Modifier.weight(1f).testTag("stats-summary-days"),
+                changeText(summary, SummaryDimension.TRAINING_DAYS)
+            )
+            MetricCard(
+                "有效组",
+                "${summary.totals.effectiveSets}",
+                Modifier.weight(1f).testTag("stats-summary-sets"),
+                changeText(summary, SummaryDimension.EFFECTIVE_SETS)
+            )
+            MetricCard(
+                "总容量",
+                "${formatNumber(summary.totals.volumeKg)} kg",
+                Modifier.weight(1f).testTag("stats-summary-volume"),
+                changeText(summary, SummaryDimension.VOLUME)
+            )
         }
         Panel(Modifier.fillMaxWidth()) {
-            Text("每日训练容量", fontWeight = FontWeight.SemiBold)
-            if (facts.isEmpty()) Text("所选时间没有训练记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else BarChart(facts.takeLast(30), MaterialTheme.colorScheme.primary, height = 170)
+            Text("所选期间每日训练容量", fontWeight = FontWeight.SemiBold)
+            if (summary.days.isEmpty()) Text("所选期间没有力量训练记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else BarChart(summary.days.takeLast(30), MaterialTheme.colorScheme.primary, height = 170)
         }
         Panel(Modifier.fillMaxWidth()) {
             Text("训练日明细", fontWeight = FontWeight.SemiBold)
-            facts.sortedByDescending { it.date }.take(40).forEach { d ->
+            summary.days.sortedByDescending { it.date }.take(40).forEach { d ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                    Text(d.date, Modifier.weight(1f)); Text("${d.sets}组 / ${d.reps}次 / ${formatNumber(d.volumeKg)}kg", style = MaterialTheme.typography.bodyMedium)
+                    Text(d.date, Modifier.weight(1f)); Text("${d.effectiveSets}组 / ${formatNumber(d.volumeKg)}kg", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -72,12 +191,18 @@ private fun VolumeStats(entries: List<com.fitnote.app.data.EntryEntity>, stages:
 }
 
 @Composable
-private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Panel(modifier) { Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier, change: String? = null) {
+    Panel(modifier) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (change != null) {
+            Text(change, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+        }
+    }
 }
 
 @Composable
-private fun BarChart(values: List<com.fitnote.app.domain.DailyTraining>, color: Color, height: Int) {
+private fun BarChart(values: List<com.fitnote.app.domain.TrainingSummaryDay>, color: Color, height: Int) {
     val max = values.maxOfOrNull { kotlin.math.abs(it.volumeKg) }?.coerceAtLeast(1.0) ?: 1.0
     Canvas(Modifier.fillMaxWidth().height(height.dp)) {
         val gap = 3.dp.toPx(); val width = ((size.width - gap * (values.size - 1).coerceAtLeast(0)) / values.size.coerceAtLeast(1)).coerceAtLeast(1f)
@@ -86,6 +211,28 @@ private fun BarChart(values: List<com.fitnote.app.domain.DailyTraining>, color: 
             drawRoundRect(color.copy(alpha = .78f), Offset(i * (width + gap), size.height - h), Size(width, h), CornerRadius(3f, 3f))
         }
     }
+}
+
+private fun dimensionValue(summary: TrainingPeriodSummary, dimension: SummaryDimension): String =
+    when (dimension) {
+        SummaryDimension.TRAINING_DAYS -> "${summary.totals.trainingDays} 天"
+        SummaryDimension.EFFECTIVE_SETS -> "${summary.totals.effectiveSets} 组"
+        SummaryDimension.VOLUME -> "${formatNumber(summary.totals.volumeKg)} kg"
+    }
+
+private fun changeText(summary: TrainingPeriodSummary, dimension: SummaryDimension): String {
+    val change = summary.change(dimension)
+    val sign = if (change.absolute > 0.0) "+" else ""
+    val absolute = when (dimension) {
+        SummaryDimension.TRAINING_DAYS -> "$sign${change.absolute.toInt()} 天"
+        SummaryDimension.EFFECTIVE_SETS -> "$sign${change.absolute.toInt()} 组"
+        SummaryDimension.VOLUME -> "$sign${formatNumber(change.absolute)} kg"
+    }
+    val percent = change.percent?.let { value ->
+        val percentSign = if (value > 0.0) "+" else ""
+        " · $percentSign${formatNumber(value)}%"
+    } ?: if (abs(summary.previousValue(dimension)) < 0.000_001) " · 上期无记录" else ""
+    return "较上期 $absolute$percent"
 }
 
 @Composable
