@@ -153,12 +153,29 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     ) = viewModelScope.launch(Dispatchers.IO) {
         if (name.isBlank()) { notify("动作名称不能为空"); return@launch }
         val existing = actions.value.firstOrNull { it.id == id }
-        dao.putAction(ActionEntity(
-            id = id ?: "u:${UUID.randomUUID()}", name = name.trim(), categories = categories.replace("，", "|").replace(",", "|").replace(" ", "|"),
-            subcategories = subcategories.replace("，", "|").replace(",", "|").replace(" ", "|"), categoryName = categories.substringBefore('|').substringBefore(',').trim(),
-            createdAt = existing?.createdAt ?: createdAt, isUnilateral = unilateral, bodyweightMode = mode.name,
-            deletedAt = existing?.deletedAt, archived = false
-        ))
+        val actionId = id ?: "u:${UUID.randomUUID()}"
+        val categoryIds = categories.split('|').map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (categoryIds.isEmpty()) { notify("请至少选择一个身体部位"); return@launch }
+        val subcategoryRefs = subcategories.split('|').map { it.trim() }.filter { it.contains(':') }.mapNotNull { token ->
+            val categoryId = token.substringBefore(':')
+            val subcategoryId = token.substringAfter(':')
+            if (categoryId in categoryIds && subcategoryId.isNotBlank()) categoryId to subcategoryId else null
+        }.distinct()
+        db.withTransaction {
+            dao.putAction(ActionEntity(
+                id = actionId, name = name.trim(), categories = categoryIds.joinToString("|"),
+                subcategories = subcategoryRefs.joinToString("|") { "${it.first}:${it.second}" },
+                categoryName = categories.substringBefore('|').substringBefore(',').trim(),
+                createdAt = existing?.createdAt ?: createdAt, isUnilateral = unilateral, bodyweightMode = mode.name,
+                deletedAt = existing?.deletedAt, archived = false
+            ))
+            dao.deleteActionCategoriesForAction(actionId)
+            dao.deleteActionSubcategoriesForAction(actionId)
+            dao.putActionCategories(categoryIds.map { ActionCategoryEntity(actionId, it) })
+            dao.putActionSubcategories(subcategoryRefs.map { (categoryId, subcategoryId) ->
+                ActionSubcategoryEntity(actionId, categoryId, subcategoryId)
+            })
+        }
         notify("动作已保存")
     }
 

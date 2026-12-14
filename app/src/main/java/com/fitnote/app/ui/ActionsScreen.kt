@@ -21,8 +21,8 @@ import com.fitnote.app.data.ActionCategoryEntity
 import com.fitnote.app.data.ActionSubcategoryEntity
 import com.fitnote.app.data.SubcategoryEntity
 import com.fitnote.app.data.linkedActionIds
+import com.fitnote.app.domain.ActionLibrary
 import com.fitnote.app.domain.BodyweightMode
-import com.fitnote.app.domain.Analytics
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -33,47 +33,128 @@ fun ActionsScreen(vm: FitNoteViewModel) {
     val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
     val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("全部") }
+    var activeCategory by remember { mutableStateOf(ActionLibrary.ALL_CATEGORY_ID) }
+    var collapsedGroups by remember { mutableStateOf(emptySet<String>()) }
     var editing by remember { mutableStateOf<ActionEntity?>(null) }
     var creating by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     var managingCategories by remember { mutableStateOf(false) }
-    val current = actions.filter { !it.archived && it.deletedAt == null }
-    val categoryIds = (categories.sortedBy { it.position }.map { it.id } + Analytics.partNames.keys).distinct()
-    val categoryLabels = Analytics.partNames + categories.associate { it.id to it.name }
-    val shown = current.filter { a ->
-        (category == "全部" || a.categories.split('|').contains(category) ||
-            actionCategories.any { it.actionId == a.id && it.categoryId == category }) &&
-            (query.isBlank() || a.name.contains(query.trim(), ignoreCase = true) || a.categoryName.contains(query.trim(), ignoreCase = true))
+    val library = remember(
+        actions, categories, subcategories, actionCategories, actionSubcategories, activeCategory, query
+    ) {
+        ActionLibrary.browse(
+            actions, categories, subcategories, actionCategories, actionSubcategories,
+            selectedCategoryId = activeCategory, query = query
+        )
     }
+    LaunchedEffect(activeCategory, library.categories) {
+        if (library.categories.none { it.id == activeCategory }) {
+            activeCategory = ActionLibrary.ALL_CATEGORY_ID
+        }
+    }
+    val categoryLabels = categories.associate { it.id to it.name }
+    val currentCount = library.totalCount
     Column(Modifier.fillMaxSize()) {
-        ScreenTitle("动作库", "当前 ${current.size} 个动作", action = {
+        ScreenTitle("动作库", "当前 $currentCount 个动作", action = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { managingCategories = true }) { Text("管理部位") }
                 Button(onClick = { creating = true }) { Text("新增") }
             }
         })
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), label = { Text("搜索动作或部位") }, singleLine = true)
+        OutlinedTextField(
+            query,
+            {
+                query = it
+                activeCategory = ActionLibrary.ALL_CATEGORY_ID
+            },
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("action-library-search"),
+            label = { Text("搜索动作名称") },
+            singleLine = true
+        )
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            (listOf("全部") + categoryIds).forEach { c ->
-                FilterChip(category == c, { category = c }, label = { Text(if (c == "全部") c else categoryLabels[c] ?: c) })
+            library.categories.forEach { category ->
+                FilterChip(
+                    activeCategory == category.id,
+                    { activeCategory = category.id },
+                    modifier = Modifier.testTag("action-category-${category.id}"),
+                    label = { Text("${category.name} ${category.count}") }
+                )
             }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (shown.isEmpty()) EmptyHint(if (current.isEmpty()) "动作库为空。可以导入旧备份，或新增一个动作。" else "没有符合条件的动作。")
-            shown.forEach { action ->
-                Panel(Modifier.fillMaxWidth().clickable { editing = action }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(action.name, fontWeight = FontWeight.Bold)
-                            val categoryText = action.categories.split('|').filter { it.isNotBlank() }.joinToString(" · ") { categoryLabels[it] ?: it }.ifBlank { "未分类" }
-                            val selectedSubcategoryIds = actionSubcategories.filter { it.actionId == action.id }.map { it.subcategoryId }.toSet()
-                            val subcategoryText = subcategories.filter { it.id in selectedSubcategoryIds }.joinToString(" · ") { it.name }
-                            Text(categoryText + (if (subcategoryText.isNotBlank()) " / $subcategoryText" else "") +
-                                " · ${runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrDefault(BodyweightMode.EXTERNAL).label}" +
-                                if (action.isUnilateral) " · 单侧" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (library.groups.isEmpty()) {
+                EmptyHint(
+                    when {
+                        currentCount == 0 -> "动作库为空。可以导入旧备份，或新增一个动作。"
+                        query.isNotBlank() -> "未找到包含“${query.trim()}”的动作"
+                        else -> "这个部位还没有动作。"
+                    }
+                )
+            }
+            library.groups.forEach { group ->
+                val collapsed = activeCategory == ActionLibrary.ALL_CATEGORY_ID &&
+                    group.categoryId in collapsedGroups
+                if (activeCategory == ActionLibrary.ALL_CATEGORY_ID) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable {
+                                collapsedGroups = if (collapsed) collapsedGroups - group.categoryId
+                                else collapsedGroups + group.categoryId
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("action-group-${group.categoryId}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (collapsed) "▸" else "▾", color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(group.categoryName, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        Text("${group.totalCount}个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (!collapsed) {
+                    group.subgroups.forEach { subgroup ->
+                        Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("●", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.width(7.dp))
+                            Text(subgroup.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            Text("${subgroup.actions.size}个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("编辑", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                        subgroup.actions.forEach { action ->
+                            Panel(Modifier.fillMaxWidth().clickable { editing = action }) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(action.name, fontWeight = FontWeight.Bold)
+                                        Row(
+                                            Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                        ) {
+                                            val memberships = ActionLibrary.categoryIdsFor(action, actionCategories)
+                                                .filter { it in categoryLabels }
+                                            if (memberships.isEmpty()) {
+                                                Text("未分类", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            memberships.forEach { categoryId ->
+                                                Text(
+                                                    categoryLabels.getValue(categoryId),
+                                                    Modifier.clickable { activeCategory = categoryId }
+                                                        .padding(vertical = 1.dp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                        }
+                                        val mode = runCatching { BodyweightMode.valueOf(action.bodyweightMode) }
+                                            .getOrDefault(BodyweightMode.EXTERNAL)
+                                        Text(
+                                            mode.label + if (action.isUnilateral) " · 单侧" else "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text("编辑", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -85,7 +166,10 @@ fun ActionsScreen(vm: FitNoteViewModel) {
         }
     }
     if (creating || editing != null) {
-        ActionEditor(vm, editing, onDismiss = { creating = false; editing = null })
+        ActionEditor(
+            vm, editing, categories, subcategories, actionCategories, actionSubcategories,
+            onDismiss = { creating = false; editing = null }
+        )
     }
     if (managingCategories) {
         CategoryManager(
@@ -97,26 +181,71 @@ fun ActionsScreen(vm: FitNoteViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActionEditor(vm: FitNoteViewModel, existing: ActionEntity?, onDismiss: () -> Unit) {
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var categories by remember { mutableStateOf(existing?.categories.orEmpty()) }
-    var subcategories by remember { mutableStateOf(existing?.subcategories.orEmpty()) }
+private fun ActionEditor(
+    vm: FitNoteViewModel,
+    existing: ActionEntity?,
+    categories: List<CategoryEntity>,
+    subcategories: List<SubcategoryEntity>,
+    actionCategories: List<ActionCategoryEntity>,
+    actionSubcategories: List<ActionSubcategoryEntity>,
+    onDismiss: () -> Unit
+) {
+    val orderedCategories = categories.sortedWith(compareBy<CategoryEntity> { it.position }.thenBy { it.id })
+    val initialCategories = if (existing == null) emptyList() else {
+        ActionLibrary.categoryIdsFor(existing, actionCategories).filter { id ->
+            orderedCategories.any { it.id == id }
+        }
+    }
+    val initialSubcategories = if (existing == null) emptySet() else {
+        initialCategories.flatMap { categoryId ->
+            ActionLibrary.subcategoryIdsFor(existing, categoryId, subcategories, actionSubcategories)
+                .map { categoryId to it }
+        }.toSet()
+    }
+    var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var chosenCategories by remember(existing?.id) { mutableStateOf(initialCategories.toSet()) }
+    var chosenSubcategories by remember(existing?.id) { mutableStateOf(initialSubcategories) }
     var unilateral by remember { mutableStateOf(existing?.isUnilateral ?: false) }
     var mode by remember { mutableStateOf(existing?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL) }
+    val canSave = name.trim().isNotEmpty() && chosenCategories.isNotEmpty()
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (existing == null) "新增动作" else "编辑动作") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(name, { name = it }, Modifier.testTag("action-name"), label = { Text("动作名称") }, singleLine = true)
-            Text("部位（可多选）", fontWeight = FontWeight.SemiBold)
+            Text("身体部位（可多选）", fontWeight = FontWeight.SemiBold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val chosen = categories.split('|').filter { it.isNotBlank() }.toSet()
-                Analytics.partNames.forEach { (key, label) ->
-                    FilterChip(key in chosen, {
-                        val next = if (key in chosen) chosen - key else chosen + key
-                        categories = Analytics.partNames.keys.filter { it in next }.joinToString("|")
-                    }, label = { Text(label) })
+                orderedCategories.forEach { category ->
+                    FilterChip(category.id in chosenCategories, {
+                        chosenCategories = if (category.id in chosenCategories) {
+                            chosenSubcategories = chosenSubcategories.filterNot { it.first == category.id }.toSet()
+                            chosenCategories - category.id
+                        } else {
+                            chosenCategories + category.id
+                        }
+                    }, label = { Text(category.name) }, modifier = Modifier.testTag("editor-category-${category.id}"))
                 }
             }
-            OutlinedTextField(subcategories, { subcategories = it }, label = { Text("子分类，用逗号分隔（可选）") }, singleLine = true)
+            orderedCategories.filter { it.id in chosenCategories }.forEach { category ->
+                val definitions = subcategories.filter { it.categoryId == category.id }
+                    .sortedWith(compareBy<SubcategoryEntity> { it.position }.thenBy { it.id })
+                if (definitions.isNotEmpty()) {
+                    Text("${category.name} · 细分部位", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        definitions.forEach { subcategory ->
+                            val selection = category.id to subcategory.id
+                            FilterChip(selection in chosenSubcategories, {
+                                chosenSubcategories = if (selection in chosenSubcategories) {
+                                    chosenSubcategories - selection
+                                } else {
+                                    chosenSubcategories + selection
+                                }
+                            }, label = { Text(subcategory.name) }, modifier = Modifier.testTag("editor-subcategory-${category.id}-${subcategory.id}"))
+                        }
+                    }
+                }
+            }
+            if (!canSave) {
+                Text("请输入动作名称并至少选择一个身体部位。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             Text("动作模式", fontWeight = FontWeight.SemiBold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 BodyweightMode.entries.forEach { m -> FilterChip(m == mode, { mode = m }, label = { Text(m.label) }) }
@@ -126,7 +255,21 @@ private fun ActionEditor(vm: FitNoteViewModel, existing: ActionEntity?, onDismis
             if (existing != null && existing.deletedAt == null) TextButton(onClick = { vm.deleteAction(existing.id); onDismiss() }) { Text("软删除动作", color = MaterialTheme.colorScheme.error) }
         }
     }, confirmButton = {
-        Button(onClick = { vm.addOrUpdateAction(existing?.id, name, categories, subcategories, unilateral, mode, existing?.createdAt ?: System.currentTimeMillis()); onDismiss() }, Modifier.testTag("save-action")) { Text("保存") }
+        Button(onClick = {
+            val categoryValue = orderedCategories.filter { it.id in chosenCategories }
+                .joinToString("|") { it.id }
+            val subcategoryValue = orderedCategories.filter { it.id in chosenCategories }.flatMap { category ->
+                subcategories.filter { it.categoryId == category.id }
+                    .sortedWith(compareBy<SubcategoryEntity> { it.position }.thenBy { it.id })
+                    .filter { (category.id to it.id) in chosenSubcategories }
+                    .map { "${category.id}:${it.id}" }
+            }.joinToString("|")
+            vm.addOrUpdateAction(
+                existing?.id, name, categoryValue, subcategoryValue,
+                unilateral, mode, existing?.createdAt ?: System.currentTimeMillis()
+            )
+            onDismiss()
+        }, Modifier.testTag("save-action"), enabled = canSave) { Text("保存") }
     }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 
