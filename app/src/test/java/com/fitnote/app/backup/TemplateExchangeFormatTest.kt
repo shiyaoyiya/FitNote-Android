@@ -189,4 +189,47 @@ class TemplateExchangeFormatTest {
         )
         assertTrue(badTarget.any { it.contains("不存在") })
     }
+
+    @Test
+    fun `archived and soft deleted identities are not reusable active actions`() {
+        val localActions = listOf(
+            bench,
+            ActionEntity(
+                id = "old:archived",
+                name = "肩推",
+                archived = true
+            ),
+            ActionEntity(
+                id = "old:deleted",
+                name = "高位下拉",
+                deletedAt = 123L
+            )
+        )
+        val document = TemplateExchangeFormat.parse(
+            """
+            {"format":"fitnote.templates","version":1,"actions":[
+              {"id":"old:archived","name":"肩推"},
+              {"id":"old:deleted","name":"高位下拉"}
+            ],"templates":[
+              {"id":"in:t","name":"新计划","color":"#ABCDEF","actions":[
+                {"actionId":"old:archived","name":"肩推","targetSets":3},
+                {"actionId":"old:deleted","name":"高位下拉","targetSets":4}
+              ]}
+            ]}
+            """.trimIndent()
+        )
+
+        val preview = TemplateImportPlanner.preview(document, localActions, emptyList())
+
+        assertEquals(setOf("old:archived", "old:deleted"), preview.unknownActions.map { it.id }.toSet())
+        assertTrue(preview.templates.single().actions.all { it.matchedActionId == null })
+        assertTrue(
+            preview.requestErrors(
+                TemplateImportRequest(actionDecisions = mapOf(
+                    "old:archived" to TemplateActionDecision.Create,
+                    "old:deleted" to TemplateActionDecision.Create
+                ))
+            ).isEmpty()
+        )
+    }
 }

@@ -334,7 +334,6 @@ data class TemplateImportPreview(
 
     fun requestErrors(request: TemplateImportRequest): List<String> {
         val errors = mutableListOf<String>()
-        val actionsById = localActions.associateBy { it.id }
         val activeActionIds = localActions
             .filter { it.deletedAt == null && !it.archived }
             .mapTo(mutableSetOf()) { it.id }
@@ -347,7 +346,7 @@ data class TemplateImportPreview(
                 null -> errors += "未知动作“${action?.name ?: actionId}”需要选择映射到现有动作或确认新建"
                 TemplateActionDecision.Create -> Unit
                 is TemplateActionDecision.MapTo -> {
-                    if (decision.actionId !in actionsById || decision.actionId !in activeActionIds) {
+                    if (decision.actionId !in activeActionIds) {
                         errors += "未知动作“${action?.name ?: actionId}”的映射目标不存在"
                     }
                 }
@@ -375,7 +374,9 @@ object TemplateImportPlanner {
         localActions: List<ActionEntity>,
         localTemplates: List<TemplateEntity>
     ): TemplateImportPreview {
-        val actionsById = localActions.associateBy { it.id }
+        val activeActionsById = localActions
+            .filter { it.deletedAt == null && !it.archived }
+            .associateBy { it.id }
         val activeByName = localActions
             .filter { it.deletedAt == null && !it.archived }
             .groupBy { it.name.trim() }
@@ -393,7 +394,7 @@ object TemplateImportPlanner {
                 existingTemplateId = templatesByName[template.name.trim()]?.firstOrNull()?.id,
                 actions = template.actions.map { link ->
                     val definition = actionDefinitions.getValue(link.actionId)
-                    val exactId = actionsById[definition.id]
+                    val exactId = activeActionsById[definition.id]
                     val sameName = activeByName[definition.name.trim()].orEmpty()
                     val (matchedId, match) = when {
                         exactId != null -> exactId.id to TemplateActionMatch.BY_ID
@@ -467,18 +468,28 @@ class TemplateExchangeService(private val db: AppDatabase) {
                 .map { it.actionId }
                 .distinct()
                 .sorted()
+            val usedActionIds = localActions.mapTo(mutableSetOf()) { it.id }
+            val createdActionIds = linkedMapOf<String, String>()
             val knownCategoryIds = dao.categories().mapTo(mutableSetOf()) { it.id }
             val knownSubcategories = dao.subcategories().mapTo(mutableSetOf()) { it.categoryId to it.id }
             val now = System.currentTimeMillis()
-            createIds.forEach { actionId ->
-                val definition = requireNotNull(definitions[actionId])
+            createIds.forEach { sourceActionId ->
+                val definition = requireNotNull(definitions[sourceActionId])
+                val actionId = if (sourceActionId in usedActionIds) {
+                    "u:${UUID.randomUUID()}"
+                } else {
+                    sourceActionId
+                }
+                require(actionId !in usedActionIds) { "动作标识冲突，无法创建 ${definition.name}" }
+                usedActionIds += actionId
+                createdActionIds[sourceActionId] = actionId
                 val categories = definition.categories.map { it.trim() }.filter { it.isNotBlank() }.distinct()
                 val subcategoryPairs = definition.subcategories.flatMap { (categoryId, values) ->
                     values.map { categoryId to it }
                 }.distinct()
                 dao.putAction(
                     ActionEntity(
-                        id = definition.id,
+                        id = actionId,
                         name = definition.name,
                         categories = categories.joinToString("|"),
                         subcategories = subcategoryPairs.joinToString("|") { "${it.first}:${it.second}" },
@@ -490,16 +501,18 @@ class TemplateExchangeService(private val db: AppDatabase) {
                     )
                 )
                 val categoryLinks = categories.filter { it in knownCategoryIds }
-                    .map { ActionCategoryEntity(definition.id, it) }
+                    .map { ActionCategoryEntity(actionId, it) }
                 if (categoryLinks.isNotEmpty()) dao.putActionCategories(categoryLinks)
                 val subcategoryLinks = subcategoryPairs.filter { it in knownSubcategories }
-                    .map { ActionSubcategoryEntity(definition.id, it.first, it.second) }
+                    .map { ActionSubcategoryEntity(actionId, it.first, it.second) }
                 if (subcategoryLinks.isNotEmpty()) dao.putActionSubcategories(subcategoryLinks)
             }
 
             fun resolvedActionId(action: PreviewTemplateAction): String =
                 action.matchedActionId ?: when (val decision = request.actionDecisions[action.actionId]) {
-                    TemplateActionDecision.Create -> action.actionId
+                    TemplateActionDecision.Create -> requireNotNull(createdActionIds[action.actionId]) {
+                        "动作“${action.name}”尚未创建"
+                    }
                     is TemplateActionDecision.MapTo -> decision.actionId
                     null -> error("未知动作“${action.name}”尚未决定")
                 }

@@ -242,6 +242,82 @@ class DeviceTemplateExchangeTest {
         }
     }
 
+    @Test
+    fun creatingAnActionNeverOverwritesArchivedOrSoftDeletedHistory() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val dao = db.dao()
+        val service = TemplateExchangeService(db)
+        try {
+            seedDatabase(dao)
+            val archived = ActionEntity(
+                id = "new:press",
+                name = "历史肩推",
+                categories = "chest",
+                archived = true,
+                createdAt = 10L
+            )
+            val deleted = ActionEntity(
+                id = "new:pull",
+                name = "历史高位下拉",
+                categories = "back",
+                deletedAt = 20L,
+                createdAt = 10L
+            )
+            dao.putActions(listOf(archived, deleted))
+            dao.putTemplateActions(listOf(
+                TemplateActionEntity("local-back", archived.id, 1, 3),
+                TemplateActionEntity("local-back", deleted.id, 2, 4)
+            ))
+            val oldLinks = dao.templateActions().filter { it.templateId == "local-back" }
+
+            val document = TemplateExchangeFormat.parse(sourceDocumentText())
+            val preview = service.preview(sourceDocumentText())
+            assertEquals(setOf("new:press", "new:pull"), preview.unknownActions.map { it.id }.toSet())
+            val request = TemplateImportRequest(
+                overwriteTemplateIds = setOf("in:chest", "in:new"),
+                actionDecisions = mapOf(
+                    "new:press" to TemplateActionDecision.Create,
+                    "new:pull" to TemplateActionDecision.Create
+                )
+            )
+
+            service.import(document, request)
+
+            assertEquals(archived, dao.actions().single { it.id == archived.id })
+            assertEquals(deleted, dao.actions().single { it.id == deleted.id })
+            assertEquals(oldLinks, dao.templateActions().filter { it.templateId == "local-back" })
+            val created = dao.actions().filter { it.id !in setOf("a:bench", "a:row", archived.id, deleted.id) }
+            assertEquals(2, created.size)
+            assertTrue(created.all { it.deletedAt == null && !it.archived })
+            assertEquals(setOf("肩推", "高位下拉"), created.map { it.name }.toSet())
+            val importedLinks = dao.templateActions().filter { it.templateId in setOf("local-chest", "in:new") }
+            assertTrue(importedLinks.none { it.actionId in setOf(archived.id, deleted.id) })
+            assertTrue(created.all { action -> importedLinks.any { it.actionId == action.id } })
+
+            val snapshot = Snapshot(
+                dao.templates().size,
+                dao.actions().size,
+                dao.templateActions().size,
+                dao.actionCategories().size,
+                dao.actionSubcategories().size
+            )
+            val repeated = service.preview(sourceDocumentText())
+            assertTrue(repeated.unknownActions.isEmpty())
+            service.import(document, request)
+            assertEquals(snapshot, Snapshot(
+                dao.templates().size,
+                dao.actions().size,
+                dao.templateActions().size,
+                dao.actionCategories().size,
+                dao.actionSubcategories().size
+            ))
+            assertEquals(archived, dao.actions().single { it.id == archived.id })
+            assertEquals(deleted, dao.actions().single { it.id == deleted.id })
+        } finally {
+            db.close()
+        }
+    }
+
     private suspend fun seedDatabase(dao: com.fitnote.app.data.FitNoteDao) {
         dao.putCategories(listOf(CategoryEntity("chest", "胸部", true, 0), CategoryEntity("back", "背部", true, 1)))
         dao.putActions(listOf(
