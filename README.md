@@ -24,10 +24,24 @@ D:\FitNote\gradlew.bat -g E:\FitNoteGradleHome :app:testDebugUnitTest
 ## 当前工程配置
 
 - Kotlin 2.4.21
-- Jetpack Compose
+- Jetpack Compose、Navigation Compose、Room、DataStore
 - 最低 Android 13 / API 33
 - 编译 SDK 37.2
 - namespace：`com.fitnote.app`
 - Beta applicationId：`com.fitnote.native.beta`
 - Liquid Glass：`io.github.kyant0:backdrop:2.0.2`
+
+## V1 实现状态
+
+已实现离线本地训练闭环：版本 1.0 备份预览、覆盖/合并导入与重新导出，
+400 天规模的月份/年度日历和训练日详情，动作库与模板，普通及复杂组录入，
+自动训练状态、草稿恢复、组间休息计时与后台通知，分化建议、自动恢复点、
+训练量/1RM/部位状态统计、身体档案与体重趋势、纪念日及主题偏好。
+
+派生容量、训练状态和兼容导出由事实重新计算。导入的个人备份不提交到仓库；
+仓库测试使用同规模的去标识合成基线，并可通过环境变量
+`FITNOTE_REAL_BACKUP` 对本地原备份执行非入库核验。
+
+真机后台计时、锁屏/进程恢复、通知动作、玻璃帧率及截图验收仍需在
+Android 13 中端设备上完成，模拟器和构建成功不能替代这项验收。
 

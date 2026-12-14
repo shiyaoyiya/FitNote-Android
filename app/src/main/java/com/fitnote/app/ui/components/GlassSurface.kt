@@ -2,6 +2,7 @@ package com.fitnote.app.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -19,8 +20,13 @@ fun GlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(30.dp),
     tint: Color = Color.Transparent,
+    reduced: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
+    if (reduced) {
+        Box(modifier = modifier.background(tint, shape), content = content)
+        return
+    }
     Box(
         modifier = modifier.drawBackdrop(
             backdrop = backdrop,

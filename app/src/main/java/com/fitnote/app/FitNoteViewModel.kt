@@ -1,0 +1,327 @@
+package com.fitnote.app
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
+import com.fitnote.app.backup.BackupGateway
+import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.data.*
+import com.fitnote.app.domain.*
+import com.fitnote.app.platform.TimerScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
+    val db = AppDatabase.get(app)
+    val dao = db.dao()
+    val gateway = BackupGateway(db)
+    private val settingsStore = SettingsStore(app)
+
+    private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
+    val actions = dao.observeActions().cached(emptyList())
+    val templates = dao.observeTemplates().cached(emptyList())
+    val templateActions = dao.observeTemplateActions().cached(emptyList())
+    val days = dao.observeDays().cached(emptyList())
+    val dayTemplates = dao.observeDayTemplates().cached(emptyList())
+    val dayActions = dao.observeDayActions().cached(emptyList())
+    val entries = dao.observeEntries().cached(emptyList())
+    val stages = dao.observeStages().cached(emptyList())
+    val profile = dao.observeProfile().cached(null)
+    val weights = dao.observeWeights().cached(emptyList())
+    val anniversaries = dao.observeAnniversaries().cached(emptyList())
+    val plan = dao.observePlan().cached(null)
+    val planSlots = dao.observePlanSlots().cached(emptyList())
+    val backupRecords = dao.observeBackupRecords().cached(emptyList())
+    val timer = dao.observeTimer().cached(null)
+    val settings = settingsStore.settings.cached(ThemeSettings())
+
+    val pendingImport = MutableStateFlow<ParsedBackup?>(null)
+    val busy = MutableStateFlow(false)
+    val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) { reconcileSessions() }
+    }
+
+    private fun notify(text: String) { message.tryEmit(text) }
+    private fun today() = LocalDate.now().toString()
+
+    fun importPreview(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        busy.value = true
+        try {
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("无法读取所选文件")
+            pendingImport.value = gateway.preview(bytes.decodeToString())
+        } catch (e: Exception) {
+            notify(e.message ?: "导入文件解析失败")
+        } finally { busy.value = false }
+    }
+
+    fun cancelImport() { pendingImport.value = null }
+    fun confirmImport(overwrite: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        val parsed = pendingImport.value ?: return@launch
+        busy.value = true
+        try {
+            gateway.restore(parsed, overwrite)
+            if (overwrite) parsed.legacyDarkTheme?.let { settingsStore.inheritLegacyTheme(it) }
+            pendingImport.value = null
+            notify("已${if (overwrite) "覆盖恢复" else "合并"}：${parsed.summary.days} 个训练日、${parsed.summary.entries} 条组记录")
+            reconcileSessions()
+        } catch (e: Exception) { notify("导入失败，原有数据未改变：${e.message ?: "写入错误"}") }
+        finally { busy.value = false }
+    }
+
+    fun exportTo(uri: Uri, backupType: String = "full", onDone: (Boolean, String?) -> Unit = { _, _ -> }) =
+        viewModelScope.launch(Dispatchers.IO) {
+            busy.value = true
+            var ok = false; var err: String? = null
+            try {
+                val json = gateway.export(backupType)
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
+                    ?: error("无法打开导出位置")
+                ok = true; notify("兼容备份已导出")
+            } catch (e: Exception) { err = e.message ?: "导出失败"; notify("导出失败：$err") }
+            finally { busy.value = false; onDone(ok, err) }
+        }
+
+    fun exportText(onReady: (String) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        onReady(gateway.export())
+    }
+
+    fun updateSettings(transform: (ThemeSettings) -> ThemeSettings) = viewModelScope.launch {
+        settingsStore.update(transform)
+    }
+    suspend fun inheritTheme(isDark: Boolean) = settingsStore.inheritLegacyTheme(isDark)
+
+    fun addOrUpdateAction(
+        id: String?, name: String, categories: String, subcategories: String,
+        unilateral: Boolean, mode: BodyweightMode, createdAt: Long = System.currentTimeMillis()
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        if (name.isBlank()) { notify("动作名称不能为空"); return@launch }
+        val existing = actions.value.firstOrNull { it.id == id }
+        dao.putAction(ActionEntity(
+            id = id ?: "u:${UUID.randomUUID()}", name = name.trim(), categories = categories.replace("，", "|").replace(",", "|").replace(" ", "|"),
+            subcategories = subcategories.replace("，", "|").replace(",", "|").replace(" ", "|"), categoryName = categories.substringBefore('|').substringBefore(',').trim(),
+            createdAt = existing?.createdAt ?: createdAt, isUnilateral = unilateral, bodyweightMode = mode.name,
+            deletedAt = existing?.deletedAt, archived = false
+        ))
+        notify("动作已保存")
+    }
+
+    fun deleteAction(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        val a = actions.value.firstOrNull { it.id == id } ?: return@launch
+        dao.putAction(a.copy(deletedAt = System.currentTimeMillis()))
+        notify("已从当前动作库移除，历史记录保留")
+    }
+
+    fun saveTemplate(id: String?, name: String, color: String, links: List<Pair<String, Int>>) =
+        viewModelScope.launch(Dispatchers.IO) {
+            if (name.isBlank()) { notify("模板名称不能为空"); return@launch }
+            if (links.isEmpty()) { notify("至少选择一个动作"); return@launch }
+            val templateId = id ?: "u:${UUID.randomUUID()}"
+            db.withTransaction {
+                val current = templates.value.firstOrNull { it.id == templateId }
+                dao.putTemplate(TemplateEntity(templateId, name.trim(), color.ifBlank { "#378BFF" }, current?.position ?: templates.value.size, current?.deletedAt))
+                dao.deleteTemplateActions(templateId)
+                dao.putTemplateActions(links.mapIndexed { i, (actionId, sets) -> TemplateActionEntity(templateId, actionId, i, sets.coerceAtLeast(1)) })
+            }
+            notify("模板已保存")
+        }
+
+    fun deleteTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        val t = templates.value.firstOrNull { it.id == id } ?: return@launch
+        dao.putTemplate(t.copy(deletedAt = System.currentTimeMillis()))
+        notify("模板已删除，历史训练日不受影响")
+    }
+
+    fun moveTemplateAction(templateId: String, first: String, second: String) = viewModelScope.launch(Dispatchers.IO) {
+        val list = templateActions.value.filter { it.templateId == templateId }.sortedBy { it.position }.toMutableList()
+        val a = list.indexOfFirst { it.actionId == first }; val b = list.indexOfFirst { it.actionId == second }
+        if (a < 0 || b < 0) return@launch
+        val changed = list[a].copy(position = b, actionId = list[b].actionId)
+        val other = list[b].copy(position = a, actionId = list[a].actionId)
+        dao.putTemplateActions(listOf(changed, other))
+    }
+
+    fun applyTemplate(date: String, templateId: String) = viewModelScope.launch(Dispatchers.IO) {
+        val tpl = templates.value.firstOrNull { it.id == templateId && it.deletedAt == null } ?: return@launch
+        val dayExisting = days.value.firstOrNull { it.date == date }
+        if (entries.value.any { it.date == date && !it.isPlaceholder }) { notify("该日已有训练记录，不能直接替换模板"); return@launch }
+        db.withTransaction {
+            dao.putDay(dayExisting?.copy(isRestDay = false, color = tpl.color) ?: DayEntity(date, color = tpl.color))
+            dao.deleteDayActionsForDay(date); dao.deleteDayTemplatesForDay(date)
+            val snapshot = DayTemplateEntity("s:$date:${UUID.randomUUID()}", date, tpl.name, tpl.color, 0)
+            dao.putDayTemplates(listOf(snapshot))
+            dao.putDayActions(templateActions.value.filter { it.templateId == tpl.id }.sortedBy { it.position }.mapIndexed { i, l ->
+                DayActionEntity(date, snapshot.id, l.actionId, i, l.targetSets)
+            })
+        }
+        notify("已应用模板：${tpl.name}")
+    }
+
+    fun setRestDay(date: String, rest: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        val existing = days.value.firstOrNull { it.date == date }
+        if (!rest && entries.value.any { it.date == date && !it.isPlaceholder }) { notify("已有训练记录，不能设为休息日"); return@launch }
+        dao.putDay((existing ?: DayEntity(date)).copy(isRestDay = rest, color = if (rest) existing?.color.orEmpty() else existing?.color.orEmpty()))
+    }
+
+    fun saveEntry(date: String, actionId: String, type: SetType, inputStages: List<Pair<Int, Double>>, editingId: String? = null) =
+        viewModelScope.launch(Dispatchers.IO) {
+            val validStages = inputStages.filter { it.first > 0 && it.second.isFinite() }
+            if (validStages.isEmpty()) { if (editingId != null) deleteEntryInternal(editingId); return@launch }
+            val now = System.currentTimeMillis()
+            val existingEntry = editingId?.let { id -> entries.value.firstOrNull { it.id == id } }
+            val day = days.value.firstOrNull { it.date == date } ?: DayEntity(date)
+            val snapshot = dayTemplates.value.firstOrNull { it.date == date }?.id ?: existingEntry?.templateId
+            val entryId = existingEntry?.id ?: "u:${UUID.randomUUID()}"
+            val position = existingEntry?.position ?: (entries.value.filter { it.date == date && it.actionId == actionId }.maxOfOrNull { it.position }?.plus(1) ?: 0)
+            db.withTransaction {
+                dao.deleteStagesForEntry(entryId)
+                dao.putEntry(EntryEntity(entryId, date, snapshot, actionId, position, type.name, false, existingEntry?.createdAt ?: now, now))
+                dao.putStages(validStages.mapIndexed { i, (reps, weight) -> StageEntity("$entryId:${UUID.randomUUID()}:$i", entryId, i, reps, weight) })
+                if (date == today()) {
+                    val oldFacts = sessionFacts(day)
+                    val wasCompleted = TrainingRules.resolveSession(oldFacts, now).state == SessionState.COMPLETED && oldFacts.validSets > 0
+                    val finalDay = day.copy(
+                        isRestDay = false, startedAt = day.startedAt ?: now, lastActiveAt = now,
+                        finishedAt = null, reopenedAt = if (wasCompleted) now else day.reopenedAt
+                    )
+                    dao.putDay(finalDay)
+                } else if (days.value.none { it.date == date }) dao.putDay(day)
+            }
+            reconcileSessions()
+            notify("本组已保存")
+        }
+
+    private suspend fun deleteEntryInternal(id: String) {
+        val entry = entries.value.firstOrNull { it.id == id } ?: return
+        db.withTransaction {
+            dao.deleteStagesForEntry(id); dao.deleteEntry(id)
+            if (entry.date == today()) {
+                val remaining = entries.value.count { it.date == entry.date && it.id != id && !it.isPlaceholder }
+                val day = days.value.firstOrNull { it.date == entry.date }
+                if (day != null) dao.putDay(if (remaining == 0) day.copy(startedAt = null, lastActiveAt = null, finishedAt = null, reopenedAt = null) else day.copy(lastActiveAt = System.currentTimeMillis(), finishedAt = null, reopenedAt = System.currentTimeMillis()))
+            }
+        }
+        notify("组记录已删除")
+        reconcileSessions()
+    }
+    fun deleteEntry(id: String) = viewModelScope.launch(Dispatchers.IO) { deleteEntryInternal(id) }
+
+    fun saveBodyProfile(gender: String, birth: String, height: Double, weight: Double, factor: Double) =
+        viewModelScope.launch(Dispatchers.IO) {
+            if (height !in 100.0..250.0 || weight !in 20.0..300.0 || factor !in 1.0..2.5 || !Regex("\\d{4}-\\d{2}").matches(birth)) {
+                notify("请检查出生年月、身高、体重和活动系数"); return@launch
+            }
+            val now = System.currentTimeMillis()
+            dao.putProfile(BodyProfileEntity(gender = if (gender == "男") "male" else "female", birthYearMonth = birth, heightCm = height, weightKg = weight, activityFactor = factor, updatedAt = now))
+            dao.putWeight(WeightRecordEntity(today(), weight, now))
+            notify("身体档案已保存")
+        }
+
+    fun recordWeight(date: String, weight: Double) = viewModelScope.launch(Dispatchers.IO) {
+        if (weight !in 20.0..300.0 || runCatching { LocalDate.parse(date) }.isFailure) { notify("请输入有效日期和体重"); return@launch }
+        dao.putWeight(WeightRecordEntity(date, weight, System.currentTimeMillis()))
+        if (date == today()) profile.value?.let { dao.putProfile(it.copy(weightKg = weight, updatedAt = System.currentTimeMillis())) }
+    }
+
+    fun saveAnniversary(id: String?, title: String, date: String, show: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        if (title.isBlank() || runCatching { LocalDate.parse(date) }.isFailure) { notify("请填写标题和有效日期"); return@launch }
+        dao.putAnniversary(AnniversaryEntity(id ?: UUID.randomUUID().toString(), title.trim(), date, show))
+        notify("纪念日已保存")
+    }
+    fun deleteAnniversary(id: String) = viewModelScope.launch(Dispatchers.IO) { dao.deleteAnniversary(id) }
+
+    fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) = viewModelScope.launch(Dispatchers.IO) {
+        if (slots.isEmpty()) { notify("请至少安排一个训练日"); return@launch }
+        db.withTransaction {
+            dao.putPlan(PlanEntity(mode = mode, cycleLength = if (mode == "weekly") 7 else cycleLength.coerceAtLeast(1)))
+            dao.clearPlanSlots(); dao.putPlanSlots(slots.map { PlanSlotEntity(it.first, it.second) })
+        }
+        notify("分化计划已保存")
+    }
+
+    fun saveDraft(date: String, templateId: String?, scroll: Int, weight: String, reps: String, actionId: String?) = viewModelScope.launch(Dispatchers.IO) {
+        dao.putDraft(TrainingDraftEntity(date, templateId, scroll, weight.take(12), reps.take(8), actionId, System.currentTimeMillis()))
+    }
+    fun clearDraft(date: String) = viewModelScope.launch(Dispatchers.IO) { dao.deleteDraft(date) }
+
+    fun startRest(seconds: Int? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val duration = (seconds ?: settings.value.defaultRestSeconds).coerceIn(15, 600)
+        val end = System.currentTimeMillis() + duration * 1000L
+        dao.putTimer(RestTimerEntity(endAt = end, durationSeconds = duration, label = "组间休息", running = true))
+        TimerScheduler.start(getApplication(), end, duration)
+    }
+    fun stopRest() = viewModelScope.launch(Dispatchers.IO) {
+        dao.putTimer((timer.value ?: RestTimerEntity()).copy(running = false, endAt = null))
+        TimerScheduler.stop(getApplication())
+    }
+
+    fun tick() = viewModelScope.launch(Dispatchers.IO) { reconcileSessions() }
+
+    fun retryBackup(sessionKey: String) = viewModelScope.launch(Dispatchers.IO) {
+        gateway.saveAutoBackup(sessionKey, File(getApplication<Application>().filesDir, "auto_backups"))
+    }
+
+    private fun sessionFacts(day: DayEntity): SessionFacts {
+        val stageByEntry = stages.value.groupBy { it.entryId }
+        val valid = entries.value.count { it.date == day.date && !it.isPlaceholder && stageByEntry[it.id].orEmpty().isNotEmpty() }
+        val planned = dayActions.value.filter { it.date == day.date }.sumOf { it.targetSets }
+        return SessionFacts(day.date, day.isRestDay, planned, valid, day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt)
+    }
+
+    suspend fun reconcileSessions(now: Long = System.currentTimeMillis()) {
+        val allDays = dao.days()
+        val allEntries = dao.entries()
+        val allStages = dao.stages().groupBy { it.entryId }
+        val allPlanned = dao.dayActions()
+        allDays.forEach { day ->
+            val facts = SessionFacts(
+                day.date, day.isRestDay, allPlanned.filter { it.date == day.date }.sumOf { it.targetSets },
+                allEntries.count { it.date == day.date && !it.isPlaceholder && allStages[it.id].orEmpty().isNotEmpty() },
+                day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt
+            )
+            val resolution = TrainingRules.resolveSession(facts, now)
+            if (resolution.shouldPersistCompletion) {
+                val ended = resolution.endedAt ?: facts.lastActiveAt ?: now
+                dao.putDay(day.copy(finishedAt = ended))
+                val key = "${day.date}:${facts.startedAt ?: ended}"
+                val exists = dao.backupRecords().any { it.sessionKey == key && it.success }
+                if (!exists) gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
+            }
+        }
+    }
+
+    fun resolve(date: String, day: DayEntity?): SessionResolution {
+        val d = day ?: DayEntity(date)
+        return TrainingRules.resolveSession(sessionFacts(d), System.currentTimeMillis())
+    }
+
+    fun suggestedTemplateIndex(): Int? {
+        val now = System.currentTimeMillis()
+        val activeTemplates = templates.value.filter { it.deletedAt == null }
+        val slots = planSlots.value.filter { slot -> activeTemplates.any { it.id == slot.templateId } }
+        if (slots.isEmpty()) return null
+        val p = plan.value
+        if (p?.mode == "weekly") {
+            val weekday = LocalDate.now().dayOfWeek.value - 1
+            val slot = slots.firstOrNull { it.dayIndex == weekday } ?: return null
+            return activeTemplates.indexOfFirst { it.id == slot.templateId }.takeIf { it >= 0 }
+        }
+        val ordered = slots.sortedBy { it.dayIndex }
+        val completedDates = days.value.filter { d ->
+            !d.isRestDay && (d.finishedAt != null || resolve(d.date, d).state == SessionState.COMPLETED) && entries.value.any { it.date == d.date }
+        }.map { it.date }.distinct().sorted()
+        val index = if (completedDates.isEmpty()) 0 else completedDates.size % (p?.cycleLength ?: ordered.size).coerceAtLeast(ordered.size)
+        val slot = ordered.firstOrNull { it.dayIndex == index } ?: ordered[index % ordered.size]
+        return activeTemplates.indexOfFirst { it.id == slot.templateId }.takeIf { it >= 0 }
+    }
+}

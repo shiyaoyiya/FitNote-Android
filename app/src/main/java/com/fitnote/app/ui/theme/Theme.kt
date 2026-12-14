@@ -2,6 +2,7 @@ package com.fitnote.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -12,6 +13,10 @@ private val LightColors = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDCEEFF),
     onPrimaryContainer = Color(0xFF003A75),
+    secondary = FitNoteBlue,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDCEEFF),
+    onSecondaryContainer = Color(0xFF003A75),
     background = LightBackground,
     onBackground = LightOnSurface,
     surface = LightSurface,
@@ -25,6 +30,10 @@ private val DarkColors = darkColorScheme(
     onPrimary = Color(0xFF00284D),
     primaryContainer = Color(0xFF0E467A),
     onPrimaryContainer = Color(0xFFD5EAFF),
+    secondary = FitNoteBlueDark,
+    onSecondary = Color(0xFF00284D),
+    secondaryContainer = Color(0xFF0E467A),
+    onSecondaryContainer = Color(0xFFD5EAFF),
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
@@ -41,6 +50,7 @@ fun FitNoteTheme(
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
         typography = FitNoteTypography,
-        content = content
-    )
+    ) {
+        Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground, content = content)
+    }
 }
