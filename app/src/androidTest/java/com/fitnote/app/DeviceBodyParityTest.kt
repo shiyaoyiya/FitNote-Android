@@ -1,19 +1,21 @@
 package com.fitnote.app
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.room.withTransaction
@@ -83,10 +85,12 @@ class DeviceBodyParityTest {
         assertEquals(70.0, runBlocking { dao.weights().single().weightKg }, 0.0)
 
         val stored = runBlocking { dao.profile() }
-        compose.onNodeWithTag("body-weight").performScrollTo().performTextClearance()
-        compose.onNodeWithTag("body-weight").performTextInput("5")
-        compose.onNodeWithTag("body-save-profile").performScrollTo().performClick()
-        settle()
+        compose.onNodeWithTag("body-weight").performScrollTo().performTextReplacement("5")
+        compose.onNodeWithTag("body-save-profile").performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("body-profile-error").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("body-profile-error").assertTextContains("体重需在 20-300 kg 之间")
         assertEquals(stored, runBlocking { dao.profile() })
     }
