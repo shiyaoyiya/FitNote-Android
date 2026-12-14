@@ -15,9 +15,11 @@ class AnnouncementController(
     private val _state = MutableStateFlow(AnnouncementUiState())
     val state: StateFlow<AnnouncementUiState> = _state.asStateFlow()
     private var pageGeneration = 0L
+    private var detailGeneration = 0L
 
     suspend fun selectCategory(category: AnnouncementCategory) {
         val generation = ++pageGeneration
+        detailGeneration++
         _state.value = AnnouncementUiState(category = category, loading = true)
         loadFirstPage(category, generation)
     }
@@ -26,6 +28,7 @@ class AnnouncementController(
         val current = _state.value
         if (current.loading) return
         val generation = ++pageGeneration
+        detailGeneration++
         _state.value = current.copy(
             loading = true,
             loadError = null,
@@ -44,8 +47,12 @@ class AnnouncementController(
         when (val result = api.list(serverUrl, nextPage, PAGE_SIZE, current.category, timeoutMillis)) {
             is ApiResult.Success -> {
                 if (generation != pageGeneration) return
-                val merged = mergeAnnouncements(current.rows.map { it.announcement }, result.value.records)
-                val added = merged.size - current.rows.size
+                val latest = _state.value
+                val merged = mergeAnnouncements(
+                    latest.rows.map { it.announcement },
+                    result.value.records
+                )
+                val added = merged.size - latest.rows.size
                 val total = result.value.total.coerceAtLeast(merged.size.toLong())
                 val rows = merged.map { announcement ->
                     AnnouncementRow(announcement, cache.isOpened(serverUrl, announcement.id))
@@ -55,7 +62,7 @@ class AnnouncementController(
                 cache.writeList(
                     CachedAnnouncementList(
                         serverUrl = serverUrl,
-                        category = current.category,
+                        category = latest.category,
                         records = merged,
                         total = total,
                         cachedAtMillis = timestamp
@@ -88,6 +95,7 @@ class AnnouncementController(
         val current = _state.value
         val row = current.rows.firstOrNull { it.announcement.id == id } ?: return
         if (current.detail?.loading == true) return
+        val details = ++detailGeneration
         val generation = pageGeneration
         val listWasCache = current.fromCache
         val listCachedAt = current.cachedAtMillis
@@ -102,7 +110,7 @@ class AnnouncementController(
         )
         when (val result = api.detail(serverUrl, id, timeoutMillis)) {
             is ApiResult.Success -> {
-                if (generation != pageGeneration) return
+                if (generation != pageGeneration || details != detailGeneration) return
                 cache.markOpened(serverUrl, id)
                 val updatedRows = _state.value.rows.map { item ->
                     if (item.announcement.id == id) {
@@ -137,7 +145,7 @@ class AnnouncementController(
             }
 
             is ApiResult.Failure -> {
-                if (generation != pageGeneration) return
+                if (generation != pageGeneration || details != detailGeneration) return
                 val detail = _state.value.detail ?: return
                 _state.value = _state.value.copy(
                     detail = detail.copy(
@@ -157,6 +165,7 @@ class AnnouncementController(
     }
 
     fun closeDetail() {
+        detailGeneration++
         _state.value = _state.value.copy(detail = null)
     }
 
@@ -216,7 +225,10 @@ class AnnouncementController(
         incoming.forEach { next ->
             val index = result.indexOfFirst { it.id == next.id }
             if (index >= 0) {
-                result[index] = next
+                val previous = result[index]
+                result[index] = next.copy(
+                    viewCount = maxOf(previous.viewCount, next.viewCount)
+                )
             } else {
                 result += next
             }

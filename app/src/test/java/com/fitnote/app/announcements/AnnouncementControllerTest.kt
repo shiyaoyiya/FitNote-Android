@@ -232,6 +232,64 @@ class AnnouncementControllerTest {
         assertEquals(listOf(20L), controller.state.value.rows.map { it.announcement.id })
     }
 
+    @Test
+    fun lateDetailResponseCannotReopenADialogClosedByTheUser() = runBlocking {
+        val api = DeferredAnnouncementApi()
+        val original = announcement(30, views = 2)
+        api.pages[AnnouncementCategory.ALL] = CompletableDeferred(
+            success(page(1, 1, original))
+        )
+        val detail = CompletableDeferred<ApiResult<Announcement>>()
+        api.details[30] = detail
+        val cache = MemoryAnnouncementCache()
+        val controller = AnnouncementController(api, cache, server)
+        controller.selectCategory(AnnouncementCategory.ALL)
+
+        val request = launch { controller.openDetail(30) }
+        yield()
+        controller.closeDetail()
+        detail.complete(success(original.copy(viewCount = 3)))
+        request.join()
+
+        assertNull(controller.state.value.detail)
+        assertEquals(2, controller.state.value.rows.single().announcement.viewCount)
+        assertFalse(controller.state.value.rows.single().opened)
+        assertFalse(cache.isOpened(server, 30))
+    }
+
+    @Test
+    fun latePageResponsePreservesCountersWrittenBackByAnOpenDetail() = runBlocking {
+        val api = DeferredAnnouncementApi()
+        val first = announcement(31, views = 2)
+        val second = announcement(32, views = 5)
+        api.pages[AnnouncementCategory.ALL] = CompletableDeferred(
+            success(page(1, 3, first))
+        )
+        val nextPage = CompletableDeferred<ApiResult<AnnouncementPage>>()
+        api.details[31] = CompletableDeferred(
+            success(first.copy(viewCount = 3))
+        )
+        val cache = MemoryAnnouncementCache()
+        val controller = AnnouncementController(api, cache, server)
+        controller.selectCategory(AnnouncementCategory.ALL)
+        api.pages[AnnouncementCategory.ALL] = nextPage
+
+        val paging = launch { controller.loadMore() }
+        yield()
+        controller.openDetail(31)
+        nextPage.complete(
+            success(page(2, 3, first.copy(viewCount = 2), second))
+        )
+        paging.join()
+
+        val rows = controller.state.value.rows.associateBy { it.announcement.id }
+        assertEquals(listOf(31L, 32L), rows.keys.toList())
+        assertEquals(3, rows.getValue(31L).announcement.viewCount)
+        assertTrue(rows.getValue(31L).opened)
+        assertTrue(cache.isOpened(server, 31))
+        assertEquals(3, cache.readList(server, AnnouncementCategory.ALL)!!.records.first().viewCount)
+    }
+
     private fun announcement(
         id: Long,
         title: String = "公告 $id",
