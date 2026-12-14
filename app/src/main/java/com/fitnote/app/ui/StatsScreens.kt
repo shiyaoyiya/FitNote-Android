@@ -42,12 +42,15 @@ fun StatsScreen(vm: FitNoteViewModel, nav: NavController) {
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练统计", "所有指标由已保存的训练事实重新计算")
         PrimaryTabRow(selectedTabIndex = tab) {
-            listOf("训练量", "力量与 PR", "部位状态").forEachIndexed { i, label -> Tab(tab == i, { tab = i }, text = { Text(label) }) }
+            listOf("训练量", "力量与 PR", "部位状态", "训练建议").forEachIndexed { i, label ->
+                Tab(tab == i, { tab = i }, text = { Text(label) })
+            }
         }
         when (tab) {
             0 -> VolumeStats(entries, stages, actions, days, dayTemplates)
             1 -> StrengthStats(actions, entries, stages, days, dayTemplates, nav)
-            else -> PartStats(vm, entries, stages, actions)
+            2 -> PartStats(vm, entries, stages, actions)
+            else -> TrainingRecommendationPanel(vm, nav, entries, stages, actions)
         }
     }
 }
