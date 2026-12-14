@@ -8,13 +8,15 @@ import com.google.gson.JsonParser
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 import javax.net.ssl.SSLException
 
 class HttpAccountApi(
     private val transport: AccountTransport = UrlConnectionAccountTransport(),
     private val gson: Gson = Gson(),
     private val now: () -> Long = System::currentTimeMillis
-) : AccountApi {
+) : AccountApi, AccountProfileApi {
     private data class Envelope(
         val code: Int? = null,
         val message: String? = null,
@@ -30,6 +32,16 @@ class HttpAccountApi(
     private data class RefreshData(
         val token: String? = null,
         val expiresIn: Long? = null
+    )
+
+    private data class ProfileData(
+        val id: JsonElement? = null,
+        val username: String? = null,
+        val nickname: String? = null,
+        val avatarUrl: String? = null,
+        val emailMasked: String? = null,
+        val emailBound: Boolean? = null,
+        val registerTime: String? = null
     )
 
     override suspend fun check(serverUrl: String, timeoutMillis: Int): ApiResult<Unit> =
@@ -168,6 +180,7 @@ class HttpAccountApi(
                                 id = user?.get("id")?.stringValue(),
                                 username = user?.get("username")?.stringValue()
                                     ?: user?.get("nickname")?.stringValue().orEmpty(),
+                                nickname = user?.get("nickname")?.stringValue().orEmpty(),
                                 emailMasked = user?.get("emailMasked")?.stringValue().orEmpty(),
                                 emailBound = user?.get("emailBound")?.let {
                                     runCatching { it.asBoolean }.getOrDefault(false)
@@ -179,6 +192,185 @@ class HttpAccountApi(
                 }
             }
         }
+    }
+
+    override suspend fun getProfile(
+        serverUrl: String,
+        accessToken: String,
+        timeoutMillis: Int
+    ): ApiResult<AccountProfile> = profileRequest(
+        method = "GET",
+        url = "$serverUrl/api/user/profile",
+        accessToken = accessToken,
+        timeoutMillis = timeoutMillis,
+        serverUrl = serverUrl,
+        requireConfirmedNickname = false
+    )
+
+    override suspend fun updateNickname(
+        serverUrl: String,
+        accessToken: String,
+        nickname: String,
+        timeoutMillis: Int
+    ): ApiResult<AccountProfile> = profileRequest(
+        method = "PUT",
+        url = "$serverUrl/api/user/profile",
+        accessToken = accessToken,
+        timeoutMillis = timeoutMillis,
+        serverUrl = serverUrl,
+        body = gson.toJson(mapOf("nickname" to nickname)),
+        requireConfirmedNickname = true
+    )
+
+    override suspend fun uploadAvatar(
+        serverUrl: String,
+        accessToken: String,
+        upload: AvatarUpload,
+        timeoutMillis: Int
+    ): ApiResult<String> {
+        val boundary = "FitNoteAndroid${UUID.randomUUID().toString().replace("-", "")}"
+        val safeName = upload.filename.substringAfterLast('/').substringAfterLast('\\')
+            .replace("\"", "_")
+        val head = "--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\n" +
+            "Content-Type: ${upload.contentType}\r\n\r\n"
+        val tail = "\r\n--$boundary--\r\n"
+        val headBytes = head.toByteArray(StandardCharsets.UTF_8)
+        val tailBytes = tail.toByteArray(StandardCharsets.UTF_8)
+        val body = ByteArray(headBytes.size + upload.bytes.size + tailBytes.size)
+        headBytes.copyInto(body)
+        upload.bytes.copyInto(body, headBytes.size)
+        tailBytes.copyInto(body, headBytes.size + upload.bytes.size)
+        val response = binary(
+            AccountBinaryRequest(
+                method = "POST",
+                url = "$serverUrl/api/user/avatar",
+                body = body,
+                contentType = "multipart/form-data; boundary=$boundary",
+                bearerToken = accessToken,
+                timeoutMillis = timeoutMillis
+            )
+        )
+        return when (response) {
+            is ApiResult.Failure -> response
+            is ApiResult.Success -> {
+                val envelope = parseEnvelope(response.value.body) ?: return failure(
+                    ApiFailureKind.INVALID_RESPONSE,
+                    "头像上传响应不是有效的 JSON 契约",
+                    response.value.status
+                )
+                if (envelope.code != 200) return envelopeFailure(envelope)
+                val avatarUrl = envelope.data?.takeIf { it.isJsonPrimitive }?.asString
+                    ?.takeIf { it.startsWith("/avatars/") }
+                if (avatarUrl == null) {
+                    failure(ApiFailureKind.INVALID_RESPONSE, "头像上传响应缺少有效地址")
+                } else {
+                    ApiResult.Success(avatarUrl)
+                }
+            }
+        }
+    }
+
+    override suspend fun downloadAvatar(
+        serverUrl: String,
+        avatarUrl: String,
+        timeoutMillis: Int
+    ): ApiResult<ByteArray> {
+        val target = when {
+            avatarUrl.startsWith("/avatars/") && !avatarUrl.startsWith("//") -> "$serverUrl$avatarUrl"
+            avatarUrl.startsWith("$serverUrl/avatars/") -> avatarUrl
+            else -> return failure(ApiFailureKind.INVALID_ADDRESS, "头像地址不属于当前服务器")
+        }
+        val response = binary(
+            AccountBinaryRequest(
+                method = "GET",
+                url = target,
+                timeoutMillis = timeoutMillis
+            )
+        )
+        if (response is ApiResult.Failure) return response
+        val value = (response as ApiResult.Success).value
+        if (value.status !in 200..299) {
+            val envelope = parseEnvelope(value.body)
+            return ApiResult.Failure(
+                ApiFailureKind.SERVER,
+                envelope?.message?.takeIf { it.isNotBlank() } ?: "头像下载失败（HTTP ${value.status}）",
+                value.status
+            )
+        }
+        if (value.contentType?.lowercase()?.startsWith("image/") != true) {
+            return failure(ApiFailureKind.INVALID_RESPONSE, "头像响应不是图片", value.status)
+        }
+        if (value.body.isEmpty() || value.body.size > AccountProfileValidation.MAX_AVATAR_BYTES) {
+            return failure(ApiFailureKind.INVALID_RESPONSE, "头像大小超出允许范围", value.status)
+        }
+        if (!AccountProfileValidation.looksLikeSupportedImage(value.body)) {
+            return failure(ApiFailureKind.INVALID_RESPONSE, "头像文件内容与图片格式不符", value.status)
+        }
+        return ApiResult.Success(value.body)
+    }
+
+    private suspend fun profileRequest(
+        method: String,
+        url: String,
+        accessToken: String,
+        timeoutMillis: Int,
+        serverUrl: String,
+        body: String? = null,
+        requireConfirmedNickname: Boolean
+    ): ApiResult<AccountProfile> {
+        val response = envelope(method, url, timeoutMillis, body, accessToken)
+        return when (response) {
+            is ApiResult.Failure -> response
+            is ApiResult.Success -> {
+                val envelope = response.value
+                if (envelope.code != 200) return envelopeFailure(envelope)
+                val data = runCatching { gson.fromJson(envelope.data, ProfileData::class.java) }.getOrNull()
+                val id = data?.id?.stringValue()?.takeIf { it.isNotBlank() }
+                val username = data?.username?.trim().orEmpty()
+                if (id == null || username.isBlank()) {
+                    return failure(ApiFailureKind.INVALID_RESPONSE, "个人资料响应缺少账号身份")
+                }
+                val explicitNickname = data.nickname?.trim().orEmpty()
+                if (requireConfirmedNickname && explicitNickname.isBlank()) {
+                    return ApiResult.Failure(
+                        ApiFailureKind.INVALID_RESPONSE,
+                        "服务器未确认昵称变更；当前后端可能尚未支持昵称"
+                    )
+                }
+                ApiResult.Success(
+                    AccountProfile(
+                        serverUrl = serverUrl,
+                        userId = id,
+                        username = username,
+                        nickname = explicitNickname,
+                        avatarUrl = data.avatarUrl?.trim().orEmpty(),
+                        emailMasked = data.emailMasked?.trim().orEmpty(),
+                        emailBound = data.emailBound == true,
+                        registerTime = data.registerTime?.trim().orEmpty(),
+                        refreshedAtMillis = now()
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun binary(request: AccountBinaryRequest): ApiResult<AccountBinaryResponse> {
+        val response = try {
+            transport.executeBinary(request)
+        } catch (error: Throwable) {
+            return failureFor(error)
+        }
+        if (response.status == 401 || response.status == 403) {
+            return failure(ApiFailureKind.UNAUTHORIZED, "登录状态无效或已过期", response.status)
+        }
+        return ApiResult.Success(response)
+    }
+
+    private fun parseEnvelope(body: ByteArray): Envelope? = try {
+        gson.fromJson(JsonParser.parseString(body.toString(StandardCharsets.UTF_8)), Envelope::class.java)
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun envelope(

@@ -12,7 +12,9 @@ class AccountRepository(
     private val settingsStore: AccountSettingsStore,
     private val sessionStore: SecureSessionStore,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val latencyClock: () -> Long = System::nanoTime
+    private val latencyClock: () -> Long = System::nanoTime,
+    private val profileApi: AccountProfileApi? = api as? AccountProfileApi,
+    private val profileCache: AccountProfileCacheStore = NoOpAccountProfileCache
 ) {
     private val mutex = Mutex()
     private val initialUrl = settingsStore.readServerUrl().let { raw ->
@@ -30,14 +32,16 @@ class AccountRepository(
         val current = _state.value
         val stored = sessionStore.read()
         if (stored == null) {
-            _state.value = current.copy(session = SessionState.SignedOut(), busy = false)
+            _state.value = current.copy(session = SessionState.SignedOut(), profile = null, busy = false)
             return@withLock
         }
         if (stored.serverUrl != current.serverUrl) {
             sessionStore.clear()
+            profileCache.clear()
             _state.value = current.copy(
                 connection = ConnectionState.Idle,
                 session = SessionState.SignedOut("服务器地址已更改，请重新登录"),
+                profile = null,
                 busy = false
             )
             return@withLock
@@ -45,6 +49,7 @@ class AccountRepository(
         if (clock() < stored.expiresAtMillis) {
             _state.value = current.copy(
                 session = SessionState.Authenticated(stored),
+                profile = readCachedProfile(stored),
                 busy = false
             )
             return@withLock
@@ -62,19 +67,25 @@ class AccountRepository(
                     refreshToken = refreshed.value.first,
                     expiresAtMillis = refreshed.value.second
                 )
-                saveSessionOrSignOut(renewed)
+                saveSessionOrSignOut(renewed, clearProfile = false)
+                if (_state.value.session is SessionState.Authenticated) {
+                    _state.update { it.copy(profile = readCachedProfile(renewed)) }
+                }
             }
             is ApiResult.Failure -> {
                 if (refreshed.kind == ApiFailureKind.UNAUTHORIZED) {
                     sessionStore.clear()
+                    profileCache.clear()
                     _state.value = current.copy(
                         session = SessionState.SignedOut("会话已失效，请重新登录"),
+                        profile = null,
                         busy = false
                     )
                 } else {
                     // Keep the encrypted credential for a later retry, but do not expose a realtime session.
                     _state.value = current.copy(
                         session = SessionState.SignedOut("会话待重新验证：${refreshed.message}"),
+                        profile = readCachedProfile(stored),
                         busy = false
                     )
                 }
@@ -96,11 +107,13 @@ class AccountRepository(
         }
         settingsStore.writeServerUrl(normalized)
         sessionStore.clear()
+        profileCache.clear()
         _state.update {
             it.copy(
                 serverUrl = normalized,
                 connection = ConnectionState.Idle,
                 session = SessionState.SignedOut("服务器地址已切换，请重新登录；本地数据库未改变"),
+                profile = null,
                 busy = false,
                 message = "服务器地址已保存"
             )
@@ -168,9 +181,11 @@ class AccountRepository(
     suspend fun logout() = mutex.withLock {
         val session = (_state.value.session as? SessionState.Authenticated)?.session
         sessionStore.clear()
+        profileCache.clear()
         _state.update {
             it.copy(
                 session = SessionState.SignedOut("已退出账号；本地训练与备份保持不变"),
+                profile = null,
                 busy = false,
                 message = "已清除本机实时会话"
             )
@@ -180,6 +195,130 @@ class AccountRepository(
             api.logout(session.serverUrl, session.accessToken, LOGOUT_TIMEOUT_MILLIS)
         }
         Unit
+    }
+
+    suspend fun refreshProfile(timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS) = mutex.withLock {
+        val session = (_state.value.session as? SessionState.Authenticated)?.session
+        if (session == null) {
+            _state.update { it.copy(profile = null, message = "请先登录后再刷新个人资料") }
+            return@withLock
+        }
+        val api = profileApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持个人资料") }
+            return@withLock
+        }
+        _state.update { it.copy(busy = true, message = "正在刷新个人资料…") }
+        when (val result = api.getProfile(session.serverUrl, session.accessToken, timeoutMillis)) {
+            is ApiResult.Success -> {
+                if (!sameIdentity(result.value, session)) {
+                    _state.update {
+                        it.copy(busy = false, message = "服务器返回了其他账号的资料，已拒绝写入缓存")
+                    }
+                    return@withLock
+                }
+                val previous = _state.value.profile
+                val avatar = loadAvatarFor(session, result.value, api, timeoutMillis, previous)
+                persistFreshProfile(session, result.value, avatar, "个人资料已更新")
+            }
+            is ApiResult.Failure -> handleProfileFailure(session, result, "刷新个人资料")
+        }
+    }
+
+    suspend fun updateNickname(
+        value: String,
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val inputError = AccountProfileValidation.nicknameError(value)
+        if (inputError != null) {
+            _state.update { it.copy(message = inputError) }
+            return@withLock
+        }
+        val session = (_state.value.session as? SessionState.Authenticated)?.session
+        if (session == null) {
+            _state.update { it.copy(message = "请先登录后再修改昵称") }
+            return@withLock
+        }
+        val api = profileApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持修改昵称") }
+            return@withLock
+        }
+        val wanted = value.trim()
+        _state.update { it.copy(busy = true, message = "正在保存昵称…") }
+        when (val result = api.updateNickname(session.serverUrl, session.accessToken, wanted, timeoutMillis)) {
+            is ApiResult.Success -> {
+                val confirmed = result.value
+                if (!sameIdentity(confirmed, session) || confirmed.nickname.trim() != wanted) {
+                    _state.update {
+                        it.copy(busy = false, message = "服务器未确认昵称变更，本机资料保持不变")
+                    }
+                    return@withLock
+                }
+                val previous = _state.value.profile
+                val avatar = if (previous != null && previous.profile.avatarUrl == confirmed.avatarUrl) {
+                    previous.avatarBytes
+                } else {
+                    null
+                }
+                persistFreshProfile(session, confirmed, avatar, "昵称已保存")
+            }
+            is ApiResult.Failure -> handleProfileFailure(session, result, "修改昵称")
+        }
+    }
+
+    suspend fun uploadAvatar(
+        upload: AvatarUpload,
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val inputError = AccountProfileValidation.avatarError(upload)
+        if (inputError != null) {
+            _state.update { it.copy(message = inputError) }
+            return@withLock
+        }
+        val session = (_state.value.session as? SessionState.Authenticated)?.session
+        if (session == null) {
+            _state.update { it.copy(message = "请先登录后再上传头像") }
+            return@withLock
+        }
+        val api = profileApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持上传头像") }
+            return@withLock
+        }
+        _state.update { it.copy(busy = true, message = "正在上传头像…") }
+        when (val result = api.uploadAvatar(session.serverUrl, session.accessToken, upload, timeoutMillis)) {
+            is ApiResult.Success -> {
+                val avatarUrl = result.value
+                if (!avatarUrl.startsWith("/avatars/")) {
+                    _state.update { it.copy(busy = false, message = "服务器返回的头像地址无效") }
+                    return@withLock
+                }
+                val previous = _state.value.profile
+                if (previous == null) {
+                    val refreshed = api.getProfile(session.serverUrl, session.accessToken, timeoutMillis)
+                    if (refreshed !is ApiResult.Success || !sameIdentity(refreshed.value, session)) {
+                        _state.update {
+                            it.copy(
+                                busy = false,
+                                message = "头像已上传，但无法读取确认后的资料；请刷新重试"
+                            )
+                        }
+                        return@withLock
+                    }
+                    persistFreshProfile(
+                        session,
+                        refreshed.value.copy(avatarUrl = avatarUrl, refreshedAtMillis = clock()),
+                        upload.bytes,
+                        "头像已上传并缓存"
+                    )
+                } else {
+                    val updated = previous.profile.copy(avatarUrl = avatarUrl, refreshedAtMillis = clock())
+                    persistFreshProfile(session, updated, upload.bytes, "头像已上传并缓存")
+                }
+            }
+            is ApiResult.Failure -> handleProfileFailure(session, result, "上传头像")
+        }
     }
 
     private suspend fun authenticate(call: suspend () -> ApiResult<AccountSession>) {
@@ -200,21 +339,25 @@ class AccountRepository(
         }
     }
 
-    private fun saveSessionOrSignOut(session: AccountSession) {
+    private fun saveSessionOrSignOut(session: AccountSession, clearProfile: Boolean = true) {
         try {
             sessionStore.write(session)
+            if (clearProfile) profileCache.clear()
             _state.update {
                 it.copy(
                     session = SessionState.Authenticated(session),
+                    profile = if (clearProfile) null else it.profile,
                     busy = false,
                     message = "账号已登录；本地数据不会自动上传或覆盖"
                 )
             }
         } catch (_: Exception) {
             sessionStore.clear()
+            profileCache.clear()
             _state.update {
                 it.copy(
                     session = SessionState.SignedOut("无法安全保存登录状态，会话未建立"),
+                    profile = null,
                     busy = false,
                     message = "无法安全保存登录状态，会话未建立"
                 )
@@ -228,10 +371,134 @@ class AccountRepository(
         else -> null
     }
 
+    private fun readCachedProfile(session: AccountSession): AccountProfileSnapshot? {
+        val userId = session.user.id ?: return null
+        val cached = profileCache.read(session.serverUrl, userId) ?: return null
+        if (cached.serverUrl != session.serverUrl || cached.userId != userId) return null
+        // The encrypted session remains authoritative for identity; never let a cache rename it.
+        val profile = cached.profile.copy(
+            serverUrl = session.serverUrl,
+            userId = userId,
+            username = session.user.username
+        )
+        return AccountProfileSnapshot(
+            profile = profile,
+            avatarBytes = cached.avatarBytes,
+            isCached = true,
+            cachedAtMillis = cached.cachedAtMillis
+        )
+    }
+
+    private suspend fun loadAvatarFor(
+        session: AccountSession,
+        profile: AccountProfile,
+        api: AccountProfileApi,
+        timeoutMillis: Int,
+        previous: AccountProfileSnapshot?
+    ): ByteArray? {
+        if (profile.avatarUrl.isBlank()) return null
+        if (previous != null && previous.profile.avatarUrl == profile.avatarUrl) {
+            previous.avatarBytes?.let { return it }
+        }
+        return when (val result = api.downloadAvatar(session.serverUrl, profile.avatarUrl, timeoutMillis)) {
+            is ApiResult.Success -> result.value
+            is ApiResult.Failure -> previous?.avatarBytes
+        }
+    }
+
+    private suspend fun persistFreshProfile(
+        session: AccountSession,
+        remote: AccountProfile,
+        avatarBytes: ByteArray?,
+        successMessage: String
+    ) {
+        val now = clock()
+        val profile = remote.copy(
+            serverUrl = session.serverUrl,
+            userId = session.user.id ?: remote.userId,
+            username = remote.username.ifBlank { session.user.username },
+            refreshedAtMillis = now
+        )
+        val snapshot = AccountProfileSnapshot(profile, avatarBytes, isCached = false, cachedAtMillis = now)
+        val cacheProblem = try {
+            profileCache.write(
+                CachedAccountProfile(session.serverUrl, profile.userId, profile, avatarBytes, now)
+            )
+            null
+        } catch (_: Exception) {
+            "服务器已更新，但本机离线缓存写入失败"
+        }
+        val updatedSession = session.copy(
+            user = session.user.copy(
+                username = profile.username,
+                nickname = profile.nickname,
+                emailMasked = profile.emailMasked,
+                emailBound = profile.emailBound,
+                avatarUrl = profile.avatarUrl
+            )
+        )
+        val sessionProblem = try {
+            sessionStore.write(updatedSession)
+            null
+        } catch (_: Exception) {
+            "服务器已更新，但登录会话中的资料未能同步"
+        }
+        _state.update {
+            it.copy(
+                session = SessionState.Authenticated(updatedSession),
+                profile = snapshot,
+                busy = false,
+                message = cacheProblem ?: sessionProblem ?: successMessage
+            )
+        }
+    }
+
+    private suspend fun handleProfileFailure(
+        session: AccountSession,
+        failure: ApiResult.Failure,
+        action: String
+    ) {
+        if (failure.kind == ApiFailureKind.UNAUTHORIZED) {
+            sessionStore.clear()
+            profileCache.clear()
+            _state.update {
+                it.copy(
+                    session = SessionState.SignedOut("会话已失效，请重新登录"),
+                    profile = null,
+                    busy = false,
+                    message = "会话已失效；已清除资料缓存，请重新登录"
+                )
+            }
+            return
+        }
+        val previous = _state.value.profile
+        if (previous != null) {
+            _state.update {
+                it.copy(
+                    profile = previous.copy(isCached = true),
+                    busy = false,
+                    message = "${action}失败：${failure.message}；当前显示上次可用缓存"
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(profile = null, busy = false, message = "${action}失败：${failure.message}")
+            }
+        }
+        // Keep the current in-memory and on-disk copy untouched. Network/server failure is not a write.
+        if (previous == null) Unit
+    }
+
+    private fun sameIdentity(profile: AccountProfile, session: AccountSession): Boolean =
+        profile.serverUrl == session.serverUrl &&
+            profile.userId.isNotBlank() &&
+            profile.userId == session.user.id
+
     private companion object {
         const val CHECK_TIMEOUT_MILLIS = 5_000
         const val AUTH_TIMEOUT_MILLIS = 10_000
         const val REFRESH_TIMEOUT_MILLIS = 7_000
         const val LOGOUT_TIMEOUT_MILLIS = 3_000
+        const val PROFILE_TIMEOUT_MILLIS = 10_000
     }
 }

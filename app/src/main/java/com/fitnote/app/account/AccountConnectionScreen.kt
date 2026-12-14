@@ -40,6 +40,7 @@ import com.fitnote.app.ui.ScreenTitle
 @Composable
 fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val trainingTotals by vm.trainingTotals.collectAsStateWithLifecycle()
     var serverInput by remember { mutableStateOf(state.serverUrl) }
     LaunchedEffect(state.serverUrl) { serverInput = state.serverUrl }
     var registerMode by remember { mutableStateOf(false) }
@@ -52,6 +53,7 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
         if (authenticated != null) {
             password = ""
             confirmPassword = ""
+            vm.refreshProfile()
         }
     }
 
@@ -137,6 +139,12 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
                         "登录不会自动上传或覆盖本地训练。令牌只保存在 Android 加密存储中，退出会清除实时会话。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    AccountProfilePanel(
+                        vm = vm,
+                        snapshot = state.profile,
+                        trainingTotals = trainingTotals,
+                        busy = state.busy
+                    )
                     OutlinedButton(
                         onClick = vm::logout,
                         enabled = !state.busy,
@@ -146,6 +154,15 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
                 is SessionState.SignedOut -> {
                     session.reason?.let {
                         Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("account-reason"))
+                    }
+                    state.profile?.takeIf { it.isCached }?.let {
+                        AccountProfilePanel(
+                            vm = vm,
+                            snapshot = it,
+                            trainingTotals = trainingTotals,
+                            busy = true,
+                            editable = false
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(!registerMode, { registerMode = false }, label = { Text("登录") })

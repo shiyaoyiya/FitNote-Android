@@ -3,6 +3,7 @@ package com.fitnote.app.account
 data class AccountUser(
     val id: String? = null,
     val username: String = "",
+    val nickname: String = "",
     val emailMasked: String = "",
     val emailBound: Boolean = false,
     val avatarUrl: String = ""
@@ -33,6 +34,7 @@ data class AccountUiState(
     val serverUrl: String,
     val connection: ConnectionState = ConnectionState.Idle,
     val session: SessionState = SessionState.SignedOut(),
+    val profile: AccountProfileSnapshot? = null,
     val busy: Boolean = false,
     val message: String? = null
 )
