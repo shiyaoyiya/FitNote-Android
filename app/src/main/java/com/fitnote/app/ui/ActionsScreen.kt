@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.data.CategoryEntity
 import com.fitnote.app.data.CategoryCommandResult
@@ -26,7 +28,7 @@ import com.fitnote.app.domain.BodyweightMode
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ActionsScreen(vm: FitNoteViewModel) {
+fun ActionsScreen(vm: FitNoteViewModel, nav: NavController) {
     val actions by vm.actions.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val subcategories by vm.subcategories.collectAsStateWithLifecycle()
@@ -155,7 +157,13 @@ fun ActionsScreen(vm: FitNoteViewModel) {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Text("编辑", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = { nav.navigate("action-history/${Uri.encode(action.id)}") },
+                                            modifier = Modifier.testTag("action-history-${action.id}")
+                                        ) { Text("历史") }
+                                        Text("编辑", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -164,7 +172,16 @@ fun ActionsScreen(vm: FitNoteViewModel) {
             }
             TextButton(onClick = { showArchived = !showArchived }) { Text(if (showArchived) "收起归档动作" else "查看归档动作（${actions.count { it.archived }})") }
             if (showArchived) actions.filter { it.archived }.forEach { a ->
-                Panel(Modifier.fillMaxWidth()) { Text(a.name, fontWeight = FontWeight.SemiBold); Text("旧版本缺失动作，仅供历史解释，不能用于新模板。", style = MaterialTheme.typography.bodySmall) }
+                Panel(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        TextButton(
+                            onClick = { nav.navigate("action-history/${Uri.encode(a.id)}") },
+                            modifier = Modifier.testTag("archived-action-history-${a.id}")
+                        ) { Text("历史") }
+                    }
+                    Text("旧版本缺失动作，仅供历史解释，不能用于新模板。", style = MaterialTheme.typography.bodySmall)
+                }
             }
             Spacer(Modifier.height(26.dp))
         }
