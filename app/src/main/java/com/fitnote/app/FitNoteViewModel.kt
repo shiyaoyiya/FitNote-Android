@@ -23,6 +23,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
     val dao = db.dao()
     val gateway = BackupGateway(db)
+    private val templateStore = TemplateRepository(db)
     private val settingsStore = SettingsStore(app)
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -139,47 +140,46 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveTemplate(id: String?, name: String, color: String, links: List<Pair<String, Int>>) =
         viewModelScope.launch(Dispatchers.IO) {
-            if (name.isBlank()) { notify("模板名称不能为空"); return@launch }
-            if (links.isEmpty()) { notify("至少选择一个动作"); return@launch }
-            val templateId = id ?: "u:${UUID.randomUUID()}"
-            db.withTransaction {
-                val current = templates.value.firstOrNull { it.id == templateId }
-                dao.putTemplate(TemplateEntity(templateId, name.trim(), color.ifBlank { "#378BFF" }, current?.position ?: templates.value.size, current?.deletedAt))
-                dao.deleteTemplateActions(templateId)
-                dao.putTemplateActions(links.mapIndexed { i, (actionId, sets) -> TemplateActionEntity(templateId, actionId, i, sets.coerceAtLeast(1)) })
+            try {
+                templateStore.save(
+                    id = id,
+                    name = name,
+                    color = color,
+                    links = links.map { (actionId, sets) -> TemplateLinkDraft(actionId, sets) }
+                )
+                notify("模板已保存")
+            } catch (e: IllegalArgumentException) {
+                notify(e.message ?: "模板保存失败")
+            } catch (e: IllegalStateException) {
+                notify(e.message ?: "模板保存失败")
             }
-            notify("模板已保存")
         }
 
     fun deleteTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
-        val t = templates.value.firstOrNull { it.id == id } ?: return@launch
-        dao.putTemplate(t.copy(deletedAt = System.currentTimeMillis()))
-        notify("模板已删除，历史训练日不受影响")
+        try {
+            if (templateStore.softDelete(id)) notify("模板已删除，历史训练日不受影响")
+        } catch (e: IllegalArgumentException) {
+            notify(e.message ?: "模板不存在")
+        }
     }
 
-    fun moveTemplateAction(templateId: String, first: String, second: String) = viewModelScope.launch(Dispatchers.IO) {
-        val list = templateActions.value.filter { it.templateId == templateId }.sortedBy { it.position }.toMutableList()
-        val a = list.indexOfFirst { it.actionId == first }; val b = list.indexOfFirst { it.actionId == second }
-        if (a < 0 || b < 0) return@launch
-        val changed = list[a].copy(position = b, actionId = list[b].actionId)
-        val other = list[b].copy(position = a, actionId = list[a].actionId)
-        dao.putTemplateActions(listOf(changed, other))
+    fun duplicateTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            templateStore.duplicate(id)
+            notify("模板已复制")
+        } catch (e: IllegalArgumentException) {
+            notify(e.message ?: "模板复制失败")
+        }
     }
 
     fun applyTemplate(date: String, templateId: String) = viewModelScope.launch(Dispatchers.IO) {
-        val tpl = templates.value.firstOrNull { it.id == templateId && it.deletedAt == null } ?: return@launch
-        val dayExisting = days.value.firstOrNull { it.date == date }
-        if (entries.value.any { it.date == date && !it.isPlaceholder }) { notify("该日已有训练记录，不能直接替换模板"); return@launch }
-        db.withTransaction {
-            dao.putDay(dayExisting?.copy(isRestDay = false, color = tpl.color) ?: DayEntity(date, color = tpl.color))
-            dao.deleteDayActionsForDay(date); dao.deleteDayTemplatesForDay(date)
-            val snapshot = DayTemplateEntity("s:$date:${UUID.randomUUID()}", date, tpl.name, tpl.color, 0)
-            dao.putDayTemplates(listOf(snapshot))
-            dao.putDayActions(templateActions.value.filter { it.templateId == tpl.id }.sortedBy { it.position }.mapIndexed { i, l ->
-                DayActionEntity(date, snapshot.id, l.actionId, i, l.targetSets)
-            })
+        try {
+            if (templateStore.applyToDay(date, templateId)) {
+                notify("已应用模板：${templates.value.firstOrNull { it.id == templateId }?.name.orEmpty()}")
+            }
+        } catch (e: IllegalStateException) {
+            notify(e.message ?: "模板应用失败")
         }
-        notify("已应用模板：${tpl.name}")
     }
 
     fun setRestDay(date: String, rest: Boolean) = viewModelScope.launch(Dispatchers.IO) {

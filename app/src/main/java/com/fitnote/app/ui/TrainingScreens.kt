@@ -6,8 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -15,13 +17,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,9 +47,9 @@ import java.time.LocalDate
 fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val templateActions by vm.templateActions.collectAsStateWithLifecycle()
-    val actions by vm.actions.collectAsStateWithLifecycle()
     val days by vm.days.collectAsStateWithLifecycle()
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
     val today = LocalDate.now().toString()
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练", "选择模板开始，或整理你的计划")
@@ -76,28 +84,82 @@ fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
             }
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { nav.navigate("template/_new") }, Modifier.fillMaxWidth()) { Text("新建模板") }
-                val all = templates.sortedWith(compareBy<TemplateEntity> { it.deletedAt != null }.thenBy { it.position })
-                if (all.isEmpty()) EmptyHint("暂无模板。模板保存动作、目标组数和颜色，历史训练日会保留自己的快照。")
-                all.forEach { tpl ->
+                Button(
+                    onClick = { nav.navigate("template/_new") },
+                    modifier = Modifier.fillMaxWidth().testTag("create-template")
+                ) { Text("新建模板") }
+                val active = templates.filter { it.deletedAt == null }.sortedBy { it.position }
+                val deleted = templates.filter { it.deletedAt != null }.sortedBy { it.position }
+                if (active.isEmpty()) EmptyHint("暂无可用模板。模板保存动作、目标组数和颜色，历史训练日会保留自己的快照。")
+                active.forEach { tpl ->
                     val links = templateActions.filter { it.templateId == tpl.id }.sortedBy { it.position }
-                    Panel(Modifier.fillMaxWidth()) {
+                    Panel(Modifier.fillMaxWidth().testTag("template-card-${tpl.id}")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(13.dp).background(colorFromHex(tpl.color), CircleShape)); Spacer(Modifier.width(9.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(tpl.name, fontWeight = FontWeight.Bold)
-                                Text(if (tpl.deletedAt != null) "已删除 · 仅供历史保留" else links.joinToString(" · ") { l -> actions.firstOrNull { it.id == l.actionId }?.name ?: "归档动作" }.take(70),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "${links.size} 个动作 · ${links.sumOf { it.targetSets }} 个目标组",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                        if (tpl.deletedAt == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { nav.navigate("template/${tpl.id}") }) { Text("编辑") }
-                            TextButton(onClick = { vm.deleteTemplate(tpl.id) }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TextButton(
+                                onClick = { nav.navigate("template-preview/${tpl.id}") },
+                                modifier = Modifier.testTag("preview-template-${tpl.id}")
+                            ) { Text("预览") }
+                            TextButton(
+                                onClick = { nav.navigate("template/${tpl.id}") },
+                                modifier = Modifier.testTag("edit-template-${tpl.id}")
+                            ) { Text("编辑") }
+                            TextButton(
+                                onClick = { vm.duplicateTemplate(tpl.id) },
+                                modifier = Modifier.testTag("duplicate-template-${tpl.id}")
+                            ) { Text("复制") }
+                            TextButton(
+                                onClick = { pendingDelete = tpl },
+                                modifier = Modifier.testTag("delete-template-${tpl.id}")
+                            ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+                if (deleted.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("已删除模板", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("仅保留定义供备份与追溯，不会出现在新训练选择中。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    deleted.forEach { tpl ->
+                        Panel(Modifier.fillMaxWidth().testTag("deleted-template-${tpl.id}")) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(13.dp).background(colorFromHex(tpl.color), CircleShape)); Spacer(Modifier.width(9.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(tpl.name, fontWeight = FontWeight.Bold)
+                                    Text("已删除 · 已有训练日快照保持不变", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+    pendingDelete?.let { template ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除模板？") },
+            text = { Text("“${template.name}”会从新训练选择中移除，已有训练日的模板快照不受影响。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteTemplate(template.id)
+                        pendingDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm-delete-template")
+                ) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
+        )
     }
 }
 
@@ -105,44 +167,156 @@ fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
 fun TemplateEditorScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     val actions by vm.actions.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
-    val templateActions by vm.templateActions.collectAsStateWithLifecycle()
     val existing = templates.firstOrNull { it.id == id }
-    var name by remember(id) { mutableStateOf(existing?.name.orEmpty()) }
-    var color by remember(id) { mutableStateOf(existing?.color ?: "#378BFF") }
+    val isNew = id == "_new"
+    var loaded by remember(id) { mutableStateOf(isNew) }
+    var name by remember(id) { mutableStateOf("") }
+    var color by remember(id) { mutableStateOf("#378BFF") }
     val selected = remember(id) { mutableStateListOf<String>() }
     val targets = remember(id) { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(id, templateActions.size) {
-        if (selected.isEmpty()) templateActions.filter { it.templateId == id }.sortedBy { it.position }.forEach { selected += it.actionId; targets[it.actionId] = it.targetSets.coerceAtLeast(1) }
+    LaunchedEffect(id) {
+        if (!isNew) {
+            val stored = vm.dao.templates().firstOrNull { it.id == id && it.deletedAt == null }
+            if (stored != null) {
+                name = stored.name
+                color = stored.color
+                selected.clear()
+                targets.clear()
+                vm.dao.templateActions()
+                    .filter { it.templateId == id }
+                    .sortedBy { it.position }
+                    .forEach {
+                        selected += it.actionId
+                        targets[it.actionId] = it.targetSets.coerceAtLeast(1)
+                    }
+            }
+            loaded = true
+        }
     }
     val activeActions = actions.filter { !it.archived && it.deletedAt == null }
+    if (!loaded || (!isNew && existing == null)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { nav.popBackStack() }) { Text("返回") }; Text(if (existing == null) "新建模板" else "编辑模板", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            TextButton(onClick = { nav.popBackStack() }) { Text("返回") }; Text(if (isNew) "新建模板" else "编辑模板", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("template-name"), label = { Text("模板名称") }, singleLine = true)
         Text("模板颜色", fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             listOf("#378BFF", "#18B68C", "#F59E42", "#E56388", "#8B6CE8", "#5CA8A8").forEach { c ->
-                Box(Modifier.size(34.dp).background(colorFromHex(c), CircleShape).clickable { color = c }, contentAlignment = Alignment.Center) { if (color == c) Text("✓", color = Color.White) }
+                Box(
+                    Modifier.size(38.dp)
+                        .background(colorFromHex(c), CircleShape)
+                        .selectable(selected = color == c, onClick = { color = c }, role = Role.RadioButton)
+                        .semantics { contentDescription = "模板颜色 $c" },
+                    contentAlignment = Alignment.Center
+                ) { if (color == c) Text("✓", color = Color.White) }
             }
         }
-        Text("已选动作与目标组数", fontWeight = FontWeight.SemiBold)
+        Text("已选动作、顺序与目标组数", fontWeight = FontWeight.SemiBold)
+        Text("长按拖动排序，也可使用每项的“上移”“下移”按钮。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (selected.isEmpty()) Text("在下方选择动作。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         selected.forEachIndexed { index, actionId ->
-            val action = actions.firstOrNull { it.id == actionId }
-            Panel(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(action?.name ?: "归档动作", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = { if (index > 0) { val prev = selected[index - 1]; selected[index] = prev; selected[index - 1] = actionId } }) { Text("↑") }
-                    TextButton(onClick = { if (index < selected.lastIndex) { val next = selected[index + 1]; selected[index] = next; selected[index + 1] = actionId } }) { Text("↓") }
-                    OutlinedButton(onClick = { targets[actionId] = (targets[actionId] ?: 1).minus(1).coerceAtLeast(1) }) { Text("−") }
-                    Text(" ${targets[actionId] ?: 1} 组 ")
-                    OutlinedButton(onClick = { targets[actionId] = (targets[actionId] ?: 1).plus(1).coerceAtMost(20) }) { Text("+") }
-                    TextButton(onClick = { selected.remove(actionId); targets.remove(actionId) }) { Text("移出") }
+            key(actionId) {
+                val action = actions.firstOrNull { it.id == actionId }
+                val actionName = action?.name ?: "归档动作"
+                val density = LocalDensity.current
+                val moveThreshold = with(density) { 48.dp.toPx() }
+                var dragDistance by remember(actionId) { mutableFloatStateOf(0f) }
+                Panel(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .testTag("template-action-drag-$actionId")
+                                .semantics { contentDescription = "拖动排序 $actionName" }
+                                .pointerInput(actionId) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { dragDistance = 0f },
+                                        onDragEnd = { dragDistance = 0f },
+                                        onDragCancel = { dragDistance = 0f },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragDistance += dragAmount.y
+                                            while (dragDistance >= moveThreshold) {
+                                                val from = selected.indexOf(actionId)
+                                                if (from < 0 || from >= selected.lastIndex) {
+                                                    dragDistance = 0f
+                                                    break
+                                                }
+                                                val moved = selected.removeAt(from)
+                                                selected.add(from + 1, moved)
+                                                dragDistance -= moveThreshold
+                                            }
+                                            while (dragDistance <= -moveThreshold) {
+                                                val from = selected.indexOf(actionId)
+                                                if (from <= 0) {
+                                                    dragDistance = 0f
+                                                    break
+                                                }
+                                                val moved = selected.removeAt(from)
+                                                selected.add(from - 1, moved)
+                                                dragDistance += moveThreshold
+                                            }
+                                        }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Text("⋮⋮", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        Text(actionName, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = { selected.remove(actionId); targets.remove(actionId) }) { Text("移出") }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(
+                            onClick = {
+                                if (index > 0) {
+                                    val previous = selected.removeAt(index)
+                                    selected.add(index - 1, previous)
+                                }
+                            },
+                            enabled = index > 0,
+                            modifier = Modifier.semantics { contentDescription = "上移 $actionName" }
+                        ) { Text("上移") }
+                        TextButton(
+                            onClick = {
+                                if (index < selected.lastIndex) {
+                                    val next = selected.removeAt(index)
+                                    selected.add(index + 1, next)
+                                }
+                            },
+                            enabled = index < selected.lastIndex,
+                            modifier = Modifier.semantics { contentDescription = "下移 $actionName" }
+                        ) { Text("下移") }
+                        OutlinedButton(
+                            onClick = { targets[actionId] = (targets[actionId] ?: 1).minus(1).coerceAtLeast(1) },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.testTag("template-target-minus-$actionId")
+                        ) { Text("−") }
+                        Text("${targets[actionId] ?: 1} 组", fontWeight = FontWeight.SemiBold)
+                        OutlinedButton(
+                            onClick = { targets[actionId] = (targets[actionId] ?: 1).plus(1).coerceAtMost(20) },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.testTag("template-target-plus-$actionId")
+                        ) { Text("+") }
+                    }
                 }
             }
         }
-        Button(onClick = { vm.saveTemplate(existing?.id, name, color, selected.map { it to (targets[it] ?: 1) }); nav.popBackStack() }, Modifier.fillMaxWidth().testTag("save-template")) { Text("保存模板") }
+        Button(
+            onClick = {
+                vm.saveTemplate(
+                    id.takeUnless { isNew },
+                    name,
+                    color,
+                    selected.map { it to (targets[it] ?: 1) }
+                )
+                nav.popBackStack()
+            },
+            enabled = name.isNotBlank() && selected.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth().testTag("save-template")
+        ) { Text("保存模板") }
         Text("从动作库选择", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         activeActions.forEach { action ->
             Row(Modifier.fillMaxWidth().clickable {
@@ -153,6 +327,78 @@ fun TemplateEditorScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
             }
         }
         Spacer(Modifier.height(30.dp))
+    }
+}
+
+@Composable
+fun TemplatePreviewScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
+    val templates by vm.templates.collectAsStateWithLifecycle()
+    val templateActions by vm.templateActions.collectAsStateWithLifecycle()
+    val actions by vm.actions.collectAsStateWithLifecycle()
+    val template = templates.firstOrNull { it.id == id && it.deletedAt == null }
+    val links = templateActions.filter { it.templateId == id }.sortedBy { it.position }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = { nav.popBackStack() }) { Text("返回") }
+            Text("模板详情", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        }
+        if (template == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyHint("模板不存在或已删除")
+            }
+            return@Column
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .testTag("template-preview-content"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Panel(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(20.dp).background(colorFromHex(template.color), CircleShape))
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(template.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "模板颜色 ${template.color}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("${links.size} 个动作 · ${links.sumOf { it.targetSets }} 个目标组")
+            }
+            Text("完整动作列表", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (links.isEmpty()) EmptyHint("这个模板还没有动作。")
+            links.forEachIndexed { index, link ->
+                val action = actions.firstOrNull { it.id == link.actionId }
+                Panel(Modifier.fillMaxWidth().testTag("preview-action-${link.actionId}")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${index + 1}",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(28.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(action?.name ?: "归档动作", fontWeight = FontWeight.SemiBold)
+                            action?.categories?.replace('|', '·')?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Text("${link.targetSets} 组", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
