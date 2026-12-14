@@ -47,6 +47,7 @@ fun HomeScreen(vm: FitNoteViewModel, nav: NavController) {
     val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val backup by vm.backupRecords.collectAsStateWithLifecycle()
+    val weights by vm.weights.collectAsStateWithLifecycle()
     val today = LocalDate.now().toString()
     val day = days.firstOrNull { it.date == today }
     val resolution = vm.resolve(today, day)
@@ -72,6 +73,7 @@ fun HomeScreen(vm: FitNoteViewModel, nav: NavController) {
                     FilledTonalButton(onClick = { nav.navigate(if (suggestedIndex != null && day == null) "workout/$today" else "training") }) { Text(if (day == null) "开始" else "继续") }
                 }
             }
+            HomeQuickWeightCard(vm, weights, LocalDate.now())
             if (settings.showTodayEntry && suggested != null) {
                 Panel(Modifier.fillMaxWidth().clickable { vm.applyTemplate(today, suggested.id) }) {
                     Text("分化建议", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
