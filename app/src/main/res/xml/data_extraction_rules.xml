@@ -6,6 +6,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="fitnote_account_secure.xml" />
+        <exclude domain="sharedpref" path="fitnote_training_reminder.xml" />
         <!-- TODO: Use <include> and <exclude> to control what is backed up.
         <include .../>
         <exclude .../>
@@ -13,5 +14,6 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="fitnote_account_secure.xml" />
+        <exclude domain="sharedpref" path="fitnote_training_reminder.xml" />
     </device-transfer>
 </data-extraction-rules>
