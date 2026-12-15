@@ -6,14 +6,21 @@ import androidx.lifecycle.viewModelScope
 import com.fitnote.app.account.AccountSession
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.backup.BackupGateway
+import com.fitnote.app.backup.FileBackupBaselineStore
+import com.fitnote.app.backup.IncrementalBackupService
 import com.fitnote.app.data.AppDatabase
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
     private val gateway = BackupGateway(AppDatabase.get(app))
+    private val incrementalBackups = IncrementalBackupService(
+        exportFull = { gateway.export() },
+        baselineStore = FileBackupBaselineStore(File(app.filesDir, "backups/last-successful-baseline.json"))
+    )
     private var invalidateSession: suspend (AccountSession, String) -> Unit = { _, _ -> }
     private val controller = CloudBackupController(
         api = HttpCloudBackupApi(),
@@ -24,6 +31,10 @@ class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
         },
         restoreBackup = { parsed, overwrite ->
             withContext(Dispatchers.IO) { gateway.restore(parsed, overwrite) }
+        },
+        exportIncrementalBackup = { withContext(Dispatchers.IO) { incrementalBackups.prepareIncremental() } },
+        onBackupSucceeded = { snapshot ->
+            withContext(Dispatchers.IO) { incrementalBackups.recordSuccessfulBackup(snapshot) }
         }
     )
     val state = controller.state
@@ -45,6 +56,7 @@ class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
     fun nextPage() = viewModelScope.launch { controller.nextPage() }
     fun previousPage() = viewModelScope.launch { controller.previousPage() }
     fun upload(note: String) = viewModelScope.launch { controller.upload(note) }
+    fun uploadIncremental(note: String) = viewModelScope.launch { controller.uploadIncremental(note) }
     fun retryUpload() = viewModelScope.launch { controller.retryUpload() }
     fun download(record: CloudBackupRecord) {
         downloadJob?.cancel()

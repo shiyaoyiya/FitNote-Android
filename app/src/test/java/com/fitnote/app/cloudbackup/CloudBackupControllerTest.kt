@@ -6,6 +6,7 @@ import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.PreparedBackup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -708,6 +709,51 @@ class CloudBackupControllerTest {
 
         assertEquals(CloudDeleteState.Idle, controller.state.value.delete)
         assertEquals(CloudListState.Loading, controller.state.value.list)
+    }
+
+    @Test
+    fun incrementalUploadSendsPreparedPatchAndCommitsItsBaselineOnlyAfterSuccess() = runBlocking {
+        val api = FakeApi()
+        val uploaded = record(951, name = "fitnote_incremental_12000.json")
+        var attempts = 0
+        api.onUpload = { _, _ ->
+            attempts++
+            if (attempts == 1) ApiResult.Failure(ApiFailureKind.NETWORK, "连接重置")
+            else ApiResult.Success(uploaded)
+        }
+        api.onList = { ApiResult.Success(pageOf(listOf(uploaded))) }
+        var fullExports = 0
+        var incrementalExports = 0
+        val committed = mutableListOf<String>()
+        val patch = """{"version":"1.0","backupType":"incremental","baselineFingerprint":"abc","data":{"fitness_daydata":{"2026-12-15":{}}}}"""
+        val snapshot = """{"version":"1.0","backupType":"full","backupTime":"2026-12-15T00:00:00Z","data":{"fitness_daydata":{}}}"""
+        val controller = CloudBackupController(
+            api = api,
+            exportBackup = { fullExports++; error("完整导出不应执行") },
+            exportIncrementalBackup = {
+                incrementalExports++
+                PreparedBackup(patch, snapshot, incremental = true)
+            },
+            onBackupSucceeded = { committed += it },
+            clock = { 12_000L }
+        )
+        controller.updateAccount("http://127.0.0.1:8088", session())
+
+        controller.uploadIncremental("仅变更")
+
+        assertEquals(0, fullExports)
+        assertEquals(1, incrementalExports)
+        assertEquals(patch, api.uploadCalls.single().content)
+        assertEquals("fitnote_incremental_12000.json", api.uploadCalls.single().fileName)
+        assertTrue(committed.isEmpty())
+        assertTrue(controller.state.value.upload is CloudUploadState.Failure)
+
+        controller.retryUpload()
+
+        assertEquals(1, incrementalExports)
+        assertEquals(listOf(patch, patch), api.uploadCalls.map { it.content })
+        assertEquals(listOf(snapshot), committed)
+        assertTrue(controller.state.value.upload is CloudUploadState.Success)
     }
 
     private val emittedDownloadProgress = mutableListOf<Int>()
