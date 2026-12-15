@@ -70,7 +70,7 @@ class DeviceTemplateSquareParityTest {
             try {
                 settings.writeServerUrl(server.baseUrl)
                 server.fail.set(true)
-                server.delayMillis.set(450)
+                server.delayMillis.set(2_000)
                 compose.onNode(hasText("我的") and hasClickAction()).performClick()
                 compose.onNodeWithTag("template-square-entry").performScrollTo().performClick()
                 waitForTag("square-loading")
@@ -242,7 +242,7 @@ private class LocalTemplateSquareServer : Closeable {
                 query["tagId"] == "2" -> 1
                 query["page"] == "2" -> 2
                 all -> 3
-                else -> 2
+                else -> 3
             }
             val body = """{"total":$total,"records":[${records.joinToString(",")}]}"""
             200 to ok(body)
