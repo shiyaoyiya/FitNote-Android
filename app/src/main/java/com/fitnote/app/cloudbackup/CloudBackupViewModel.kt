@@ -52,6 +52,10 @@ class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() = viewModelScope.launch { controller.refresh() }
+    fun focusRecord(label: String) {
+        val query = label.trim()
+        if (query.isNotEmpty()) viewModelScope.launch { controller.search(query) }
+    }
     fun search(query: String) = viewModelScope.launch { controller.search(query) }
     fun nextPage() = viewModelScope.launch { controller.nextPage() }
     fun previousPage() = viewModelScope.launch { controller.previousPage() }

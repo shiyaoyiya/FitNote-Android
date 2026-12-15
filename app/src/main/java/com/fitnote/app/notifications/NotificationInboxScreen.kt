@@ -1,0 +1,347 @@
+package com.fitnote.app.notifications
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fitnote.app.account.SessionState
+
+@Composable
+fun NotificationInboxRoute(
+    session: SessionState,
+    vm: NotificationViewModel,
+    onBack: () -> Unit,
+    onLogin: () -> Unit,
+    onNavigate: (NotificationTarget) -> Unit
+) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val navigation = state.navigation
+    LaunchedEffect(navigation?.serial) {
+        if (navigation != null) {
+            vm.navigationConsumed(navigation.serial)
+            onNavigate(navigation.target)
+        }
+    }
+    NotificationInboxScreen(
+        session = session,
+        state = state,
+        onBack = onBack,
+        onLogin = onLogin,
+        onRefresh = vm::refresh,
+        onLoadMore = vm::loadMore,
+        onMarkAllRead = vm::markAllRead,
+        onOpen = vm::open,
+        onDismissDetail = vm::dismissDetail
+    )
+}
+
+@Composable
+fun NotificationInboxScreen(
+    session: SessionState,
+    state: NotificationInboxUiState,
+    onBack: () -> Unit,
+    onLogin: () -> Unit,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onOpen: (NotificationItem) -> Unit,
+    onDismissDetail: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().testTag("notification-inbox")) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) { Text("返回") }
+            Column(Modifier.weight(1f)) {
+                Text("站内通知", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "账号收件箱 · 与训练提醒分开",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(
+                onClick = onRefresh,
+                enabled = !state.loading && !state.refreshing,
+                modifier = Modifier.testTag("notification-refresh")
+            ) { Text(if (state.loading || state.refreshing) "刷新中" else "刷新") }
+        }
+        when (session) {
+            SessionState.Restoring -> {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("正在恢复加密账号会话…", Modifier.padding(16.dp))
+            }
+            is SessionState.SignedOut -> SignedOutInbox(onLogin)
+            is SessionState.Authenticated -> SignedInInbox(
+                state = state,
+                onRefresh = onRefresh,
+                onLoadMore = onLoadMore,
+                onMarkAllRead = onMarkAllRead,
+                onOpen = onOpen,
+                onLogin = onLogin
+            )
+        }
+    }
+    state.selected?.let { selected ->
+        AlertDialog(
+            onDismissRequest = onDismissDetail,
+            title = { Text(selected.title, modifier = Modifier.testTag("notification-detail-title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${selected.typeText} · ${formatNotificationTime(selected.createTime)}")
+                    Text(selected.content.ifBlank { "暂无补充内容" })
+                    selected.relatedLabel?.let { Text("关联对象：$it", fontWeight = FontWeight.SemiBold) }
+                    if (state.actionError != null) {
+                        Text(
+                            state.actionError,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("notification-fallback-reason")
+                        )
+                    }
+                    Text(
+                        if (selected.isRead) "服务已确认已读；本地训练和备份未改变。"
+                        else "目标不可用或读取失败时不会标记已读，通知保持原状态。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = { Button(onClick = onDismissDetail) { Text("知道了") } }
+        )
+    }
+}
+
+@Composable
+private fun SignedOutInbox(onLogin: () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth().padding(16.dp).testTag("notification-login-guide"),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("登录后查看站内通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "模板审核、反馈回复、公告和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(onClick = onLogin, Modifier.fillMaxWidth().testTag("notification-login")) {
+                Text("去登录账号与连接")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignedInInbox(
+    state: NotificationInboxUiState,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onOpen: (NotificationItem) -> Unit,
+    onLogin: () -> Unit
+) {
+    if (state.loading || state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (state.stale) {
+        MessagePanel(
+            title = "当前显示上次成功加载的内容，并非实时状态",
+            detail = state.listError ?: "网络或服务暂不可用",
+            action = "重试刷新",
+            onAction = onRefresh,
+            tag = "notification-stale"
+        )
+    } else if (state.listError != null) {
+        MessagePanel(
+            title = if (state.needsLogin) "登录状态已失效" else "通知读取失败",
+            detail = state.listError,
+            action = if (state.needsLogin) "去登录" else "重试",
+            onAction = if (state.needsLogin) onLogin else onRefresh,
+            tag = if (state.needsLogin) "notification-needs-login" else "notification-load-error"
+        )
+    }
+    state.actionError?.takeIf { state.selected == null }?.let {
+        Surface(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                .testTag("notification-action-error"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.errorContainer
+        ) {
+            Text(
+                it,
+                Modifier.padding(12.dp),
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "未读 ${state.unreadCount} 条 · 共 ${state.total} 条",
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("notification-unread-summary")
+            )
+            Text("未读数来自服务端；公告与普通通知统一统计。", style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedButton(
+            onClick = onMarkAllRead,
+            enabled = state.items.any { !it.isRead } && !state.markingAll && state.busyItemId == null,
+            modifier = Modifier.testTag("notification-read-all")
+        ) { Text(if (state.markingAll) "同步中…" else "全部已读") }
+    }
+    if (state.items.isEmpty() && !state.loading && state.listError == null) {
+        Text(
+            "暂无通知。模板审核结果、反馈回复、公告和备份下载动态会显示在这里。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(20.dp).testTag("notification-empty")
+        )
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("notification-list"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(state.items, key = { it.id }) { item ->
+            NotificationCard(
+                item = item,
+                busy = state.busyItemId == item.id,
+                enabled = state.busyItemId == null && !state.markingAll,
+                onOpen = { onOpen(item) }
+            )
+        }
+        if (state.loadingMore) {
+            item("loading-more") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        }
+        if (state.hasMore) {
+            item("more") {
+                OutlinedButton(
+                    onClick = onLoadMore,
+                    enabled = !state.loadingMore && state.busyItemId == null,
+                    modifier = Modifier.fillMaxWidth().testTag("notification-load-more")
+                ) { Text(if (state.loadingMore) "加载中…" else "加载更多") }
+            }
+        } else if (state.items.isNotEmpty()) {
+            item("end") {
+                Text(
+                    "已显示全部 ${state.items.size} 条通知",
+                    Modifier.fillMaxWidth().padding(8.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        item("space") { Spacer(Modifier.height(20.dp)) }
+    }
+}
+
+@Composable
+private fun NotificationCard(
+    item: NotificationItem,
+    busy: Boolean,
+    enabled: Boolean,
+    onOpen: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("notification-item-${item.id}")
+            .clickable(enabled = enabled && !busy, onClick = onOpen),
+        border = if (item.isRead) null else BorderStroke(1.dp, accent),
+        colors = CardDefaults.cardColors(
+            containerColor = if (item.isRead) {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            } else {
+                accent.copy(alpha = 0.09f)
+            }
+        )
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.title,
+                    Modifier.weight(1f),
+                    fontWeight = if (item.isRead) FontWeight.Medium else FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!item.isRead) {
+                    Text(
+                        if (busy) "同步中" else "未读",
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("notification-unread-${item.id}")
+                    )
+                } else {
+                    Text("已读", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(item.typeText, color = accent, style = MaterialTheme.typography.labelMedium)
+                Text(formatNotificationTime(item.createTime), style = MaterialTheme.typography.labelMedium)
+            }
+            Text(
+                item.content.ifBlank { "暂无补充内容" },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessagePanel(
+    title: String,
+    detail: String,
+    action: String,
+    onAction: () -> Unit,
+    tag: String
+) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).testTag(tag),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(detail, color = MaterialTheme.colorScheme.onErrorContainer)
+            TextButton(onClick = onAction) { Text(action) }
+        }
+    }
+}
+
+fun formatNotificationTime(raw: String): String =
+    raw.replace('T', ' ').take(16).ifBlank { "时间未知" }

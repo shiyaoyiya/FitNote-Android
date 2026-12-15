@@ -41,13 +41,15 @@ fun FeedbackRoute(
     accountState: SessionState,
     vm: FeedbackViewModel,
     onBack: () -> Unit,
-    onLogin: () -> Unit
+    onLogin: () -> Unit,
+    initialFocusId: Long? = null
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     FeedbackScreen(
         accountState = accountState,
         state = state,
         onIdentityChanged = vm::onIdentityChanged,
+        initialFocusId = initialFocusId,
         onBack = onBack,
         onLogin = onLogin,
         onCategoryChange = vm::updateCategory,
@@ -65,6 +67,7 @@ fun FeedbackScreen(
     accountState: SessionState,
     state: FeedbackUiState,
     onIdentityChanged: (String?) -> Unit,
+    initialFocusId: Long? = null,
     onBack: () -> Unit,
     onLogin: () -> Unit,
     onCategoryChange: (Int) -> Unit,
@@ -80,10 +83,18 @@ fun FeedbackScreen(
         "${it.serverUrl}|${it.user.id ?: it.user.username}"
     }
     LaunchedEffect(identity) { onIdentityChanged(identity) }
-    var tab by rememberSaveable(identity) { mutableIntStateOf(0) }
+    var tab by rememberSaveable(identity, initialFocusId) {
+        mutableIntStateOf(if (initialFocusId != null) 1 else 0)
+    }
     var expandedId by rememberSaveable(identity) { mutableStateOf<Long?>(null) }
     LaunchedEffect(state.submit) {
         if (state.submit is FeedbackSubmitState.Success) tab = 1
+    }
+    LaunchedEffect(identity, initialFocusId, state.items) {
+        if (initialFocusId != null && state.items.any { it.id == initialFocusId }) {
+            tab = 1
+            expandedId = initialFocusId
+        }
     }
 
     LazyColumn(

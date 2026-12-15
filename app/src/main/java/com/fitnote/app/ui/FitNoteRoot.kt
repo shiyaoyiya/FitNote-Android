@@ -21,10 +21,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.account.AccountConnectionScreen
 import com.fitnote.app.account.AccountViewModel
@@ -34,6 +36,9 @@ import com.fitnote.app.community.TemplateSquareRoute
 import com.fitnote.app.community.TemplateSharingRoute
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
+import com.fitnote.app.notifications.NotificationInboxRoute
+import com.fitnote.app.notifications.NotificationTarget
+import com.fitnote.app.notifications.NotificationViewModel
 import com.fitnote.app.reminders.ReminderViewModel
 import com.fitnote.app.reminders.TrainingReminderScreen
 import com.fitnote.app.domain.SystemVisualState
@@ -68,12 +73,18 @@ fun FitNoteRoot(
     val accountVm: AccountViewModel = viewModel()
     val accountState by accountVm.state.collectAsStateWithLifecycle()
     val feedbackVm: FeedbackViewModel = viewModel()
+    val notificationVm: NotificationViewModel = viewModel()
     val reminderVm: ReminderViewModel = viewModel()
     val feedbackIdentity = (accountState.session as? SessionState.Authenticated)
         ?.session
         ?.let { "${it.serverUrl}|${it.user.id ?: it.user.username}" }
     LaunchedEffect(feedbackIdentity) {
         feedbackVm.onIdentityChanged(feedbackIdentity)
+    }
+    LaunchedEffect(accountState.serverUrl, accountState.session, notificationVm) {
+        notificationVm.bindAccount(accountState.serverUrl, accountState.session) { expected, reason ->
+            accountVm.invalidateCloudSession(expected, reason)
+        }
     }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
@@ -132,8 +143,58 @@ fun FitNoteRoot(
                     composable("profile-backup") { ProfileScreen(vm, nav, initialSection = ProfileSection.BACKUP) }
                     composable("profile-body") { ProfileScreen(vm, nav, initialSection = ProfileSection.BODY) }
                     composable("profile-anniversaries") { ProfileScreen(vm, nav, initialSection = ProfileSection.ANNIVERSARIES) }
-                    composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
-                    composable("announcements") { AnnouncementScreen(onBack = { nav.popBackStack() }) }
+                    composable(
+                        "account?backupId={backupId}&backupLabel={backupLabel}",
+                        arguments = listOf(
+                            navArgument("backupId") { type = NavType.LongType; defaultValue = -1L },
+                            navArgument("backupLabel") { type = NavType.StringType; defaultValue = "" }
+                        )
+                    ) { back ->
+                        AccountConnectionScreen(
+                            accountVm,
+                            onBack = { nav.popBackStack() },
+                            focusCloudBackupId = back.arguments?.getLong("backupId")?.takeIf { it > 0L },
+                            focusCloudBackupLabel = back.arguments?.getString("backupLabel").orEmpty()
+                        )
+                    }
+                    composable(
+                        "announcements?focus={focus}",
+                        arguments = listOf(
+                            navArgument("focus") { type = NavType.LongType; defaultValue = -1L }
+                        )
+                    ) { back ->
+                        AnnouncementScreen(
+                            onBack = { nav.popBackStack() },
+                            initialDetailId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
+                        )
+                    }
+                    composable("notifications") {
+                        NotificationInboxRoute(
+                            session = accountState.session,
+                            vm = notificationVm,
+                            onBack = { nav.popBackStack() },
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                            onNavigate = { target ->
+                                when (target) {
+                                    is NotificationTarget.TemplateShare -> nav.navigate(
+                                        "template-sharing?focus=${target.recordId}" +
+                                            "&label=${android.net.Uri.encode(target.label.orEmpty())}"
+                                    ) { launchSingleTop = true }
+                                    is NotificationTarget.Feedback -> nav.navigate(
+                                        "feedback?focus=${target.feedbackId}"
+                                    ) { launchSingleTop = true }
+                                    is NotificationTarget.Announcement -> nav.navigate(
+                                        "announcements?focus=${target.announcementId}"
+                                    ) { launchSingleTop = true }
+                                    is NotificationTarget.CloudBackup -> nav.navigate(
+                                        "account?backupId=${target.backupId}" +
+                                            "&backupLabel=${android.net.Uri.encode(target.label.orEmpty())}"
+                                    ) { launchSingleTop = true }
+                                    NotificationTarget.InboxFallback -> Unit
+                                }
+                            }
+                        )
+                    }
                     composable("template-square") {
                         TemplateSquareRoute(
                             accountState = accountState,
@@ -146,19 +207,33 @@ fun FitNoteRoot(
                             }
                         )
                     }
-                    composable("template-sharing") {
+                    composable(
+                        "template-sharing?focus={focus}&label={label}",
+                        arguments = listOf(
+                            navArgument("focus") { type = NavType.LongType; defaultValue = -1L },
+                            navArgument("label") { type = NavType.StringType; defaultValue = "" }
+                        )
+                    ) { back ->
                         TemplateSharingRoute(
                             accountState = accountState,
                             onBack = { nav.popBackStack() },
-                            onLogin = { nav.navigate("account") { launchSingleTop = true } }
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                            initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
+                            initialFocusLabel = back.arguments?.getString("label").orEmpty()
                         )
                     }
-                    composable("feedback") {
+                    composable(
+                        "feedback?focus={focus}",
+                        arguments = listOf(
+                            navArgument("focus") { type = NavType.LongType; defaultValue = -1L }
+                        )
+                    ) { back ->
                         FeedbackRoute(
                             accountState = accountState.session,
                             vm = feedbackVm,
                             onBack = { nav.popBackStack() },
-                            onLogin = { nav.navigate("account") { launchSingleTop = true } }
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                            initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
                         )
                     }
                     composable("reminders") {

@@ -41,7 +41,12 @@ import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
 
 @Composable
-fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
+fun AccountConnectionScreen(
+    vm: AccountViewModel,
+    onBack: () -> Unit,
+    focusCloudBackupId: Long? = null,
+    focusCloudBackupLabel: String = ""
+) {
     val state by vm.state.collectAsStateWithLifecycle()
     val trainingTotals by vm.trainingTotals.collectAsStateWithLifecycle()
     val cloudVm: CloudBackupViewModel = viewModel()
@@ -51,6 +56,11 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
     LaunchedEffect(state.serverUrl, state.session) {
         cloudVm.syncAccount(state.serverUrl, state.session) { expected, reason ->
             vm.invalidateCloudSession(expected, reason)
+        }
+    }
+    LaunchedEffect(focusCloudBackupId, focusCloudBackupLabel, state.session) {
+        if (focusCloudBackupId != null && state.session is SessionState.Authenticated) {
+            cloudVm.focusRecord(focusCloudBackupLabel)
         }
     }
     var registerMode by remember { mutableStateOf(false) }

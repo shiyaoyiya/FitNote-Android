@@ -98,6 +98,17 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController, initialSection: Prof
             OutlinedButton(onClick = { nav.navigate("guide") }) { Text("查看新手指引") }
         }
         Panel(Modifier.fillMaxWidth()) {
+            Text("站内通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "查看模板审核、反馈回复、系统公告和云端备份下载消息；未登录时不会读取账号收件箱。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = { nav.navigate("notifications") { launchSingleTop = true } },
+                modifier = Modifier.testTag("notification-inbox-entry")
+            ) { Text("打开通知收件箱") }
+        }
+        Panel(Modifier.fillMaxWidth()) {
             Text("模板广场", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
                 "登录前后都可按名称、动作或标签发现公开模板并查看详情；浏览失败不会改动本地模板。",
