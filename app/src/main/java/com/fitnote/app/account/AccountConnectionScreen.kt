@@ -239,7 +239,16 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
                 onNextPage = cloudVm::nextPage,
                 onPreviousPage = cloudVm::previousPage,
                 onUpload = cloudVm::upload,
-                onRetryUpload = cloudVm::retryUpload
+                onUploadIncremental = cloudVm::uploadIncremental,
+                onRetryUpload = cloudVm::retryUpload,
+                onDownload = cloudVm::download,
+                onConfirmRestore = cloudVm::confirmRestore,
+                onCancelRestore = cloudVm::cancelRestore,
+                onRetryRestore = cloudVm::retryRestore,
+                onRequestDelete = cloudVm::requestDelete,
+                onConfirmDelete = cloudVm::confirmDelete,
+                onCancelDelete = cloudVm::cancelDelete,
+                onRetryDelete = cloudVm::retryDelete
             )
         }
 

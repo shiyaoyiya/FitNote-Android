@@ -5,6 +5,8 @@ import com.fitnote.app.account.AccountUser
 import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.PreparedBackup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,16 +34,36 @@ class CloudBackupControllerTest {
         val note: String
     )
 
+    private data class DownloadCall(
+        val serverUrl: String,
+        val token: String,
+        val id: Long
+    )
+
+    private data class DeleteCall(
+        val serverUrl: String,
+        val token: String,
+        val id: Long
+    )
+
     private class FakeApi(
         var onList: suspend (ListCall) -> ApiResult<CloudBackupPage> = {
             ApiResult.Success(CloudBackupPage(0, emptyList()))
         },
         var onUpload: suspend (UploadCall, (Int) -> Unit) -> ApiResult<CloudBackupRecord> = { _, _ ->
             ApiResult.Failure(ApiFailureKind.SERVER, "未配置上传响应")
+        },
+        var onDownload: suspend (DownloadCall, (Int) -> Unit) -> ApiResult<String> = { _, _ ->
+            ApiResult.Failure(ApiFailureKind.SERVER, "未配置下载响应")
+        },
+        var onDelete: suspend (DeleteCall) -> ApiResult<Unit> = {
+            ApiResult.Failure(ApiFailureKind.SERVER, "未配置删除响应")
         }
     ) : CloudBackupApi {
         val listCalls = mutableListOf<ListCall>()
         val uploadCalls = mutableListOf<UploadCall>()
+        val downloadCalls = mutableListOf<DownloadCall>()
+        val deleteCalls = mutableListOf<DeleteCall>()
 
         override suspend fun upload(
             serverUrl: String,
@@ -68,6 +90,29 @@ class CloudBackupControllerTest {
             val call = ListCall(serverUrl, accessToken, page, size, keyword)
             listCalls += call
             return onList(call)
+        }
+
+        override suspend fun download(
+            serverUrl: String,
+            accessToken: String,
+            id: Long,
+            timeoutMillis: Int,
+            onProgress: (Int) -> Unit
+        ): ApiResult<String> {
+            val call = DownloadCall(serverUrl, accessToken, id)
+            downloadCalls += call
+            return onDownload(call, onProgress)
+        }
+
+        override suspend fun delete(
+            serverUrl: String,
+            accessToken: String,
+            id: Long,
+            timeoutMillis: Int
+        ): ApiResult<Unit> {
+            val call = DeleteCall(serverUrl, accessToken, id)
+            deleteCalls += call
+            return onDelete(call)
         }
     }
 
@@ -108,6 +153,9 @@ class CloudBackupControllerTest {
 
     private fun parseKnownTime(value: String): Long =
         java.time.LocalDateTime.parse(value).atZone(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    private fun downloadedBackup(day: String = "2026-12-15"): String =
+        """{"version":"1.0","backupType":"full","data":{"fitness_actions":[{"id":"a1","name":"卧推"}],"fitness_templates":[{"id":"t1","name":"胸日","actionOrder":["卧推"],"actionSets":{"卧推":1}}],"fitness_daydata":{"$day":{"templates":{"胸日":{"actionOrder":["卧推"],"actionSets":{"卧推":1}}},"entries":{"卧推":[{"input":"8x60","stages":[{"weight":60,"reps":8}]}]}}},"fitness_annivs":[]}}"""
 
     @Test
     fun signedOutStateNeverExportsUploadsOrListsAndExplainsLoginGuidance() = runBlocking {
@@ -432,6 +480,285 @@ class CloudBackupControllerTest {
         assertEquals("新查询", controller.state.value.query)
         assertEquals(listOf("新结果.json"), content.records.map { it.fileName })
     }
+
+    @Test
+    fun downloadOnlyPreviewsAndCancelNeverRestoresUntilTheUserChoosesMergeOrOverwrite() = runBlocking {
+        val api = FakeApi()
+        val progress = mutableListOf<Int>()
+        val backup = downloadedBackup()
+        api.onDownload = { _, onProgress ->
+            emittedDownloadProgress += listOf(0, 25, 75, 100)
+            onProgress(25)
+            onProgress(75)
+            onProgress(100)
+            ApiResult.Success(backup)
+        }
+        val restores = mutableListOf<Pair<ParsedBackup, Boolean>>()
+        var exports = 0
+        val controller = CloudBackupController(
+            api = api,
+            exportBackup = { exports++; "{}" },
+            restoreBackup = { parsed, overwrite -> restores += parsed to overwrite }
+        )
+        controller.updateAccount("http://127.0.0.1:8088/", session())
+        val record = record(701)
+
+        controller.download(record)
+
+        assertEquals(DownloadCall("http://127.0.0.1:8088", "jwt-token", 701), api.downloadCalls.single())
+        assertEquals(listOf(0, 25, 75, 100), emittedDownloadProgress)
+        val preview = controller.state.value.download as CloudDownloadState.Preview
+        assertEquals(record, preview.record)
+        assertEquals(1, preview.preview.summary.days)
+        assertEquals(1, preview.preview.summary.actions)
+        assertEquals(1, preview.preview.summary.templates)
+        assertEquals(emptyList<String>(), preview.preview.summary.ignoredLegacyFields)
+        assertTrue(restores.isEmpty())
+
+        controller.cancelRestore()
+
+        assertEquals(CloudDownloadState.Idle, controller.state.value.download)
+        assertTrue(restores.isEmpty())
+
+        controller.download(record)
+        controller.confirmRestore(overwrite = false)
+
+        assertEquals(1, restores.size)
+        assertEquals(false, restores.single().second)
+        assertEquals(1, restores.single().first.summary.days)
+        assertTrue(controller.state.value.download is CloudDownloadState.Restored)
+
+        controller.download(record)
+        controller.confirmRestore(overwrite = true)
+
+        assertEquals(2, restores.size)
+        assertEquals(true, restores.last().second)
+        assertEquals(0, exports)
+    }
+
+    @Test
+    fun failedTransactionKeepsTheDownloadedPreviewRetryableWithoutDownloadingAgain() = runBlocking {
+        val api = FakeApi()
+        api.onDownload = { _, onProgress ->
+            onProgress(100)
+            ApiResult.Success(downloadedBackup())
+        }
+        var attempts = 0
+        val controller = CloudBackupController(
+            api = api,
+            exportBackup = { "{}" },
+            restoreBackup = { _, _ ->
+                attempts++
+                if (attempts == 1) error("模拟事务提交失败")
+            }
+        )
+        controller.updateAccount("http://127.0.0.1:8088", session())
+        val record = record(702)
+        controller.download(record)
+
+        controller.confirmRestore(overwrite = false)
+
+        val failed = controller.state.value.download as CloudDownloadState.Failure
+        assertTrue(failed.canRetry)
+        assertTrue(failed.message.contains("恢复失败"))
+        assertTrue(failed.message.contains("模拟事务提交失败"))
+        assertTrue(failed.message.contains("本地数据未改变"))
+        assertTrue(failed.preview != null)
+        assertEquals(record, failed.record)
+
+        controller.retryRestore()
+
+        assertEquals(2, attempts)
+        assertEquals(1, api.downloadCalls.size)
+        assertTrue(controller.state.value.download is CloudDownloadState.Restored)
+    }
+
+    @Test
+    fun downloadFailuresExplainOfflineDeletedAndInvalidFilesWithoutChangingLocalData() = runBlocking {
+        val api = FakeApi(onDownload = { _, _ ->
+            ApiResult.Failure(ApiFailureKind.NETWORK, "连接重置")
+        })
+        var restores = 0
+        val controller = CloudBackupController(
+            api = api,
+            exportBackup = { "{}" },
+            restoreBackup = { _, _ -> restores++ }
+        )
+        controller.updateAccount("http://127.0.0.1:8088", session())
+        val record = record(703)
+
+        controller.download(record)
+
+        val offline = controller.state.value.download as CloudDownloadState.Failure
+        assertTrue(offline.canRetry)
+        assertTrue(offline.message.contains("下载失败"))
+        assertTrue(offline.message.contains("本地数据未改变"))
+        assertTrue(offline.preview == null)
+
+        api.onDownload = { _, _ ->
+            ApiResult.Failure(ApiFailureKind.SERVER, "备份记录不存在或已被清理", 404)
+        }
+        controller.download(record)
+        val deleted = controller.state.value.download as CloudDownloadState.Failure
+        assertFalse(deleted.canRetry)
+        assertTrue(deleted.message.contains("不存在或已被清理"))
+        assertTrue(deleted.message.contains("本地数据未改变"))
+
+        api.onDownload = { _, _ -> ApiResult.Success("""{"version":"9.0"}""") }
+        controller.download(record)
+        val invalid = controller.state.value.download as CloudDownloadState.Failure
+        assertTrue(invalid.message.contains("备份无法预览"))
+        assertTrue(invalid.message.contains("版本 1.0"))
+        assertTrue(invalid.preview == null)
+        assertEquals(0, restores)
+    }
+
+    @Test
+    fun cloudDeletionNeedsExplicitConfirmationOnlyDeletesTheServerRecordAndCanRetry() = runBlocking {
+        val api = FakeApi()
+        val first = record(801)
+        val second = record(802)
+        var serverRecords = listOf(first, second)
+        api.onList = {
+            ApiResult.Success(pageOf(serverRecords))
+        }
+        var attempts = 0
+        api.onDelete = { call ->
+            attempts++
+            if (attempts == 1) {
+                ApiResult.Failure(ApiFailureKind.NETWORK, "连接重置")
+            } else {
+                serverRecords = serverRecords.filterNot { it.id == call.id }
+                ApiResult.Success(Unit)
+            }
+        }
+        var exports = 0
+        var restores = 0
+        val controller = CloudBackupController(
+            api = api,
+            exportBackup = { exports++; "{}" },
+            restoreBackup = { _, _ -> restores++ }
+        )
+        controller.updateAccount("http://127.0.0.1:8088", session())
+        controller.refresh()
+
+        controller.requestDelete(first)
+
+        assertTrue(controller.state.value.delete is CloudDeleteState.Confirmation)
+        assertTrue(api.deleteCalls.isEmpty())
+        assertEquals(listOf(first, second), (controller.state.value.list as CloudListState.Content).records)
+        controller.cancelDelete()
+        assertEquals(CloudDeleteState.Idle, controller.state.value.delete)
+        assertTrue(api.deleteCalls.isEmpty())
+
+        controller.requestDelete(first)
+        controller.confirmDelete()
+
+        val failed = controller.state.value.delete as CloudDeleteState.Failure
+        assertTrue(failed.canRetry)
+        assertTrue(failed.message.contains("删除失败"))
+        assertTrue(failed.message.contains("本地训练和本地备份未改变"))
+        assertEquals(listOf(first, second), (controller.state.value.list as CloudListState.Content).records)
+
+        controller.retryDelete()
+
+        assertEquals(listOf(DeleteCall("http://127.0.0.1:8088", "jwt-token", 801), DeleteCall("http://127.0.0.1:8088", "jwt-token", 801)), api.deleteCalls)
+        assertTrue(controller.state.value.delete is CloudDeleteState.Success)
+        val refreshed = controller.state.value.list as CloudListState.Content
+        assertEquals(listOf(second), refreshed.records)
+        assertEquals(1, refreshed.total)
+        assertEquals(0, exports)
+        assertEquals(0, restores)
+    }
+
+    @Test
+    fun staleDownloadAndDeleteResponsesCannotCrossAccounts() = runBlocking {
+        val downloadStarted = CompletableDeferred<Unit>()
+        val downloadGate = CompletableDeferred<Unit>()
+        val deleteStarted = CompletableDeferred<Unit>()
+        val deleteGate = CompletableDeferred<Unit>()
+        val api = FakeApi(onDelete = {
+            deleteStarted.complete(Unit)
+            deleteGate.await()
+            ApiResult.Success(Unit)
+        })
+        api.onList = { ApiResult.Success(CloudBackupPage(1, listOf(record(901)))) }
+        api.onDownload = { _, _ ->
+            downloadStarted.complete(Unit)
+            downloadGate.await()
+            ApiResult.Success(downloadedBackup())
+        }
+        val controller = CloudBackupController(api, exportBackup = { "{}" })
+        controller.updateAccount("http://127.0.0.1:8088", session(token = "token-a", id = "7"))
+        controller.refresh()
+
+        val downloadJob = launch(Dispatchers.Default) { controller.download(record(901)) }
+        withTimeout(2_000) { downloadStarted.await() }
+        controller.updateAccount("http://127.0.0.1:8088", session(token = "token-b", id = "8"))
+        downloadGate.complete(Unit)
+        downloadJob.join()
+        assertEquals(CloudDownloadState.Idle, controller.state.value.download)
+
+        controller.refresh()
+        controller.requestDelete(record(901))
+        val deleteJob = launch(Dispatchers.Default) { controller.confirmDelete() }
+        withTimeout(2_000) { deleteStarted.await() }
+        controller.updateAccount("http://127.0.0.1:8088", session(token = "token-c", id = "9"))
+        deleteGate.complete(Unit)
+        deleteJob.join()
+
+        assertEquals(CloudDeleteState.Idle, controller.state.value.delete)
+        assertEquals(CloudListState.Loading, controller.state.value.list)
+    }
+
+    @Test
+    fun incrementalUploadSendsPreparedPatchAndCommitsItsBaselineOnlyAfterSuccess() = runBlocking {
+        val api = FakeApi()
+        val uploaded = record(951, name = "fitnote_incremental_12000.json")
+        var attempts = 0
+        api.onUpload = { _, _ ->
+            attempts++
+            if (attempts == 1) ApiResult.Failure(ApiFailureKind.NETWORK, "连接重置")
+            else ApiResult.Success(uploaded)
+        }
+        api.onList = { ApiResult.Success(pageOf(listOf(uploaded))) }
+        var fullExports = 0
+        var incrementalExports = 0
+        val committed = mutableListOf<String>()
+        val patch = """{"version":"1.0","backupType":"incremental","baselineFingerprint":"abc","data":{"fitness_daydata":{"2026-12-15":{}}}}"""
+        val snapshot = """{"version":"1.0","backupType":"full","backupTime":"2026-12-15T00:00:00Z","data":{"fitness_daydata":{}}}"""
+        val controller = CloudBackupController(
+            api = api,
+            exportBackup = { fullExports++; error("完整导出不应执行") },
+            exportIncrementalBackup = {
+                incrementalExports++
+                PreparedBackup(patch, snapshot, incremental = true)
+            },
+            onBackupSucceeded = { committed += it },
+            clock = { 12_000L }
+        )
+        controller.updateAccount("http://127.0.0.1:8088", session())
+
+        controller.uploadIncremental("仅变更")
+
+        assertEquals(0, fullExports)
+        assertEquals(1, incrementalExports)
+        assertEquals(patch, api.uploadCalls.single().content)
+        assertEquals("fitnote_incremental_12000.json", api.uploadCalls.single().fileName)
+        assertTrue(committed.isEmpty())
+        assertTrue(controller.state.value.upload is CloudUploadState.Failure)
+
+        controller.retryUpload()
+
+        assertEquals(1, incrementalExports)
+        assertEquals(listOf(patch, patch), api.uploadCalls.map { it.content })
+        assertEquals(listOf(snapshot), committed)
+        assertTrue(controller.state.value.upload is CloudUploadState.Success)
+    }
+
+    private val emittedDownloadProgress = mutableListOf<Int>()
+
+    private fun pageOf(records: List<CloudBackupRecord>) = CloudBackupPage(records.size, records)
 
     @Test
     fun recordPresentationUsesServerSummarySizeAndTime() {

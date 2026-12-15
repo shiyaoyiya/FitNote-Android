@@ -105,6 +105,44 @@ class RealBackendCloudBackupIntegrationTest {
         assertTrue(secondPage.hasPrevious)
         assertEquals(3, exports)
 
+        val downloadProgress = mutableListOf<Int>()
+        val downloaded = realApi.download(
+            baseUrl,
+            authenticated.session.accessToken,
+            first.record.id!!,
+            3_000
+        ) { downloadProgress += it }
+        assertTrue("真实后端下载失败：$downloaded", downloaded is ApiResult.Success)
+        assertEquals(content, (downloaded as ApiResult.Success).value)
+        assertEquals(0, downloadProgress.first())
+        assertEquals(100, downloadProgress.last())
+
+        val deleted = realApi.delete(
+            baseUrl,
+            authenticated.session.accessToken,
+            first.record.id,
+            3_000
+        )
+        assertTrue("真实后端删除失败：$deleted", deleted is ApiResult.Success)
+        val afterDelete = realApi.list(
+            baseUrl,
+            authenticated.session.accessToken,
+            page = 1,
+            size = 2,
+            keyword = "",
+            timeoutMillis = 3_000
+        ) as ApiResult.Success
+        assertEquals(2, afterDelete.value.total)
+        assertFalse(afterDelete.value.records.any { it.id == first.record.id })
+        val deletedDownload = realApi.download(
+            baseUrl,
+            authenticated.session.accessToken,
+            first.record.id,
+            3_000
+        ) as ApiResult.Failure
+        assertEquals(404, deletedDownload.httpStatus)
+        assertTrue(deletedDownload.message.contains("不存在"))
+
         val denied = realApi.list(
             baseUrl,
             "invalid-cloud-backup-token",

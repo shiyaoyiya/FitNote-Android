@@ -1,6 +1,7 @@
 package com.fitnote.app.cloudbackup
 
 import com.fitnote.app.account.ApiFailureKind
+import com.fitnote.app.domain.BackupSummary
 
 data class CloudBackupRecord(
     val id: Long?,
@@ -73,10 +74,65 @@ sealed interface CloudListState {
     ) : CloudListState
 }
 
+data class CloudBackupPreview(
+    val version: String,
+    val isFull: Boolean,
+    val summary: BackupSummary
+)
+
+sealed interface CloudDownloadState {
+    data object Idle : CloudDownloadState
+    data class Downloading(
+        val record: CloudBackupRecord,
+        val progress: Int
+    ) : CloudDownloadState
+
+    data class Preview(
+        val record: CloudBackupRecord,
+        val preview: CloudBackupPreview
+    ) : CloudDownloadState
+
+    data class Restoring(
+        val record: CloudBackupRecord,
+        val preview: CloudBackupPreview,
+        val overwrite: Boolean
+    ) : CloudDownloadState
+
+    data class Restored(
+        val record: CloudBackupRecord,
+        val preview: CloudBackupPreview,
+        val overwrite: Boolean
+    ) : CloudDownloadState
+
+    data class Failure(
+        val record: CloudBackupRecord,
+        val message: String,
+        val kind: ApiFailureKind,
+        val canRetry: Boolean,
+        val preview: CloudBackupPreview? = null,
+        val overwrite: Boolean? = null
+    ) : CloudDownloadState
+}
+
+sealed interface CloudDeleteState {
+    data object Idle : CloudDeleteState
+    data class Confirmation(val record: CloudBackupRecord) : CloudDeleteState
+    data class Deleting(val record: CloudBackupRecord) : CloudDeleteState
+    data class Success(val record: CloudBackupRecord) : CloudDeleteState
+    data class Failure(
+        val record: CloudBackupRecord,
+        val message: String,
+        val kind: ApiFailureKind,
+        val canRetry: Boolean
+    ) : CloudDeleteState
+}
+
 data class CloudBackupUiState(
     val serverUrl: String = "",
     val upload: CloudUploadState = CloudUploadState.Idle,
     val list: CloudListState = CloudListState.SignedOut,
     val query: String = "",
+    val download: CloudDownloadState = CloudDownloadState.Idle,
+    val delete: CloudDeleteState = CloudDeleteState.Idle,
     val message: String? = null
 )

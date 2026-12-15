@@ -50,7 +50,8 @@ data class SquareTemplateDetail(
     val summary: SquareTemplate,
     val actions: List<TemplateActionPreview>,
     val totalSets: Int,
-    val collected: Boolean
+    val collected: Boolean,
+    val templateData: String = ""
 )
 
 data class SquarePage(

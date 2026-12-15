@@ -29,6 +29,7 @@ class HttpCloudBackupApiTest {
     private lateinit var baseUrl: String
     private val authHeader = AtomicReference<String?>()
     private val contentType = AtomicReference<String?>()
+    private val method = AtomicReference<String?>()
     private val receivedBody = AtomicReference<String>()
     private val lastQuery = AtomicReference<String?>()
     private val unauthorized = AtomicBoolean(false)
@@ -177,6 +178,47 @@ class HttpCloudBackupApiTest {
     }
 
     @Test
+    fun downloadUsesAuthenticatedRawFileContractReportsProgressAndKeepsMissingTargetsDistinct() = runBlocking {
+        val progress = mutableListOf<Int>()
+
+        val result = api.download(
+            serverUrl = "$baseUrl/",
+            accessToken = "download-token",
+            id = 101,
+            timeoutMillis = 2_000,
+            onProgress = { progress += it }
+        )
+
+        assertTrue(result is ApiResult.Success)
+        assertEquals(downloadContent, (result as ApiResult.Success).value)
+        assertEquals("Bearer download-token", authHeader.get())
+        assertEquals("GET", method.get())
+        assertEquals(0, progress.first())
+        assertEquals(100, progress.last())
+        assertTrue(progress.any { it in 1..99 })
+
+        val missing = api.download(baseUrl, "download-token", 102, 2_000) as ApiResult.Failure
+        assertEquals(ApiFailureKind.SERVER, missing.kind)
+        assertEquals(404, missing.httpStatus)
+        assertTrue(missing.message.contains("不存在"))
+    }
+
+    @Test
+    fun deleteUsesAuthenticatedUserDeleteContractAndReportsRejectedDeletion() = runBlocking {
+        val deleted = api.delete(baseUrl, "delete-token", 101, 2_000)
+
+        assertTrue(deleted is ApiResult.Success)
+        assertEquals("DELETE", method.get())
+        assertEquals("/api/backup/101", lastPath.get())
+        assertEquals("Bearer delete-token", authHeader.get())
+
+        val missing = api.delete(baseUrl, "delete-token", 102, 2_000) as ApiResult.Failure
+        assertEquals(ApiFailureKind.SERVER, missing.kind)
+        assertEquals(404, missing.httpStatus)
+        assertTrue(missing.message.contains("不存在"))
+    }
+
+    @Test
     fun cancelledRequestsRemainCancellationsInsteadOfBecomingNetworkFailures() {
         val api = HttpCloudBackupApi(object : AccountTransport {
             override suspend fun execute(request: AccountHttpRequest): AccountHttpResponse =
@@ -195,6 +237,8 @@ class HttpCloudBackupApiTest {
             authHeader.set(exchange.requestHeaders.getFirst("Authorization"))
             contentType.set(exchange.requestHeaders.getFirst("Content-Type"))
             lastQuery.set(exchange.requestURI.rawQuery)
+            lastPath.set(exchange.requestURI.path)
+            method.set(exchange.requestMethod)
             val body = exchange.requestBody.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
             if (body.isNotBlank()) receivedBody.set(body)
             when (exchange.requestURI.path) {
@@ -231,6 +275,18 @@ class HttpCloudBackupApiTest {
                         )
                     }
                 }
+                "/api/backup/download/101" -> respond(exchange, 200, downloadContent)
+                "/api/backup/download/102" -> respond(
+                    exchange,
+                    200,
+                    """{"code":404,"message":"备份记录不存在或已被清理","data":null}"""
+                )
+                "/api/backup/101" -> respond(exchange, 200, ok("null"))
+                "/api/backup/102" -> respond(
+                    exchange,
+                    200,
+                    """{"code":404,"message":"备份记录不存在或已被清理","data":null}"""
+                )
                 else -> respond(exchange, 404, """{"code":404,"message":"not found","data":null}""")
             }
         } catch (_: Throwable) {
@@ -241,6 +297,10 @@ class HttpCloudBackupApiTest {
     }
 
     private fun ok(data: String) = """{"code":200,"message":"success","data":$data,"timestamp":1}"""
+
+    private val downloadContent =
+        """{"version":"1.0","backupType":"full","data":{"fitness_daydata":{}},"padding":"${"x".repeat(20_000)}"}"""
+    private val lastPath = AtomicReference<String?>()
 
     private fun respond(exchange: HttpExchange, status: Int, body: String) {
         val bytes = body.toByteArray(StandardCharsets.UTF_8)

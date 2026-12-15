@@ -58,7 +58,7 @@ class DeviceCloudBackupParityTest {
         val oldServer = settings.readServerUrl()
         sessions.clear()
 
-        LocalCloudBackupServer().use { server ->
+        LocalCloudBackupServer(failFirstUploadOnce = true).use { server ->
             try {
                 login(server)
                 compose.waitUntil(10_000) {
@@ -156,6 +156,96 @@ class DeviceCloudBackupParityTest {
         }
     }
 
+    @Test
+    fun realHttpDownloadPreviewExplicitRestoreAndConfirmedDeleteKeepLocalBackupsIntact() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val settings = AndroidAccountSettingsStore(context)
+        val sessions = AndroidSecureSessionStore(context)
+        val oldServer = settings.readServerUrl()
+        sessions.clear()
+
+        LocalCloudBackupServer().use { server ->
+            try {
+                login(server)
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-backup-empty").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-backup-upload").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-backup-record-901").fetchSemanticsNodeOrNull() != null
+                }
+
+                compose.onNodeWithTag("cloud-backup-details-901").performScrollTo().performClick()
+                compose.onNodeWithTag("cloud-backup-record-901").performScrollTo()
+                    .assertTextContains("备份详情", substring = true)
+                    .assertTextContains("云端记录 ID：901", substring = true)
+                    .assertTextContains("版本：1.0", substring = true)
+                    .assertTextContains("备份类型：完整备份", substring = true)
+
+                val db = AppDatabase.get(context)
+                val beforeRestore = runBlocking { snapshot(db, context) }
+                compose.onNodeWithTag("cloud-backup-download-901").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-restore-preview").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-restore-preview").performScrollTo()
+                    .assertTextContains("尚未恢复本地数据", substring = true)
+                    .assertTextContains("版本 1.0", substring = true)
+                assertEquals(1, server.downloadRequests.get())
+                assertEquals(beforeRestore, runBlocking { snapshot(db, context) })
+
+                compose.onNodeWithTag("cloud-restore-cancel").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-restore-preview").fetchSemanticsNodeOrNull() == null
+                }
+                assertEquals(beforeRestore, runBlocking { snapshot(db, context) })
+
+                compose.onNodeWithTag("cloud-backup-download-901").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-restore-preview").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-restore-overwrite").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-restore-success").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-restore-success").performScrollTo()
+                    .assertTextContains("已覆盖恢复云端备份", substring = true)
+                    .assertTextContains("在一个本地事务中完成", substring = true)
+                    .assertTextContains("恢复点未被删除", substring = true)
+                val afterRestore = runBlocking { snapshot(db, context) }
+                assertEquals(beforeRestore.localBackupFiles, afterRestore.localBackupFiles)
+
+                compose.onNodeWithTag("cloud-backup-delete-901").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-delete-confirm").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-delete-cancel").performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-delete-confirm").fetchSemanticsNodeOrNull() == null
+                }
+                assertEquals(0, server.deleteRequests.get())
+
+                compose.onNodeWithTag("cloud-backup-delete-901").performScrollTo().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-delete-confirm").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-delete-confirm").performClick()
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-delete-success").fetchSemanticsNodeOrNull() != null
+                }
+                compose.onNodeWithTag("cloud-delete-success").performScrollTo()
+                    .assertTextContains("只删除了服务端记录和云端文件", substring = true)
+                    .assertTextContains("本地训练、本地导出文件与已有本地恢复点未改变", substring = true)
+                assertEquals(1, server.deleteRequests.get())
+                assertEquals(afterRestore.localBackupFiles, runBlocking { snapshot(db, context) }.localBackupFiles)
+                assertFalse(server.hasRecord())
+            } finally {
+                settings.writeServerUrl(oldServer)
+                sessions.clear()
+            }
+        }
+    }
+
     private fun login(server: LocalCloudBackupServer) {
         compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
         compose.waitForIdle()
@@ -197,7 +287,9 @@ class DeviceCloudBackupParityTest {
         runCatching { fetchSemanticsNode() }.getOrNull()
 }
 
-private class LocalCloudBackupServer : Closeable {
+private class LocalCloudBackupServer(
+    failFirstUploadOnce: Boolean = false
+) : Closeable {
     private data class Request(
         val method: String,
         val target: String,
@@ -217,14 +309,18 @@ private class LocalCloudBackupServer : Closeable {
     val uploadedBackupJson = CopyOnWriteArrayList<String>()
     val uploadAuthorization = AtomicReference<String?>()
     val lastUploadedSize = AtomicLong(0L)
-    private val failFirstUpload = AtomicBoolean(true)
+    private val failFirstUpload = AtomicBoolean(failFirstUploadOnce)
     private val rejectAuthentication = AtomicBoolean(false)
     private val record = AtomicReference<StoredRecord?>(null)
     private val lastListQuery = AtomicReference<String?>()
+    val downloadRequests = AtomicLong(0L)
+    val deleteRequests = AtomicLong(0L)
 
     fun rejectAuthentication() {
         rejectAuthentication.set(true)
     }
+
+    fun hasRecord(): Boolean = record.get() != null
 
     @Volatile
     private var closed = false
@@ -247,6 +343,26 @@ private class LocalCloudBackupServer : Closeable {
     private fun route(request: Request): Pair<Int, String> {
         val path = request.target.substringBefore('?')
         val query = request.target.substringAfter('?', "")
+        if (request.method == "GET" && path.startsWith("/api/backup/download/")) {
+            downloadRequests.incrementAndGet()
+            val current = record.get()
+            val content = uploadedBackupJson.lastOrNull()
+            return if (current != null && path == "/api/backup/download/${current.id}" && content != null) {
+                200 to content
+            } else {
+                200 to """{"code":404,"message":"备份记录不存在或已被清理","data":null}"""
+            }
+        }
+        if (request.method == "DELETE" && path.matches(Regex("/api/backup/\\d+"))) {
+            deleteRequests.incrementAndGet()
+            val current = record.get()
+            return if (current != null && path == "/api/backup/${current.id}") {
+                record.set(null)
+                200 to ok("null")
+            } else {
+                200 to """{"code":404,"message":"备份记录不存在或已被清理","data":null}"""
+            }
+        }
         return when (path) {
             "/api/announce/list" -> 200 to ok("{}")
             "/api/auth/user/login", "/api/auth/user/register" -> 200 to ok(

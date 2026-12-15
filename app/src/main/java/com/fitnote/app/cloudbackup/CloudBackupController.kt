@@ -4,6 +4,9 @@ import com.fitnote.app.account.AccountSession
 import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.backup.BackupFormat
+import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.PreparedBackup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +22,14 @@ class CloudBackupController(
     private val pageSize: Int = 10,
     private val listTimeoutMillis: Int = 10_000,
     private val uploadTimeoutMillis: Int = 30_000,
-    private val onSessionExpired: suspend (AccountSession, String) -> Unit = { _, _ -> }
+    private val onSessionExpired: suspend (AccountSession, String) -> Unit = { _, _ -> },
+    private val previewBackup: suspend (String) -> ParsedBackup = BackupFormat::parse,
+    private val restoreBackup: suspend (ParsedBackup, Boolean) -> Unit = { _, _ -> },
+    private val downloadTimeoutMillis: Int = 30_000,
+    private val exportIncrementalBackup: suspend () -> PreparedBackup = {
+        error("此环境未配置增量备份生成器")
+    },
+    private val onBackupSucceeded: suspend (String) -> Unit = {}
 ) {
     private data class Credential(
         val serverUrl: String,
@@ -32,7 +42,18 @@ class CloudBackupController(
         val startedAtMillis: Long,
         val fileName: String,
         val content: String,
-        val note: String
+        val note: String,
+        val snapshotToCommit: String,
+        val incremental: Boolean
+    )
+
+    private data class PendingRestore(
+        val credential: Credential,
+        val generation: Long,
+        val record: CloudBackupRecord,
+        val parsed: ParsedBackup,
+        val preview: CloudBackupPreview,
+        val requestId: Long
     )
 
     private val _state = MutableStateFlow(CloudBackupUiState())
@@ -43,10 +64,17 @@ class CloudBackupController(
     private val generation = AtomicLong()
     private val listRequestId = AtomicLong()
     private val uploadMutex = Mutex()
+    private val restoreMutex = Mutex()
+    private val downloadRequestId = AtomicLong()
+    private val deleteRequestId = AtomicLong()
     @Volatile
     private var pendingUpload: UploadSnapshot? = null
     @Volatile
     private var lastUploadNote = ""
+    @Volatile
+    private var lastUploadIncremental = false
+    @Volatile
+    private var pendingRestore: PendingRestore? = null
 
     /**
      * Returns true only when a newly authenticated account should trigger an initial list request.
@@ -64,9 +92,13 @@ class CloudBackupController(
         }
         generation.incrementAndGet()
         listRequestId.incrementAndGet()
+        downloadRequestId.incrementAndGet()
+        deleteRequestId.incrementAndGet()
         credential = next
         pendingUpload = null
         lastUploadNote = ""
+        lastUploadIncremental = false
+        pendingRestore = null
         _state.value = CloudBackupUiState(
             serverUrl = normalized,
             list = if (next == null) CloudListState.SignedOut else CloudListState.Loading
@@ -106,6 +138,339 @@ class CloudBackupController(
         }
         loadPage(previous, _state.value.query)
     }
+
+    suspend fun download(record: CloudBackupRecord) {
+        val cred = credential
+        val expectedGeneration = generation.get()
+        val expectedRequestId = downloadRequestId.incrementAndGet()
+        pendingRestore = null
+        if (cred == null) {
+            _state.update {
+                it.copy(
+                    download = CloudDownloadState.Failure(
+                        record = record,
+                        message = "请先在页面上方登录账号，再下载云端备份；本地数据未改变。",
+                        kind = ApiFailureKind.UNAUTHORIZED,
+                        canRetry = false
+                    )
+                )
+            }
+            return
+        }
+        _state.update { it.copy(download = CloudDownloadState.Downloading(record, 0)) }
+        val result = try {
+            api.download(
+                serverUrl = cred.serverUrl,
+                accessToken = cred.session.accessToken,
+                id = requireNotNull(record.id) { "云端备份记录缺少 id" },
+                timeoutMillis = downloadTimeoutMillis
+            ) { progress ->
+                if (isCurrentDownload(cred, expectedGeneration, expectedRequestId)) {
+                    _state.update { current ->
+                        if (current.download is CloudDownloadState.Downloading) {
+                            current.copy(
+                                download = CloudDownloadState.Downloading(
+                                    record,
+                                    progress.coerceIn(0, 100)
+                                )
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        } catch (error: CancellationException) {
+            if (isCurrentDownload(cred, expectedGeneration, expectedRequestId)) {
+                _state.update {
+                    if (it.download is CloudDownloadState.Downloading) {
+                        it.copy(download = CloudDownloadState.Idle)
+                    } else {
+                        it
+                    }
+                }
+            }
+            throw error
+        } catch (error: Throwable) {
+            ApiResult.Failure(
+                ApiFailureKind.SERVER,
+                error.message?.takeIf { it.isNotBlank() } ?: "下载请求失败"
+            )
+        }
+        if (!isCurrentDownload(cred, expectedGeneration, expectedRequestId)) return
+        when (result) {
+            is ApiResult.Failure -> {
+                _state.update {
+                    it.copy(
+                        download = CloudDownloadState.Failure(
+                            record = record,
+                            message = downloadFailureMessage(result),
+                            kind = result.kind,
+                            canRetry = result.kind != ApiFailureKind.UNAUTHORIZED && !isMissingTarget(result)
+                        )
+                    )
+                }
+                if (result.kind == ApiFailureKind.UNAUTHORIZED) {
+                    expireCredential(cred, expectedGeneration)
+                }
+            }
+            is ApiResult.Success -> {
+                val parsed = try {
+                    previewBackup(result.value)
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    _state.update {
+                        it.copy(
+                            download = CloudDownloadState.Failure(
+                                record = record,
+                                message = "备份无法预览：${
+                                    error.message?.takeIf { value -> value.isNotBlank() } ?: "格式校验失败"
+                                }。只接受完整校验的版本 1.0 备份；本地数据未改变。",
+                                kind = ApiFailureKind.INVALID_RESPONSE,
+                                canRetry = true
+                            )
+                        )
+                    }
+                    return
+                }
+                val preview = CloudBackupPreview(
+                    version = "1.0",
+                    isFull = parsed.summary.isFull,
+                    summary = parsed.summary
+                )
+                pendingRestore = PendingRestore(
+                    credential = cred,
+                    generation = expectedGeneration,
+                    record = record,
+                    parsed = parsed,
+                    preview = preview,
+                    requestId = expectedRequestId
+                )
+                _state.update { current ->
+                    if (isCurrentDownload(cred, expectedGeneration, expectedRequestId)) {
+                        current.copy(download = CloudDownloadState.Preview(record, preview))
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelRestore() {
+        if (_state.value.download is CloudDownloadState.Restoring) return
+        downloadRequestId.incrementAndGet()
+        pendingRestore = null
+        _state.update { current ->
+            if (current.download is CloudDownloadState.Restoring) {
+                current
+            } else {
+                current.copy(download = CloudDownloadState.Idle)
+            }
+        }
+    }
+
+    suspend fun confirmRestore(overwrite: Boolean) {
+        if (_state.value.download !is CloudDownloadState.Preview) return
+        performRestore(overwrite)
+    }
+
+    suspend fun retryRestore() {
+        val failure = _state.value.download as? CloudDownloadState.Failure ?: return
+        if (failure.preview == null || failure.overwrite == null || !failure.canRetry) return
+        performRestore(failure.overwrite)
+    }
+
+    private suspend fun performRestore(overwrite: Boolean) {
+        if (!restoreMutex.tryLock()) return
+        try {
+            val pending = pendingRestore ?: return
+            if (!isCurrent(pending.credential, pending.generation) ||
+                pending.requestId != downloadRequestId.get()
+            ) {
+                return
+            }
+            _state.update { current ->
+                if (current.download is CloudDownloadState.Preview ||
+                    current.download is CloudDownloadState.Failure
+                ) {
+                    current.copy(
+                        download = CloudDownloadState.Restoring(
+                            pending.record,
+                            pending.preview,
+                            overwrite
+                        )
+                    )
+                } else {
+                    current
+                }
+            }
+            try {
+                restoreBackup(pending.parsed, overwrite)
+                if (isCurrent(pending.credential, pending.generation) &&
+                    pending.requestId == downloadRequestId.get()
+                ) {
+                    pendingRestore = null
+                    _state.update {
+                        it.copy(
+                            download = CloudDownloadState.Restored(
+                                pending.record,
+                                pending.preview,
+                                overwrite
+                            )
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                if (isCurrent(pending.credential, pending.generation) &&
+                    pending.requestId == downloadRequestId.get()
+                ) {
+                    pendingRestore = null
+                    _state.update {
+                        if (it.download is CloudDownloadState.Restoring) {
+                            it.copy(download = CloudDownloadState.Idle)
+                        } else {
+                            it
+                        }
+                    }
+                }
+                throw error
+            } catch (error: Throwable) {
+                if (isCurrent(pending.credential, pending.generation) &&
+                    pending.requestId == downloadRequestId.get()
+                ) {
+                    _state.update {
+                        it.copy(
+                            download = CloudDownloadState.Failure(
+                                record = pending.record,
+                                message = "恢复失败：${
+                                    error.message?.takeIf { value -> value.isNotBlank() } ?: "事务提交失败"
+                                }。本地数据未改变（事务已回滚），可重试。",
+                                kind = ApiFailureKind.SERVER,
+                                canRetry = true,
+                                preview = pending.preview,
+                                overwrite = overwrite
+                            )
+                        )
+                    }
+                }
+            }
+        } finally {
+            restoreMutex.unlock()
+        }
+    }
+
+    fun requestDelete(record: CloudBackupRecord) {
+        if (_state.value.delete is CloudDeleteState.Deleting) return
+        _state.update { it.copy(delete = CloudDeleteState.Confirmation(record)) }
+    }
+
+    fun cancelDelete() {
+        if (_state.value.delete is CloudDeleteState.Deleting) return
+        deleteRequestId.incrementAndGet()
+        _state.update { it.copy(delete = CloudDeleteState.Idle) }
+    }
+
+    suspend fun confirmDelete() {
+        val confirmation = _state.value.delete as? CloudDeleteState.Confirmation ?: return
+        performDelete(confirmation.record)
+    }
+
+    suspend fun retryDelete() {
+        val failure = _state.value.delete as? CloudDeleteState.Failure ?: return
+        if (!failure.canRetry) return
+        performDelete(failure.record)
+    }
+
+    private suspend fun performDelete(record: CloudBackupRecord) {
+        val cred = credential
+        val expectedGeneration = generation.get()
+        val expectedRequestId = deleteRequestId.incrementAndGet()
+        if (cred == null) {
+            _state.update {
+                it.copy(
+                    delete = CloudDeleteState.Failure(
+                        record,
+                        "请先登录账号再删除云端备份；本地训练和本地备份未改变。",
+                        ApiFailureKind.UNAUTHORIZED,
+                        canRetry = false
+                    )
+                )
+            }
+            return
+        }
+        _state.update { it.copy(delete = CloudDeleteState.Deleting(record)) }
+        val result = try {
+            api.delete(
+                serverUrl = cred.serverUrl,
+                accessToken = cred.session.accessToken,
+                id = requireNotNull(record.id) { "云端备份记录缺少 id" },
+                timeoutMillis = downloadTimeoutMillis
+            )
+        } catch (error: CancellationException) {
+            if (isCurrentDelete(cred, expectedGeneration, expectedRequestId)) {
+                _state.update {
+                    if (it.delete is CloudDeleteState.Deleting) {
+                        it.copy(delete = CloudDeleteState.Idle)
+                    } else {
+                        it
+                    }
+                }
+            }
+            throw error
+        } catch (error: Throwable) {
+            ApiResult.Failure(
+                ApiFailureKind.SERVER,
+                error.message?.takeIf { it.isNotBlank() } ?: "删除请求失败"
+            )
+        }
+        if (!isCurrentDelete(cred, expectedGeneration, expectedRequestId)) return
+        when (result) {
+            is ApiResult.Failure -> {
+                _state.update {
+                    it.copy(
+                        delete = CloudDeleteState.Failure(
+                            record = record,
+                            message = deleteFailureMessage(result),
+                            kind = result.kind,
+                            canRetry = result.kind != ApiFailureKind.UNAUTHORIZED && !isMissingTarget(result)
+                        )
+                    )
+                }
+                if (result.kind == ApiFailureKind.UNAUTHORIZED) {
+                    expireCredential(cred, expectedGeneration)
+                }
+            }
+            is ApiResult.Success -> {
+                var refreshPage = 1
+                _state.update { current ->
+                    val content = current.list as? CloudListState.Content
+                    val remaining = content?.records?.filterNot { it.id == record.id }
+                    if (content != null && remaining != null) {
+                        val updated = content.copy(
+                            records = remaining,
+                            total = (content.total - 1).coerceAtLeast(remaining.size)
+                        )
+                        refreshPage = if (updated.records.isEmpty() && updated.page > 1) {
+                            updated.page - 1
+                        } else {
+                            updated.page
+                        }
+                        current.copy(list = updated, delete = CloudDeleteState.Success(record))
+                    } else {
+                        current.copy(delete = CloudDeleteState.Success(record))
+                    }
+                }
+                loadPage(refreshPage, _state.value.query)
+            }
+        }
+    }
+
+    private fun isCurrentDownload(cred: Credential, expectedGeneration: Long, requestId: Long): Boolean =
+        isCurrent(cred, expectedGeneration) && downloadRequestId.get() == requestId
+
+    private fun isCurrentDelete(cred: Credential, expectedGeneration: Long, requestId: Long): Boolean =
+        isCurrent(cred, expectedGeneration) && deleteRequestId.get() == requestId
 
     private suspend fun loadPage(page: Int, query: String) {
         val cred = credential
@@ -193,7 +558,23 @@ class CloudBackupController(
     suspend fun upload(note: String) {
         if (!uploadMutex.tryLock()) return
         val refreshAfterSuccess = try {
-            performUpload(note.trim(), reuseFailedSnapshot = false)
+            lastUploadIncremental = false
+            performUpload(note.trim(), reuseFailedSnapshot = false, incremental = false)
+        } finally {
+            uploadMutex.unlock()
+        }
+        if (refreshAfterSuccess) loadPage(page = 1, query = _state.value.query)
+    }
+
+    /**
+     * Uploads a version 1.0 incremental document containing only dates added
+     * or changed since the last successful backup.
+     */
+    suspend fun uploadIncremental(note: String) {
+        if (!uploadMutex.tryLock()) return
+        val refreshAfterSuccess = try {
+            lastUploadIncremental = true
+            performUpload(note.trim(), reuseFailedSnapshot = false, incremental = true)
         } finally {
             uploadMutex.unlock()
         }
@@ -203,21 +584,21 @@ class CloudBackupController(
     suspend fun retryUpload() {
         if (!uploadMutex.tryLock()) return
         val refreshAfterSuccess = try {
-            performUpload(lastUploadNote, reuseFailedSnapshot = true)
+            performUpload(lastUploadNote, reuseFailedSnapshot = true, incremental = lastUploadIncremental)
         } finally {
             uploadMutex.unlock()
         }
         if (refreshAfterSuccess) loadPage(page = 1, query = _state.value.query)
     }
 
-    private suspend fun performUpload(note: String, reuseFailedSnapshot: Boolean): Boolean {
+    private suspend fun performUpload(note: String, reuseFailedSnapshot: Boolean, incremental: Boolean): Boolean {
         val cred = credential
         if (cred == null) {
             pendingUpload = null
             _state.update {
                 it.copy(
                     upload = CloudUploadState.Failure(
-                        message = "请先在页面上方登录账号，再显式上传完整本地备份。",
+                        message = "请先在页面上方登录账号，再显式上传本地备份。",
                         kind = ApiFailureKind.UNAUTHORIZED,
                         canRetry = false
                     )
@@ -232,8 +613,11 @@ class CloudBackupController(
         }
         if (snapshot == null) {
             _state.update { it.copy(upload = CloudUploadState.Uploading(0), message = null) }
-            val content = try {
-                exportBackup()
+            val prepared = try {
+                if (incremental) exportIncrementalBackup() else {
+                    val content = exportBackup()
+                    PreparedBackup(content, content, incremental = false)
+                }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 if (isCurrent(cred, expectedGeneration)) {
@@ -241,7 +625,7 @@ class CloudBackupController(
                     _state.update {
                         it.copy(
                             upload = CloudUploadState.Failure(
-                                message = "生成本地完整备份失败：${
+                                message = "生成本地${if (incremental) "增量" else "完整"}备份失败：${
                                     error.message?.takeIf { value -> value.isNotBlank() } ?: "未知错误"
                                 }；本地数据未改变。",
                                 kind = ApiFailureKind.SERVER,
@@ -258,9 +642,11 @@ class CloudBackupController(
                 credential = cred,
                 generation = expectedGeneration,
                 startedAtMillis = startedAt,
-                fileName = "fitnote_backup_$startedAt.json",
-                content = content,
-                note = note
+                fileName = "${if (incremental) "fitnote_incremental" else "fitnote_backup"}_$startedAt.json",
+                content = prepared.content,
+                note = note,
+                snapshotToCommit = prepared.snapshotToCommit,
+                incremental = incremental
             ).also { pendingUpload = it }
         } else {
             _state.update { it.copy(upload = CloudUploadState.Uploading(0), message = null) }
@@ -288,6 +674,15 @@ class CloudBackupController(
         return when (result) {
             is ApiResult.Success -> {
                 pendingUpload = null
+                try {
+                    onBackupSucceeded(active.snapshotToCommit)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Throwable) {
+                    // The server already owns the backup. A failed local
+                    // baseline update can only make the next incremental
+                    // export repeat dates, which is idempotent.
+                }
                 _state.update {
                     it.copy(
                         upload = CloudUploadState.Success(
@@ -328,6 +723,33 @@ class CloudBackupController(
             )
         }
     }
+
+    private fun downloadFailureMessage(failure: ApiResult.Failure): String = when {
+        failure.kind == ApiFailureKind.UNAUTHORIZED ->
+            "下载失败：登录状态已失效，请重新登录后再试；本地数据未改变。"
+        isMissingTarget(failure) ->
+            "下载失败：这份云端备份不存在或已被清理，无需继续重试；本地数据未改变。"
+        failure.kind == ApiFailureKind.NETWORK || failure.kind == ApiFailureKind.TIMEOUT ->
+            "下载失败：${failure.message}。请检查网络、服务器状态或页面上方的服务器地址；本地数据未改变，可重试。"
+        failure.kind == ApiFailureKind.INVALID_ADDRESS ->
+            "下载失败：服务器地址不可用（${failure.message}）；本地数据未改变。"
+        else ->
+            "下载失败：${failure.message}。本地数据未改变，可重试或刷新列表。"
+    }
+
+    private fun deleteFailureMessage(failure: ApiResult.Failure): String = when {
+        failure.kind == ApiFailureKind.UNAUTHORIZED ->
+            "删除失败：登录状态已失效，请重新登录后再试；本地训练和本地备份未改变。"
+        isMissingTarget(failure) ->
+            "删除失败：这份云端备份已不存在或已被清理，本地训练和本地备份未改变。"
+        else ->
+            "删除失败：${failure.message}。云端记录可能仍存在，请重试或稍后刷新列表；本地训练和本地备份未改变。"
+    }
+
+    private fun isMissingTarget(failure: ApiResult.Failure): Boolean =
+        failure.httpStatus == 404 ||
+            failure.message.contains("不存在或已被清理") ||
+            failure.message.contains("备份记录不存在")
 
     private fun uploadFailureMessage(failure: ApiResult.Failure): String = when (failure.kind) {
         ApiFailureKind.UNAUTHORIZED ->
