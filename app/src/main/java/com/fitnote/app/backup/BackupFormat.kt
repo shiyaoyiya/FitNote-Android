@@ -48,8 +48,13 @@ object BackupFormat {
         val data = root.obj("data") ?: error("备份缺少 data")
         validateSupportedContainers(data)
         val warnings = linkedSetOf<String>()
-        val categories = parseCategories(data)
-        val subcategories = parseSubcategories(data, categories)
+        val explicitCategories = parseCategories(data)
+        val categories = explicitCategories.ifEmpty { CategoryService.DEFAULT_CATEGORIES }
+        val subcategories = if (explicitCategories.isEmpty()) {
+            CategoryService.DEFAULT_SUBCATEGORIES
+        } else {
+            parseSubcategories(data, categories)
+        }
         val actions = data.arr("fitness_actions").mapNotNull(::parseAction).distinctBy { it.id }.toMutableList()
         val byName = actions.associateBy { it.name }.toMutableMap()
         val actionCategories = parseActionCategories(data, actions)

@@ -3,6 +3,7 @@ package com.fitnote.app.backup
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.fitnote.app.data.CategoryService
 import com.fitnote.app.data.WeightRecordEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +36,9 @@ class BackupFormatTest {
         assertEquals("#378BFF", parsed.dayTemplates.single().color)
         assertTrue(parsed.actions.any { it.archived && it.name == "不存在的动作" })
         assertEquals(2, parsed.dayActions.single { it.templateId == parsed.dayTemplates.single().id && it.position == 0 }.targetSets)
+        assertEquals(CategoryService.DEFAULT_CATEGORIES, parsed.categories)
+        assertEquals(CategoryService.DEFAULT_SUBCATEGORIES, parsed.subcategories)
+        assertEquals(listOf("chest"), parsed.actionCategories.map { it.categoryId })
     }
 
     @Test fun `invalid version and damaged json fail before persistence`() {
