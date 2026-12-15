@@ -161,7 +161,7 @@ fun TemplateSquareScreen(
             FilterChip(
                 selected = showingFavorites,
                 onClick = { showingFavorites = true },
-                label = { Text("我的收藏 ${state.favorites.size}".trim()) },
+                label = { Text("本机收藏 ${state.favorites.size}".trim()) },
                 modifier = Modifier.testTag("square-view-favorites")
             )
         }
@@ -633,8 +633,8 @@ private fun CommunityFavoritesList(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text("登录后查看已确认的收藏", fontWeight = FontWeight.SemiBold)
-                Text("收藏状态只采用当前服务已确认的结果。")
+                Text("登录后查看本机已确认的收藏", fontWeight = FontWeight.SemiBold)
+                Text("仅显示当前账号在本机收到的服务确认结果。")
                 TextButton(onClick = onSignIn) { Text("去登录") }
             }
         }
@@ -645,8 +645,8 @@ private fun CommunityFavoritesList(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text("还没有服务已确认的收藏", fontWeight = FontWeight.SemiBold)
-                Text("收藏成功后，模板会出现在这里。")
+                Text("本机还没有已确认的收藏", fontWeight = FontWeight.SemiBold)
+                Text("服务未提供收藏列表接口；收藏成功后只在本机显示。")
             }
         }
 
@@ -656,6 +656,9 @@ private fun CommunityFavoritesList(
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                item(key = "local-favorites-boundary") {
+                    Text("仅显示本机已确认的收藏；服务未提供收藏列表接口，其他设备上的收藏不会自动同步。")
+                }
                 items(favorites, key = { "${it.serverUrl}:${it.userId}:${it.template.id}" }) { favorite ->
                     TemplateSquareCard(favorite.template) { onOpen(favorite.template.id) }
                 }
