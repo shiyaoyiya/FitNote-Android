@@ -1,6 +1,7 @@
 package com.fitnote.app.data
 
 import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.domain.TrainingRules
 
 fun TrainingPreferencesEntity.toThemeSettings() = ThemeSettings(
     themeMode = themeMode,
@@ -12,7 +13,7 @@ fun TrainingPreferencesEntity.toThemeSettings() = ThemeSettings(
     partBaselines = partBaselines,
     bubbleFill = bubbleFill,
     liquidGlassEnabled = liquidGlassEnabled,
-    idleMinutes = idleMinutes
+    idleMinutes = TrainingRules.normalizeIdleMinutes(idleMinutes)
 )
 
 fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
@@ -24,6 +25,6 @@ fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
     glassAutoDegrade = glassAutoDegrade,
     bubbleFill = bubbleFill,
     liquidGlassEnabled = liquidGlassEnabled,
-    idleMinutes = idleMinutes.takeIf { it in setOf(30, 60, 90, 120) } ?: 90,
+    idleMinutes = TrainingRules.normalizeIdleMinutes(idleMinutes),
     partBaselines = partBaselines
 )

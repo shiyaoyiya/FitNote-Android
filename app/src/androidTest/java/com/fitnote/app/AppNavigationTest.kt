@@ -1,13 +1,18 @@
 package com.fitnote.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.fitnote.app.data.SettingsStore
+import com.fitnote.app.domain.ThemeSettings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -50,25 +55,81 @@ class AppNavigationTest {
         compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeByFrame()
         val store = SettingsStore(InstrumentationRegistry.getInstrumentation().targetContext)
-        compose.onNodeWithText("我的").performClick()
-        advance()
-        compose.onNodeWithText("浅色").performScrollTo().performClick()
-        advance()
-        assertEquals("light", runBlocking { store.settings.first().themeMode })
-        compose.onNodeWithText("次数 → 重量").performScrollTo().performClick()
-        advance()
-        assertEquals("repsFirst", runBlocking { store.settings.first().entryOrder })
+        click(compose.onNodeWithText("我的"))
+        scrollAndClick(compose.onNodeWithText("浅色"))
+        waitForStored(store) { it.themeMode == "light" }
+        waitForSelected("浅色")
+        scrollAndClick(compose.onNodeWithText("次数 → 重量"))
+        waitForStored(store) { it.entryOrder == "repsFirst" }
+        waitForSelected("次数 → 重量")
 
-        compose.onNodeWithText("跟随系统").performScrollTo().performClick()
-        compose.onNodeWithText("重量 → 次数").performScrollTo().performClick()
-        advance()
-        assertEquals("system", runBlocking { store.settings.first().themeMode })
-        assertEquals("weightFirst", runBlocking { store.settings.first().entryOrder })
+        compose.activityRule.scenario.recreate()
+        click(compose.onNode(hasText("我的") and hasClickAction()))
+        scrollTo(compose.onNodeWithText("浅色"))
+        compose.onNodeWithText("浅色").assertIsSelected()
+        scrollTo(compose.onNodeWithText("次数 → 重量"))
+        compose.onNodeWithText("次数 → 重量").assertIsSelected()
+
+        scrollAndClick(compose.onNodeWithText("跟随系统"))
+        scrollAndClick(compose.onNodeWithText("重量 → 次数"))
+        waitForStored(store) { it.themeMode == "system" && it.entryOrder == "weightFirst" }
+        waitForSelected("跟随系统")
+        waitForSelected("重量 → 次数")
     }
 
-    private fun advance() {
-        compose.mainClock.advanceTimeBy(400)
-        Thread.sleep(200)
-        compose.mainClock.advanceTimeBy(400)
+    private fun scrollTo(node: SemanticsNodeInteraction) {
+        withAutoAdvance {
+            node.performScrollTo()
+            compose.waitForIdle()
+        }
+        compose.mainClock.advanceTimeByFrame()
+    }
+
+    private fun scrollAndClick(node: SemanticsNodeInteraction) {
+        withAutoAdvance {
+            node.performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+        compose.mainClock.advanceTimeByFrame()
+    }
+
+    private fun click(node: SemanticsNodeInteraction) {
+        withAutoAdvance {
+            node.performClick()
+            compose.waitForIdle()
+        }
+        compose.mainClock.advanceTimeByFrame()
+    }
+
+    private fun waitForStored(
+        store: SettingsStore,
+        condition: (ThemeSettings) -> Boolean
+    ) {
+        withAutoAdvance {
+            compose.waitUntil(5_000) {
+                condition(runBlocking { store.settings.first() })
+            }
+        }
+    }
+
+    private fun waitForSelected(text: String) {
+        withAutoAdvance {
+            compose.waitUntil(5_000) {
+                runCatching {
+                    compose.onNodeWithText(text).assertIsSelected()
+                    true
+                }.getOrDefault(false)
+            }
+        }
+    }
+
+    private fun withAutoAdvance(block: () -> Unit) {
+        val previous = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = true
+        try {
+            block()
+        } finally {
+            compose.mainClock.autoAdvance = previous
+        }
     }
 }

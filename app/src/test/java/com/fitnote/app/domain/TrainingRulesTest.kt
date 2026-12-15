@@ -31,6 +31,52 @@ class TrainingRulesTest {
         assertTrue(r.shouldPersistCompletion)
     }
 
+    @Test fun `configured idle threshold replaces default and rejects unsupported values`() {
+        val start = at(12)
+        val thirtyMinutes = facts(1, planned = 5, started = start, active = start)
+        assertEquals(
+            SessionState.ACTIVE,
+            TrainingRules.resolveSession(thirtyMinutes, start + 29 * 60_000L + 59_000L, zone, idleMinutes = 30).state
+        )
+        val completed = TrainingRules.resolveSession(thirtyMinutes, start + 30 * 60_000L, zone, idleMinutes = 30)
+        assertEquals(SessionState.COMPLETED, completed.state)
+        assertEquals(start, completed.endedAt)
+
+        val fourteen = facts(1, planned = 5, started = start, active = start)
+        assertEquals(
+            SessionState.ACTIVE,
+            TrainingRules.resolveSession(fourteen, start + 14 * 60_000L, zone, idleMinutes = 45).state
+        )
+        assertEquals(
+            SessionState.COMPLETED,
+            TrainingRules.resolveSession(fourteen, start + 15 * 60_000L, zone, idleMinutes = 0).state
+        )
+    }
+
+    @Test fun `manual finish completes immediately and later set activity reopens the session`() {
+        val start = at(12)
+        val active = start + 60_000L
+        val finish = start + 120_000L
+        val finished = TrainingRules.resolveSession(
+            facts(1, planned = 5, started = start, active = active, finished = finish),
+            finish + 1_000L,
+            zone,
+            idleMinutes = 120
+        )
+        assertEquals(SessionState.COMPLETED, finished.state)
+        assertEquals(finish, finished.endedAt)
+        assertFalse(finished.shouldPersistCompletion)
+
+        val edited = finish + 60_000L
+        val reopened = TrainingRules.resolveSession(
+            facts(1, planned = 5, started = start, active = edited, reopened = edited),
+            edited + 1_000L,
+            zone,
+            idleMinutes = 120
+        )
+        assertEquals(SessionState.ACTIVE, reopened.state)
+    }
+
     @Test fun `meeting every target completes immediately`() {
         val start = at(12)
         assertEquals(SessionState.COMPLETED, TrainingRules.resolveSession(facts(3, started = start, active = start + 60_000L), start + 60_000L, zone).state)

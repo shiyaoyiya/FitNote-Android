@@ -28,6 +28,12 @@ import androidx.navigation.compose.rememberNavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.account.AccountConnectionScreen
 import com.fitnote.app.account.AccountViewModel
+import com.fitnote.app.account.SessionState
+import com.fitnote.app.announcements.AnnouncementScreen
+import com.fitnote.app.feedback.FeedbackRoute
+import com.fitnote.app.feedback.FeedbackViewModel
+import com.fitnote.app.reminders.ReminderViewModel
+import com.fitnote.app.reminders.TrainingReminderScreen
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
 import com.fitnote.app.ui.components.GlassSurface
@@ -45,10 +51,28 @@ fun FitNoteRoot(
     dark: Boolean,
     systemReduceMotion: Boolean,
     systemReduceTransparency: Boolean = false,
-    systemHighContrast: Boolean = false
+    systemHighContrast: Boolean = false,
+    pendingWorkoutDate: String? = null,
+    onWorkoutNavigated: () -> Unit = {}
 ) {
     val nav = rememberNavController()
+    LaunchedEffect(pendingWorkoutDate, nav) {
+        val date = pendingWorkoutDate?.takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
+        if (date != null) {
+            nav.navigate("workout/$date") { launchSingleTop = true }
+            onWorkoutNavigated()
+        }
+    }
     val accountVm: AccountViewModel = viewModel()
+    val accountState by accountVm.state.collectAsStateWithLifecycle()
+    val feedbackVm: FeedbackViewModel = viewModel()
+    val reminderVm: ReminderViewModel = viewModel()
+    val feedbackIdentity = (accountState.session as? SessionState.Authenticated)
+        ?.session
+        ?.let { "${it.serverUrl}|${it.user.id ?: it.user.username}" }
+    LaunchedEffect(feedbackIdentity) {
+        feedbackVm.onIdentityChanged(feedbackIdentity)
+    }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
     val backdrop = rememberLayerBackdrop()
@@ -85,6 +109,9 @@ fun FitNoteRoot(
                                 nav.navigate("home") { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true }
                             })
                         Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { nav.navigate("announcements") { launchSingleTop = true } }) { Text("公告") }
+                        TextButton(onClick = { nav.navigate("feedback") { launchSingleTop = true } }) { Text("反馈") }
+                        TextButton(onClick = { nav.navigate("reminders") { launchSingleTop = true } }) { Text("提醒") }
                         TextButton(onClick = { nav.navigate("account") { launchSingleTop = true } }) { Text("账号与连接") }
                     }
                 }
@@ -99,6 +126,18 @@ fun FitNoteRoot(
                     composable("stats") { StatsScreen(vm, nav) }
                     composable("profile") { ProfileScreen(vm, nav) }
                     composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
+                    composable("announcements") { AnnouncementScreen(onBack = { nav.popBackStack() }) }
+                    composable("feedback") {
+                        FeedbackRoute(
+                            accountState = accountState.session,
+                            vm = feedbackVm,
+                            onBack = { nav.popBackStack() },
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } }
+                        )
+                    }
+                    composable("reminders") {
+                        TrainingReminderScreen(reminderVm, vm, onBack = { nav.popBackStack() })
+                    }
                     composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
                     composable("day/{date}") { back -> DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
                     composable("workout/{date}") { back -> WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
@@ -153,7 +192,7 @@ fun FitNoteRoot(
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (immersive) 16.dp else 86.dp))
     }
     }
-    if (pending != null) ImportDialog(vm)
+    if (pending != null) ImportDialog(vm, busy)
 }
 
 @Composable
@@ -170,10 +209,10 @@ private fun AmbientBackground(dark: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ImportDialog(vm: FitNoteViewModel) {
+private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
     val p by vm.pendingImport.collectAsStateWithLifecycle()
     val value = p ?: return
-    AlertDialog(onDismissRequest = vm::cancelImport, title = { Text("确认导入这份备份？") }, text = {
+    AlertDialog(onDismissRequest = { if (!busy) vm.cancelImport() }, title = { Text("确认导入这份备份？") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("文件日期键 ${value.summary.rawDayKeys} · 有效日 ${value.summary.days}")
             Text("当前动作 ${value.summary.actions} · 模板 ${value.summary.templates}")
@@ -186,8 +225,8 @@ private fun ImportDialog(vm: FitNoteViewModel) {
         }
     }, confirmButton = {
         Row {
-            TextButton(onClick = { vm.confirmImport(false) }) { Text("合并") }
-            Button(onClick = { vm.confirmImport(true) }) { Text("覆盖恢复") }
+            TextButton(onClick = { vm.confirmImport(false) }, enabled = !busy) { Text("合并") }
+            Button(onClick = { vm.confirmImport(true) }, enabled = !busy) { Text("覆盖恢复") }
         }
-    }, dismissButton = { TextButton(onClick = vm::cancelImport) { Text("取消") } })
+    }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
