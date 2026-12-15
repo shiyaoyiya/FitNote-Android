@@ -130,7 +130,6 @@ object BackupFormat {
                     val obj = value.asJsonObject
                     val entryId = obj.str("fitnoteId").ifBlank { "e:${date}:${hash(actionName)}:$index" }
                     val isPlaceholder = obj.bool("isPlaceholder")
-                    explicitStageCount += obj.arr("stages").size()
                     entries += EntryEntity(
                         id = entryId, date = date, templateId = primaryTemplate?.id, actionId = action.id,
                         position = index, type = normalizeType(obj.str("type")), isPlaceholder = isPlaceholder,
@@ -138,6 +137,7 @@ object BackupFormat {
                         updatedAt = obj.long("updatedAt") ?: session?.long("lastActiveAt") ?: 0
                     )
                     if (!isPlaceholder) {
+                        explicitStageCount += obj.arr("stages").size()
                         val parsedStages = parseStages(obj)
                         parsedStages.forEachIndexed { stageIndex, stage ->
                             stages += StageEntity("${entryId}:g:$stageIndex", entryId, stageIndex, stage.first, stage.second)
@@ -688,8 +688,10 @@ object BackupFormat {
                             addProperty("createdAt", entry.createdAt)
                             addProperty("updatedAt", entry.updatedAt)
                             add("stages", JsonArray().apply {
-                                stagesByEntry[entry.id].orEmpty().sortedBy { it.position }.forEach { stage ->
-                                    add(JsonObject().apply { addProperty("reps", stage.reps); addProperty("weight", stage.weightKg) })
+                                if (!entry.isPlaceholder) {
+                                    stagesByEntry[entry.id].orEmpty().sortedBy { it.position }.forEach { stage ->
+                                        add(JsonObject().apply { addProperty("reps", stage.reps); addProperty("weight", stage.weightKg) })
+                                    }
                                 }
                             })
                         })
