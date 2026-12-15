@@ -42,6 +42,8 @@ class DayTypeService(private val database: AppDatabase) {
             }
 
             removeAerobic(date)
+            dao.deleteStagesForDay(date)
+            dao.deleteEntriesForDay(date)
             dao.deleteDayActionsForDay(date)
             dao.deleteDayTemplatesForDay(date)
             val saved = DayEntity(
@@ -99,7 +101,7 @@ class DayTypeService(private val database: AppDatabase) {
             removeAerobic(date)
             val hasOtherFacts = dao.dayTemplates().any { it.date == date } ||
                 dao.dayActions().any { it.date == date } ||
-                dao.entries().any { it.date == date } ||
+                dao.entries().any { it.date == date && !it.isPlaceholder } ||
                 listOfNotNull(
                     existing?.startedAt,
                     existing?.lastActiveAt,
@@ -107,6 +109,8 @@ class DayTypeService(private val database: AppDatabase) {
                     existing?.reopenedAt
                 ).isNotEmpty()
             if (existing == null || !hasOtherFacts) {
+                dao.deleteStagesForDay(date)
+                dao.deleteEntriesForDay(date)
                 dao.deleteDay(date)
                 DayTypeResult.Saved(null)
             } else {

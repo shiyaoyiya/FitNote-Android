@@ -178,6 +178,8 @@ interface FitNoteDao {
     @Query("DELETE FROM entries") suspend fun clearEntries()
     @Query("DELETE FROM stages") suspend fun clearStages()
     @Query("DELETE FROM day_templates WHERE date=:date") suspend fun deleteDayTemplatesForDay(date: String)
+    @Query("DELETE FROM day_templates WHERE date=:date AND isAerobic=0")
+    suspend fun deleteStrengthDayTemplatesForDay(date: String)
     @Query("DELETE FROM day_actions WHERE date=:date") suspend fun deleteDayActionsForDay(date: String)
     @Query("DELETE FROM day_actions WHERE date=:date AND templateId IN " +
         "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1)")
