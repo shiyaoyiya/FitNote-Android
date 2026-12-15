@@ -309,7 +309,7 @@ class TrainingTextService(private val db: AppDatabase) {
         if (storedDay == null) {
             dao.putDay(DayEntity(date = preview.date))
         } else if (storedDay.isRestDay) {
-            dao.putDay(storedDay.copy(isRestDay = false, restReason = ""))
+            dao.putDay(storedDay.copy(isRestDay = false, color = "", restReason = ""))
         }
         beforeCommit()
         TrainingTextImportResult.Imported(insertedEntries, createdActions, repeatedConfirmation = false)

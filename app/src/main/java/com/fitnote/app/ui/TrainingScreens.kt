@@ -433,7 +433,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     val draft by vm.dao.observeDraft(date).collectAsState(initial = null)
     val scroll = rememberScrollState()
     val day = days.firstOrNull { it.date == date }
-    val snapshot = snapshots.firstOrNull { it.date == date }
+    val snapshot = snapshots.firstOrNull { it.date == date && !it.isAerobic }
     val today = LocalDate.now().toString()
     val resolution = vm.resolve(date, day)
     val validSets = entries.count { entry ->

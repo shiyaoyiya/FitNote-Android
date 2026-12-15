@@ -8,16 +8,24 @@ import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.DayActionEntity
+import com.fitnote.app.data.DayActionChangeResult
+import com.fitnote.app.data.DayActionService
 import com.fitnote.app.data.DayEntity
 import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.DayTypeResult
 import com.fitnote.app.data.DayTypeService
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
+import com.fitnote.app.data.TemplateActionEntity
+import com.fitnote.app.data.TemplateEntity
+import com.fitnote.app.data.TemplateRepository
 import com.fitnote.app.domain.AnnualDayKind
 import com.fitnote.app.domain.AnnualOverviewCalculator
 import com.fitnote.app.domain.SummaryPeriod
 import com.fitnote.app.domain.TrainingSummaryCalculator
+import com.fitnote.app.trainingtext.TrainingTextImportRequest
+import com.fitnote.app.trainingtext.TrainingTextImportResult
+import com.fitnote.app.trainingtext.TrainingTextService
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -208,6 +216,66 @@ class DayTypeServiceTest {
         } finally {
             database.close()
             context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun restCleanupStrengthSelectionAndTextImportKeepOnlyMeaningfulDayFacts() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val date = "2026-12-13"
+        try {
+            val dao = database.dao()
+            dao.putAction(ActionEntity("bench", "卧推"))
+            dao.putTemplate(TemplateEntity("plan", "胸日", "#378BFF"))
+            dao.putTemplateActions(listOf(TemplateActionEntity("plan", "bench", 0, 3)))
+            dao.putDay(DayEntity(date))
+            dao.putDayTemplates(listOf(DayTemplateEntity("old-strength", date, "旧计划", "#378BFF")))
+            dao.putDayActions(listOf(DayActionEntity(date, "old-strength", "bench", 0, 3)))
+            dao.putEntry(
+                EntryEntity(
+                    id = "p:only",
+                    date = date,
+                    templateId = "old-strength",
+                    actionId = "bench",
+                    position = 0,
+                    type = "NORMAL",
+                    isPlaceholder = true
+                )
+            )
+
+            val dayTypes = DayTypeService(database)
+            assertTrue(dayTypes.saveRest(date, "恢复", "#F59E42") is DayTypeResult.Saved)
+            assertTrue(dao.entries().isEmpty())
+            assertTrue(dao.dayTemplates().isEmpty())
+            assertTrue(dayTypes.clearType(date) is DayTypeResult.Saved)
+            assertTrue(dao.days().isEmpty())
+
+            assertTrue(dayTypes.saveAerobic(date, "慢跑", 30.0, "#18B68C") is DayTypeResult.Saved)
+            assertTrue(DayActionService(database).add(date, "bench") is DayActionChangeResult.Rejected)
+            assertTrue(dao.dayActions().isEmpty())
+            assertTrue(TemplateRepository(database).applyToDay(date, "plan"))
+            val strength = dao.dayTemplates().single { !it.isAerobic }
+            assertTrue(dao.dayTemplates().any { it.isAerobic })
+            assertEquals(DayActionChangeResult.AlreadyPresent, DayActionService(database).add(date, "bench"))
+            assertEquals(strength.id, dao.dayActions().single().templateId)
+
+            assertTrue(dayTypes.clearType(date) is DayTypeResult.Saved)
+            assertTrue(dao.dayTemplates().none { it.isAerobic })
+            assertTrue(dao.dayTemplates().any { !it.isAerobic })
+            assertTrue(dao.days().single().run { !isRestDay && color.isEmpty() && restReason.isEmpty() })
+
+            val restDate = "2026-12-14"
+            assertTrue(dayTypes.saveRest(restDate, "主动恢复", "#E56388") is DayTypeResult.Saved)
+            val textImport = TrainingTextService(database)
+            val preview = textImport.preview(restDate, "卧推：10次 × 50kg")
+            val imported = textImport.confirm(preview, TrainingTextImportRequest())
+            assertTrue(imported is TrainingTextImportResult.Imported)
+            assertTrue(dao.days().single { it.date == restDate }.run {
+                !isRestDay && color.isEmpty() && restReason.isEmpty()
+            })
+        } finally {
+            database.close()
         }
     }
 

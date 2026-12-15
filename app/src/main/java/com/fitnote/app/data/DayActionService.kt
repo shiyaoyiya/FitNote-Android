@@ -109,7 +109,7 @@ class DayActionService(private val db: AppDatabase) {
 
     private suspend fun primarySnapshot(dao: FitNoteDao, date: String): DayTemplateEntity? =
         dao.dayTemplates()
-            .filter { it.date == date }
+            .filter { it.date == date && !it.isAerobic }
             .minWithOrNull(compareBy<DayTemplateEntity> { it.position }.thenBy { it.id })
 
     private suspend fun rowsFor(
