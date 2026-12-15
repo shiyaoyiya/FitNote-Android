@@ -69,6 +69,40 @@ class BackupFormatTest {
         assertEquals(11.0, parsed.statBaselines.single { it.bodyPartId == "legs" }.high, 0.0)
     }
 
+    @Test fun `legacy placeholder keeps its non-fact meaning while unknown group types still normalize`() {
+        val text = """
+            {"version":"1.0","data":{
+              "fitness_actions":[{"id":"bench","name":"卧推","categories":["chest"]}],
+              "fitness_daydata":{"2026-12-14":{"color":"#378BFF",
+                "templates":{"胸日":{"actionOrder":["卧推"],"actionSets":{"卧推":2}}},
+                "entries":{"卧推":[
+                  {"fitnoteId":"old-placeholder","type":"legacy-placeholder-kind","isPlaceholder":true,"stages":[{"reps":8,"weight":100}]},
+                  {"fitnoteId":"old-formal","type":"legacy-unknown-kind","stages":[{"reps":5,"weight":40}]}
+                ]}
+              }}
+            }}
+        """.trimIndent()
+
+        val first = BackupFormat.parse(text)
+        val placeholder = first.entries.single { it.id == "old-placeholder" }
+        val formal = first.entries.single { it.id == "old-formal" }
+        assertTrue(placeholder.isPlaceholder)
+        assertEquals("NORMAL", placeholder.type)
+        assertFalse(formal.isPlaceholder)
+        assertEquals("NORMAL", formal.type)
+        assertEquals(listOf("old-formal"), first.stages.map { it.entryId }.distinct())
+        assertEquals(1, first.summary.stages)
+
+        val exported = BackupFormat.export(
+            first.actions, first.templates, first.templateActions, first.days, first.dayTemplates,
+            first.dayActions, first.entries, first.stages, null, emptyList(), emptyList()
+        )
+        val second = BackupFormat.parse(exported)
+        assertTrue(second.entries.single { it.id == "old-placeholder" }.isPlaceholder)
+        assertEquals(listOf("old-formal"), second.stages.map { it.entryId }.distinct())
+        assertEquals(1, second.summary.stages)
+    }
+
     @Test fun `synthetic 400-day compatibility baseline round trips counts`() {
         val original = syntheticBaseline()
         val first = BackupFormat.parse(original)

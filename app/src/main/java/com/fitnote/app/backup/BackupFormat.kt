@@ -42,7 +42,7 @@ object BackupFormat {
     private val legacyActionCategories = mapOf("core" to "abs", "cardio" to "abs", "other" to "abs")
 
     fun parse(text: String): ParsedBackup {
-        if (text.length > 30_000_000) error("备份文件超过 30 MB 限制")
+        BackupTextSize.requireWithinLimit(text)
         val root = try { JsonParser.parseString(text).asJsonObject } catch (_: Exception) { error("文件不是有效的 JSON") }
         require(root.str("version") == "1.0") { "仅支持版本 1.0 的 FitNote 备份" }
         val data = root.obj("data") ?: error("备份缺少 data")
@@ -111,7 +111,15 @@ object BackupFormat {
                     .ifEmpty { tpl.obj("actionWeights")?.keySet()?.toList().orEmpty() }
                     .ifEmpty { tpl.arr("actions").mapNotNull { it.stringOrNull() }.orEmpty() }
                 val targetMap = tpl.obj("actionSets")
-                order.forEachIndexed { index, actionName ->
+                val removed = tpl.arr("fitnoteRemovedActions").mapNotNull { value ->
+                    value.takeIf { it.isJsonObject }?.asJsonObject?.let { item ->
+                        val name = item.str("name")
+                        if (name.isBlank()) null else name to (item.int("targetSets") ?: 0)
+                    }
+                }
+                val removedNames = removed.mapTo(mutableSetOf()) { it.first }
+                val activeOrder = order.filter { it !in removedNames }
+                activeOrder.forEachIndexed { index, actionName ->
                     val action = ensureAction(actionName, byName, actions)
                     if (action.archived) archived++
                     val targets = targetMap?.get(actionName)?.numberOrNull()?.toInt()
@@ -119,8 +127,23 @@ object BackupFormat {
                         ?: 0
                     dayActions += DayActionEntity(date, snapshotId, action.id, index, targets.coerceAtLeast(0))
                 }
+                removed.filter { it.first !in activeOrder }.forEachIndexed { index, (actionName, targetSets) ->
+                    val action = ensureAction(actionName, byName, actions)
+                    if (action.archived) archived++
+                    dayActions += DayActionEntity(
+                        date = date,
+                        templateId = snapshotId,
+                        actionId = action.id,
+                        position = activeOrder.size + index,
+                        targetSets = targetSets.coerceAtLeast(0),
+                        included = false
+                    )
+                }
             }
-            val primaryTemplate = snapshots.lastOrNull { it.date == date }
+            // Group entries belong to strength snapshots. A later aerobic snapshot on
+            // the same day must not turn restored strength sets into non-strength facts.
+            val primaryTemplate = snapshots.lastOrNull { it.date == date && !it.isAerobic }
+                ?: snapshots.lastOrNull { it.date == date }
             dayEntries?.entrySet()?.forEach { (actionName, rawEntries) ->
                 if (!rawEntries.isJsonArray) return@forEach
                 val action = ensureAction(actionName, byName, actions)
@@ -130,7 +153,6 @@ object BackupFormat {
                     val obj = value.asJsonObject
                     val entryId = obj.str("fitnoteId").ifBlank { "e:${date}:${hash(actionName)}:$index" }
                     val isPlaceholder = obj.bool("isPlaceholder")
-                    explicitStageCount += obj.arr("stages").size()
                     entries += EntryEntity(
                         id = entryId, date = date, templateId = primaryTemplate?.id, actionId = action.id,
                         position = index, type = normalizeType(obj.str("type")), isPlaceholder = isPlaceholder,
@@ -138,6 +160,7 @@ object BackupFormat {
                         updatedAt = obj.long("updatedAt") ?: session?.long("lastActiveAt") ?: 0
                     )
                     if (!isPlaceholder) {
+                        explicitStageCount += obj.arr("stages").size()
                         val parsedStages = parseStages(obj)
                         parsedStages.forEachIndexed { stageIndex, stage ->
                             stages += StageEntity("${entryId}:g:$stageIndex", entryId, stageIndex, stage.first, stage.second)
@@ -643,7 +666,10 @@ object BackupFormat {
             if (day.isRestDay) o.addProperty("isRestDay", true)
             val tplObj = JsonObject()
             snapshots.forEach { snapshot ->
-                val links = dayActions.filter { it.date == day.date && it.templateId == snapshot.id }.sortedBy { it.position }
+                val allLinks = dayActions
+                    .filter { it.date == day.date && it.templateId == snapshot.id }
+                    .sortedBy { it.position }
+                val links = allLinks.filter { it.included }
                 val weightsMap = JsonObject()
                 links.forEach { link ->
                     val action = actionMap[link.actionId] ?: return@forEach
@@ -662,6 +688,19 @@ object BackupFormat {
                     add("actionOrder", JsonArray().apply { links.forEach { actionMap[it.actionId]?.name?.let { name -> add(name) } } })
                     if (snapshot.isAerobic) add("actionWeights", JsonObject()) else add("actionWeights", weightsMap)
                     add("actionSets", JsonObject().apply { links.forEach { link -> actionMap[link.actionId]?.name?.let { addProperty(it, link.targetSets) } } })
+                    val removed = allLinks.filterNot { it.included }
+                    if (removed.isNotEmpty()) {
+                        add("fitnoteRemovedActions", JsonArray().apply {
+                            removed.forEach { link ->
+                                actionMap[link.actionId]?.name?.let { name ->
+                                    add(JsonObject().apply {
+                                        addProperty("name", name)
+                                        addProperty("targetSets", link.targetSets)
+                                    })
+                                }
+                            }
+                        })
+                    }
                     addProperty("totalWeight", if (snapshot.isAerobic) snapshot.aerobicMinutes ?: 0.0 else weightsMap.entrySet().sumOf { it.value.asDouble })
                 })
             }
@@ -688,8 +727,10 @@ object BackupFormat {
                             addProperty("createdAt", entry.createdAt)
                             addProperty("updatedAt", entry.updatedAt)
                             add("stages", JsonArray().apply {
-                                stagesByEntry[entry.id].orEmpty().sortedBy { it.position }.forEach { stage ->
-                                    add(JsonObject().apply { addProperty("reps", stage.reps); addProperty("weight", stage.weightKg) })
+                                if (!entry.isPlaceholder) {
+                                    stagesByEntry[entry.id].orEmpty().sortedBy { it.position }.forEach { stage ->
+                                        add(JsonObject().apply { addProperty("reps", stage.reps); addProperty("weight", stage.weightKg) })
+                                    }
                                 }
                             })
                         })
@@ -721,7 +762,7 @@ object BackupFormat {
             })
         }
         root.add("data", data)
-        return gson.toJson(root)
+        return gson.toJson(root).also { BackupTextSize.requireWithinLimit(it) }
     }
 
     private fun normalizeType(raw: String): String = when (raw.lowercase()) {

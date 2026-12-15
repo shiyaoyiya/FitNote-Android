@@ -18,7 +18,7 @@ interface FitNoteDao {
     fun observeDays(): Flow<List<DayEntity>>
     @Query("SELECT * FROM days WHERE date BETWEEN :start AND :end ORDER BY date")
     fun observeDaysInRange(start: String, end: String): Flow<List<DayEntity>>
-    @Query("SELECT * FROM day_templates ORDER BY date, position")
+    @Query("SELECT * FROM day_templates ORDER BY date, position, id")
     fun observeDayTemplates(): Flow<List<DayTemplateEntity>>
     @Query("SELECT * FROM day_actions ORDER BY date, position")
     fun observeDayActions(): Flow<List<DayActionEntity>>
@@ -81,7 +81,7 @@ interface FitNoteDao {
     suspend fun templateActions(): List<TemplateActionEntity>
     @Query("SELECT * FROM days ORDER BY date")
     suspend fun days(): List<DayEntity>
-    @Query("SELECT * FROM day_templates ORDER BY date, position")
+    @Query("SELECT * FROM day_templates ORDER BY date, position, id")
     suspend fun dayTemplates(): List<DayTemplateEntity>
     @Query("SELECT * FROM day_actions ORDER BY date, position")
     suspend fun dayActions(): List<DayActionEntity>
@@ -178,7 +178,21 @@ interface FitNoteDao {
     @Query("DELETE FROM entries") suspend fun clearEntries()
     @Query("DELETE FROM stages") suspend fun clearStages()
     @Query("DELETE FROM day_templates WHERE date=:date") suspend fun deleteDayTemplatesForDay(date: String)
+    @Query("DELETE FROM day_templates WHERE date=:date AND isAerobic=0")
+    suspend fun deleteStrengthDayTemplatesForDay(date: String)
     @Query("DELETE FROM day_actions WHERE date=:date") suspend fun deleteDayActionsForDay(date: String)
+    @Query("DELETE FROM day_actions WHERE date=:date AND templateId IN " +
+        "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1)")
+    suspend fun deleteDayActionsForAerobicTemplates(date: String)
+    @Query("DELETE FROM day_templates WHERE date=:date AND isAerobic=1")
+    suspend fun deleteAerobicDayTemplatesForDay(date: String)
+    @Query("DELETE FROM stages WHERE entryId IN " +
+        "(SELECT id FROM entries WHERE date=:date AND templateId IN " +
+        "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1))")
+    suspend fun deleteStagesForAerobicTemplates(date: String)
+    @Query("DELETE FROM entries WHERE date=:date AND templateId IN " +
+        "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1)")
+    suspend fun deleteEntriesForAerobicTemplates(date: String)
     @Query("DELETE FROM days WHERE date=:date") suspend fun deleteDay(date: String)
     @Query("DELETE FROM template_actions WHERE templateId=:templateId") suspend fun deleteTemplateActions(templateId: String)
     @Query("DELETE FROM body_profile") suspend fun clearProfile()
