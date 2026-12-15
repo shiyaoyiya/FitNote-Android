@@ -39,7 +39,9 @@ import com.fitnote.app.domain.AnnualDay
 import com.fitnote.app.domain.AnnualDayKind
 import com.fitnote.app.domain.AnnualMonth
 import com.fitnote.app.domain.AnnualOverviewCalculator
+import com.fitnote.app.domain.CalendarTrainingOverviewCalculator
 import com.fitnote.app.domain.SessionState
+import com.fitnote.app.domain.WeekVolumeSummary
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -124,6 +126,16 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
     var month by remember { mutableStateOf(YearMonth.now()) }
     var year by remember { mutableIntStateOf(LocalDate.now().year) }
     var managedDate by remember { mutableStateOf<String?>(null) }
+    val trainingOverview = remember(entries, stages, actions, days, snapshots) {
+        CalendarTrainingOverviewCalculator.calculate(
+            entries = entries,
+            stages = stages,
+            actions = actions,
+            days = days,
+            dayTemplates = snapshots,
+            referenceDate = LocalDate.now()
+        )
+    }
     val moveYear: (Int) -> Unit = { delta -> year = (year + delta).coerceIn(1, 9998) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练日历", if (yearMode) "$year 年" else "${month.year} 年 ${month.monthValue} 月", action = {
@@ -163,13 +175,37 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
                 TextButton(onClick = { month = YearMonth.now() }) { Text("回到本月") }
                 TextButton(onClick = { month = month.plusMonths(1) }) { Text("下月") }
             }
-            MonthGrid(
-                month = month,
-                days = days,
-                snapshots = snapshots,
-                onPick = { date -> nav.navigate("day/$date") },
-                onManage = { date -> managedDate = date }
-            )
+            WeekVolumeCard(trainingOverview.currentWeek)
+            val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("calendar-month-pager")
+                    .pointerInput(month, swipeThreshold) {
+                        var horizontalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { horizontalDrag = 0f },
+                            onDragCancel = { horizontalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount -> horizontalDrag += dragAmount },
+                            onDragEnd = {
+                                when {
+                                    horizontalDrag <= -swipeThreshold -> month = month.plusMonths(1)
+                                    horizontalDrag >= swipeThreshold -> month = month.minusMonths(1)
+                                }
+                                horizontalDrag = 0f
+                            }
+                        )
+                    }
+            ) {
+                MonthGrid(
+                    month = month,
+                    days = days,
+                    snapshots = snapshots,
+                    dailyVolumeKg = trainingOverview.dailyVolumeKg,
+                    onPick = { date -> nav.navigate("day/$date") },
+                    onManage = { date -> managedDate = date }
+                )
+            }
         }
     }
     managedDate?.let { date ->
@@ -184,10 +220,64 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
 }
 
 @Composable
+private fun WeekVolumeCard(summary: WeekVolumeSummary) {
+    val differenceColor = when {
+        summary.differenceKg > 0 -> MaterialTheme.colorScheme.primary
+        summary.differenceKg < 0 -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val signedDifference = when {
+        summary.differenceKg > 0 -> "+${formatNumber(summary.differenceKg)} kg"
+        else -> "${formatNumber(summary.differenceKg)} kg"
+    }
+    val percent = summary.percentChange?.let { value ->
+        val signed = if (value > 0) "+${formatNumber(value)}%" else "${formatNumber(value)}%"
+        "（$signed）"
+    }.orEmpty()
+    Panel(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("weekly-volume-card")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("本周容量", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "${formatNumber(summary.currentWeekKg)} kg",
+                    modifier = Modifier.testTag("weekly-current-volume"),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    "上周 ${formatNumber(summary.previousWeekKg)} kg",
+                    modifier = Modifier.testTag("weekly-previous-volume"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "较上周 $signedDifference$percent",
+                    modifier = Modifier.testTag("weekly-volume-change"),
+                    color = differenceColor,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Text(
+            "${summary.start} 至 ${summary.endExclusive.minusDays(1)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun MonthGrid(
     month: YearMonth,
     days: List<DayEntity>,
     snapshots: List<DayTemplateEntity>,
+    dailyVolumeKg: Map<String, Double>,
     onPick: (String) -> Unit,
     onManage: (String) -> Unit
 ) {
@@ -210,6 +300,8 @@ private fun MonthGrid(
                         val aerobic = dateSnapshots.firstOrNull { it.isAerobic }
                         val strength = dateSnapshots.firstOrNull { !it.isAerobic }
                         val isRest = fact?.isRestDay == true
+                        val volume = dailyVolumeKg[date.toString()]?.takeUnless { isRest }
+                        val volumeText = volume?.let { "${formatNumber(it)}kg" }
                         val color = when {
                             isRest -> colorFromHex(fact.color, MaterialTheme.colorScheme.tertiary)
                             strength != null -> colorFromHex(strength.color)
@@ -229,14 +321,17 @@ private fun MonthGrid(
                                 "休息日",
                                 fact.restReason
                             ).filter { it.isNotBlank() }.joinToString(" ")
-                            strength != null && aerobic != null -> "力量和有氧训练"
-                            strength != null -> "力量训练 ${strength.name}"
+                            strength != null && aerobic != null -> "力量和有氧训练" +
+                                (volume?.let { " 容量 ${formatNumber(it)} kg" } ?: "")
+                            strength != null -> "力量训练 ${strength.name}" +
+                                (volume?.let { " 容量 ${formatNumber(it)} kg" } ?: "")
+                            volume != null -> "力量训练 容量 ${formatNumber(volume)} kg"
                             aerobic != null -> "有氧训练 ${aerobic.name} ${formatNumber(aerobic.aerobicMinutes ?: 0.0)} 分钟"
                             fact != null -> "有记录"
                             else -> "没有记录"
                         }
                         Surface(
-                            Modifier.weight(1f).height(52.dp)
+                            Modifier.weight(1f).height(64.dp)
                                 .testTag("calendar-day-$date")
                                 .semantics { contentDescription = "$date $description" }
                                 .combinedClickable(
@@ -247,7 +342,7 @@ private fun MonthGrid(
                             color = color.copy(alpha = if (fact != null || dateSnapshots.isNotEmpty()) .30f else .62f),
                             tonalElevation = if (date == LocalDate.now()) 4.dp else 0.dp
                         ) {
-                            Column(Modifier.padding(5.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.padding(horizontal = 3.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         dayNumber.toString(),
@@ -272,9 +367,18 @@ private fun MonthGrid(
                                         color = if (isRest) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
+                                if (volumeText != null) {
+                                    Text(
+                                        volumeText,
+                                        modifier = Modifier.testTag("calendar-volume-${date}"),
+                                        fontSize = 8.sp,
+                                        maxLines = 1,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
-                    } else Spacer(Modifier.weight(1f).height(52.dp))
+                    } else Spacer(Modifier.weight(1f).height(64.dp))
                 }
             }
         }
