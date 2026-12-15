@@ -84,7 +84,7 @@ class DeviceTrainingCsvServiceTest {
 
             assertEquals(
                 TrainingCsvExporter.HEADER + "\n" +
-                    "2026-12-14,慢跑,（有氧）,-,0,-\n" +
+                    "2026-12-14,慢跑,（有氧）,-,30,-\n" +
                     "2026-12-15,\"胸,背\",卧推,2,1120,22\n" +
                     "2026-12-15,\"胸,背\",\"单臂,划船\",1,180,6",
                 document.text

@@ -209,6 +209,44 @@ class RoomTemplateCommunityOperations(
     override fun favorites(serverUrl: String, userId: String): List<CommunityFavorite> =
         if (userId.isBlank()) emptyList() else favoriteStore.read(normalizeServer(serverUrl), userId)
 
+    override suspend fun refreshFavorites(
+        serverUrl: String,
+        accessToken: String,
+        userId: String,
+        timeoutMillis: Int
+    ): ApiResult<List<CommunityFavorite>> {
+        if (accessToken.isBlank() || userId.isBlank()) {
+            return ApiResult.Failure(ApiFailureKind.UNAUTHORIZED, "登录后才能查看收藏")
+        }
+        val source = normalizeServer(serverUrl)
+        val templates = mutableListOf<SquareTemplate>()
+        var pageNumber = 1
+        var expectedTotal = Long.MAX_VALUE
+        while (templates.size.toLong() < expectedTotal && pageNumber <= MAX_FAVORITE_PAGES) {
+            when (val result = api.collections(
+                source, pageNumber, FAVORITE_PAGE_SIZE, accessToken, timeoutMillis
+            )) {
+                is ApiResult.Failure -> return result
+                is ApiResult.Success -> {
+                    expectedTotal = result.value.total.coerceAtLeast(0)
+                    val unique = result.value.templates.filter { row ->
+                        templates.none { it.id == row.id }
+                    }
+                    templates += unique
+                    if (result.value.templates.isEmpty() || unique.isEmpty() ||
+                        templates.size.toLong() >= expectedTotal
+                    ) break
+                    pageNumber++
+                }
+            }
+        }
+        val favorites = templates.map {
+            CommunityFavorite(source, userId, it, now())
+        }
+        favoriteStore.replace(source, userId, favorites)
+        return ApiResult.Success(favorites)
+    }
+
     override fun recordAuthoritativeDetail(
         serverUrl: String,
         userId: String,
@@ -315,6 +353,8 @@ class RoomTemplateCommunityOperations(
 
     private companion object {
         const val TIMEOUT_MILLIS = 10_000
+        const val FAVORITE_PAGE_SIZE = 100
+        const val MAX_FAVORITE_PAGES = 1_000
     }
 }
 

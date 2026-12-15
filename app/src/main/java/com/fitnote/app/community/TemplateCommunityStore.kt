@@ -8,6 +8,10 @@ interface TemplateFavoriteStore {
     fun read(serverUrl: String, userId: String): List<CommunityFavorite>
     fun upsert(favorite: CommunityFavorite)
     fun remove(serverUrl: String, userId: String, templateId: Long)
+    fun replace(serverUrl: String, userId: String, favorites: List<CommunityFavorite>) {
+        read(serverUrl, userId).forEach { remove(serverUrl, userId, it.template.id) }
+        favorites.forEach(::upsert)
+    }
 }
 
 interface TemplateImportLinkStore {

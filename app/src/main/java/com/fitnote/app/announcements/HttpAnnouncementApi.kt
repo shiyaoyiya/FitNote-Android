@@ -179,25 +179,8 @@ class HttpAnnouncementApi(
             ?.let { runCatching { it.asLong }.getOrNull() }
             ?.takeIf { it > 0 }
 
-    private fun failureFor(error: Throwable): ApiResult.Failure {
-        val causes = generateSequence(error) { it.cause }.toList()
-        return when {
-            causes.any { it is SocketTimeoutException } ->
-                failure(ApiFailureKind.TIMEOUT, "连接服务器超时，请检查网络或地址")
-            causes.any { it is UnknownHostException } ->
-                failure(ApiFailureKind.NETWORK, "无法解析服务器主机名")
-            causes.any { it is SSLException } ->
-                failure(ApiFailureKind.NETWORK, "安全连接失败，请检查 HTTPS 证书")
-            causes.any { it is ConnectException } ->
-                failure(ApiFailureKind.NETWORK, "无法连接服务器，请检查地址、端口和服务状态")
-            causes.any { it is java.net.MalformedURLException || it is IllegalArgumentException } ->
-                failure(ApiFailureKind.INVALID_ADDRESS, "服务器地址无效")
-            else -> failure(
-                ApiFailureKind.NETWORK,
-                error.message?.takeIf { it.isNotBlank() } ?: "网络请求失败"
-            )
-        }
-    }
+    private fun failureFor(error: Throwable): ApiResult.Failure =
+        com.fitnote.app.account.HttpFailureClassifier.classify(error)
 
     private fun failure(
         kind: ApiFailureKind,

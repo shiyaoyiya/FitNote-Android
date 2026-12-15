@@ -241,6 +241,36 @@ class TemplateSquareController(
         openDetail(detail.summary.id)
     }
 
+    /**
+     * Replaces the local fallback cache with the complete server-confirmed favorite list.
+     * Responses from a previous account or server are ignored.
+     */
+    suspend fun refreshFavorites() {
+        val token = bearerToken ?: return
+        val signedInUserId = userId ?: return
+        val operations = community ?: return
+        val sourceAtStart = serverUrl
+        val generation = communityGeneration
+        when (val result = operations.refreshFavorites(
+            sourceAtStart, token, signedInUserId, timeoutMillis
+        )) {
+            is ApiResult.Success -> {
+                if (generation != communityGeneration || sourceAtStart != serverUrl ||
+                    signedInUserId != userId || token != bearerToken
+                ) return
+                _state.value = _state.value.copy(
+                    favorites = result.value.sortedByDescending { it.confirmedAtMillis },
+                    collectionError = null
+                )
+            }
+
+            is ApiResult.Failure -> {
+                if (generation != communityGeneration) return
+                _state.value = _state.value.copy(collectionError = result.message)
+            }
+        }
+    }
+
     fun closeDetail() {
         detailGeneration++
         _state.value = _state.value.copy(

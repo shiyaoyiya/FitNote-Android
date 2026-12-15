@@ -40,7 +40,10 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         if (started) return
         started = true
-        viewModelScope.launch { controller.load() }
+        viewModelScope.launch {
+            controller.load()
+            controller.refreshFavorites()
+        }
     }
 
     fun bindAccount(accountServerUrl: String, session: SessionState) {
@@ -61,10 +64,14 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
         if (serverChanged) {
             _sourceServer.value = targetServer
             controller.updateSource(targetServer, accessToken, userId)
-            if (started) viewModelScope.launch { controller.load() }
+            if (started) viewModelScope.launch {
+                controller.load()
+                controller.refreshFavorites()
+            }
         } else if (accountServerUrl == currentServer) {
             // The same server can gain/lose a session without refetching the public list.
             controller.updateSource(currentServer, accessToken, userId)
+            viewModelScope.launch { controller.refreshFavorites() }
         }
     }
 

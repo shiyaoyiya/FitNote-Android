@@ -193,25 +193,13 @@ class HttpNotificationApi(
         )
     }
 
-    private fun failureFor(error: Throwable): ApiResult.Failure {
-        val causes = generateSequence(error) { it.cause }.toList()
-        val kind = when {
-            causes.any { it is SocketTimeoutException } -> ApiFailureKind.TIMEOUT
-            causes.any { it is UnknownHostException || it is ConnectException || it is SSLException } ->
-                ApiFailureKind.NETWORK
-            causes.any { it is java.net.MalformedURLException || it is IllegalArgumentException } ->
-                ApiFailureKind.INVALID_ADDRESS
-            else -> ApiFailureKind.NETWORK
-        }
-        return ApiResult.Failure(
-            kind,
-            when (kind) {
-                ApiFailureKind.TIMEOUT -> "连接服务器超时，请检查网络后重试"
-                ApiFailureKind.INVALID_ADDRESS -> "服务器地址无效"
-                else -> error.message?.takeIf { it.isNotBlank() } ?: "网络请求失败"
-            }
+    private fun failureFor(error: Throwable): ApiResult.Failure =
+        com.fitnote.app.account.HttpFailureClassifier.classify(
+            error,
+            com.fitnote.app.account.HttpFailureMessages(
+                timeout = "连接服务器超时，请检查网络后重试"
+            )
         )
-    }
 
     private fun invalid(message: String, status: Int? = null) =
         ApiResult.Failure(ApiFailureKind.INVALID_RESPONSE, message, status)

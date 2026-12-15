@@ -363,22 +363,10 @@ class HttpCloudBackupApi(
 
     private fun failureFor(error: Throwable): ApiResult.Failure {
         val causes = generateSequence(error) { it.cause }.toList()
-        return when {
-            causes.any { it is SocketTimeoutException } ->
-                failure(ApiFailureKind.TIMEOUT, "连接服务器超时，请检查网络或地址")
-            causes.any { it is UnknownHostException } ->
-                failure(ApiFailureKind.NETWORK, "无法解析服务器主机名")
-            causes.any { it is SSLException } ->
-                failure(ApiFailureKind.NETWORK, "安全连接失败，请检查 HTTPS 证书")
-            causes.any { it is ConnectException } ->
-                failure(ApiFailureKind.NETWORK, "无法连接服务器，请检查地址、端口和服务状态")
-            causes.any { it is java.net.MalformedURLException || it is IllegalArgumentException } ->
-                failure(ApiFailureKind.INVALID_ADDRESS, "服务器地址无效")
-            causes.any { it.message?.contains("安全大小限制") == true } ->
-                failure(ApiFailureKind.INVALID_RESPONSE, "云端备份超过安全下载大小限制")
-            else ->
-                failure(ApiFailureKind.NETWORK, error.message?.takeIf { it.isNotBlank() } ?: "网络请求失败")
+        if (causes.any { it.message?.contains("安全大小限制") == true }) {
+            return failure(ApiFailureKind.INVALID_RESPONSE, "云端备份超过安全下载大小限制")
         }
+        return com.fitnote.app.account.HttpFailureClassifier.classify(error)
     }
 
     private fun failure(kind: ApiFailureKind, message: String, status: Int? = null) =

@@ -184,21 +184,16 @@ class HttpFeedbackApi(
         )
     }
 
-    private fun failureFor(error: Throwable): ApiResult.Failure {
-        val causes = generateSequence(error) { it.cause }.toList()
-        return when {
-            causes.any { it is SocketTimeoutException } ->
-                ApiResult.Failure(ApiFailureKind.TIMEOUT, "请求服务器超时，请检查网络后重试")
-            causes.any { it is UnknownHostException || it is SSLException || it is ConnectException } ->
-                ApiResult.Failure(ApiFailureKind.NETWORK, "网络不可用，无法连接服务器")
-            causes.any { it is java.net.MalformedURLException || it is IllegalArgumentException } ->
-                ApiResult.Failure(ApiFailureKind.INVALID_ADDRESS, "服务器地址无效")
-            else -> ApiResult.Failure(
-                ApiFailureKind.NETWORK,
-                error.message?.takeIf { it.isNotBlank() } ?: "网络请求失败"
+    private fun failureFor(error: Throwable): ApiResult.Failure =
+        com.fitnote.app.account.HttpFailureClassifier.classify(
+            error,
+            com.fitnote.app.account.HttpFailureMessages(
+                timeout = "请求服务器超时，请检查网络后重试",
+                unknownHost = "网络不可用，无法连接服务器",
+                tls = "网络不可用，无法连接服务器",
+                connect = "网络不可用，无法连接服务器"
             )
-        }
-    }
+        )
 
     private fun primitiveLong(element: JsonElement?): Long? = runCatching {
         if (element == null || element.isJsonNull || !element.isJsonPrimitive) null
