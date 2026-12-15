@@ -65,7 +65,8 @@ data class DayActionEntity(
     val templateId: String,
     val actionId: String,
     val position: Int,
-    val targetSets: Int
+    val targetSets: Int,
+    @ColumnInfo(defaultValue = "1") val included: Boolean = true
 )
 
 @Entity(tableName = "entries")
