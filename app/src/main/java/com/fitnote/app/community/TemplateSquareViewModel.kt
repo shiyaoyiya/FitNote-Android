@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.fitnote.app.account.AccountUrl
 import com.fitnote.app.account.AndroidAccountSettingsStore
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.data.AppDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,10 +19,18 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
     private val _sourceServer = MutableStateFlow(initialServer)
     val sourceServer: StateFlow<String> = _sourceServer.asStateFlow()
 
+    private val api = HttpTemplateSquareApi()
+    private val community = RoomTemplateCommunityOperations(
+        api = api,
+        db = AppDatabase.get(app),
+        favoriteStore = AndroidTemplateFavoriteStore(app),
+        importLinks = AndroidTemplateImportLinkStore(app)
+    )
     private val controller = TemplateSquareController(
-        api = HttpTemplateSquareApi(),
+        api = api,
         cache = AndroidTemplateSquareCache(app),
-        serverUrl = initialServer
+        serverUrl = initialServer,
+        community = community
     )
     private var started = false
     private var observedAccountServer: String? = null
@@ -44,13 +53,18 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
             ?.session
             ?.takeIf { it.serverUrl == targetServer && accountServerUrl == targetServer }
             ?.accessToken
+        val userId = (session as? SessionState.Authenticated)
+            ?.session
+            ?.takeIf { it.serverUrl == targetServer && accountServerUrl == targetServer }
+            ?.user
+            ?.let { it.id?.takeIf(String::isNotBlank) ?: it.username.takeIf(String::isNotBlank) }
         if (serverChanged) {
             _sourceServer.value = targetServer
-            controller.updateSource(targetServer, accessToken)
+            controller.updateSource(targetServer, accessToken, userId)
             if (started) viewModelScope.launch { controller.load() }
         } else if (accountServerUrl == currentServer) {
             // The same server can gain/lose a session without refetching the public list.
-            controller.updateSource(currentServer, accessToken)
+            controller.updateSource(currentServer, accessToken, userId)
         }
     }
 
@@ -63,4 +77,9 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
     fun openDetail(id: Long) = viewModelScope.launch { controller.openDetail(id) }
     fun retryDetail() = viewModelScope.launch { controller.retryDetail() }
     fun closeDetail() = controller.closeDetail()
+    fun requestImport() = viewModelScope.launch { controller.requestImport() }
+    fun confirmImport() = viewModelScope.launch { controller.confirmImport() }
+    fun cancelImport() = controller.cancelImport()
+    fun clearImportMessage() = controller.clearImportMessage()
+    fun toggleCollection() = viewModelScope.launch { controller.toggleCollection() }
 }

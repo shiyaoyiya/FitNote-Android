@@ -23,7 +23,7 @@ import javax.net.ssl.SSLException
  */
 class HttpTemplateSquareApi(
     private val transport: AccountTransport = UrlConnectionAccountTransport()
-) : TemplateSquareApi {
+) : TemplateSquareApi, TemplateCommunityApi {
     override suspend fun list(
         serverUrl: String,
         query: SquareQuery,
@@ -90,15 +90,87 @@ class HttpTemplateSquareApi(
         }
     }
 
+    override suspend fun download(
+        serverUrl: String,
+        id: Long,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<String> {
+        if (id <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "模板编号无效")
+        if (bearerToken.isBlank()) {
+            return failure(ApiFailureKind.UNAUTHORIZED, "请先登录后再下载模板")
+        }
+        val url = "${serverUrl.trimEnd('/')}/api/template/square/$id/download"
+        return when (val result = envelope(url, timeoutMillis, bearerToken)) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> {
+                val data = result.value.data
+                val payload = when {
+                    data == null || data.isJsonNull -> null
+                    data.isJsonPrimitive && data.asJsonPrimitive.isString -> data.asString
+                    data.isJsonObject || data.isJsonArray -> data.toString()
+                    else -> null
+                }
+                if (payload.isNullOrBlank()) {
+                    failure(ApiFailureKind.INVALID_RESPONSE, "服务器未返回可导入的模板数据")
+                } else {
+                    ApiResult.Success(payload)
+                }
+            }
+        }
+    }
+
+    override suspend fun collect(
+        serverUrl: String,
+        id: Long,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = mutateCollection(
+        serverUrl, id, bearerToken, timeoutMillis, collect = true
+    )
+
+    override suspend fun uncollect(
+        serverUrl: String,
+        id: Long,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = mutateCollection(
+        serverUrl, id, bearerToken, timeoutMillis, collect = false
+    )
+
+    private suspend fun mutateCollection(
+        serverUrl: String,
+        id: Long,
+        bearerToken: String,
+        timeoutMillis: Int,
+        collect: Boolean
+    ): ApiResult<Unit> {
+        if (id <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "模板编号无效")
+        if (bearerToken.isBlank()) {
+            return failure(ApiFailureKind.UNAUTHORIZED, "请先登录后再管理收藏")
+        }
+        val result = envelope(
+            url = "${serverUrl.trimEnd('/')}/api/template/collect/$id",
+            timeoutMillis = timeoutMillis,
+            bearerToken = bearerToken,
+            method = if (collect) "POST" else "DELETE"
+        )
+        return when (result) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> ApiResult.Success(Unit)
+        }
+    }
+
     private suspend fun envelope(
         url: String,
         timeoutMillis: Int,
-        bearerToken: String? = null
+        bearerToken: String? = null,
+        method: String = "GET"
     ): ApiResult<Envelope> {
         val response = try {
             transport.execute(
                 AccountHttpRequest(
-                    method = "GET",
+                    method = method,
                     url = url,
                     bearerToken = bearerToken,
                     timeoutMillis = timeoutMillis.coerceAtLeast(1)
@@ -211,7 +283,8 @@ class HttpTemplateSquareApi(
                 summary = summary,
                 actions = actions,
                 totalSets = if (summary.totalSets > 0) summary.totalSets else actionSetTotal,
-                collected = root.boolean("collected") ?: false
+                collected = root.boolean("collected") ?: false,
+                templateData = rawTemplateData.orEmpty()
             )
         )
     }
