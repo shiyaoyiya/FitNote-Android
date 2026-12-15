@@ -17,10 +17,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -439,11 +441,38 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+    var showTextImport by remember(date) { mutableStateOf(false) }
     val day = days.firstOrNull { it.date == date }
     val snaps = snapshots.filter { it.date == date }
+    val hasCopyableFacts = entries.any { entry ->
+        entry.date == date && !entry.isPlaceholder &&
+            stages.any { it.entryId == entry.id && it.reps > 0 && it.weightKg.isFinite() }
+    }
+    if (showTextImport) {
+        TrainingTextImportDialog(vm = vm, date = date, onDismiss = { showTextImport = false })
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle(date, day?.let { stateLabel(vm.resolve(date, it).state) } ?: "无记录", action = { TextButton(onClick = { nav.navigate("workout/$date") }) { Text("录入 / 编辑") } })
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        vm.copyTrainingText(date) { text ->
+                            if (text != null) clipboard.setText(AnnotatedString(text))
+                        }
+                    },
+                    enabled = hasCopyableFacts,
+                    modifier = Modifier.weight(1f).testTag("training-text-copy")
+                ) { Text("复制训练文本") }
+                Button(
+                    onClick = { showTextImport = true },
+                    modifier = Modifier.weight(1f).testTag("training-text-open-import")
+                ) { Text("导入文本") }
+            }
             if (day?.isRestDay == true) Panel {
                 Text("主动休息日", fontWeight = FontWeight.Bold)
                 if (day.restReason.isNotBlank()) Text("休息理由：${day.restReason}")
