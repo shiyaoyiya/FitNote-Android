@@ -48,7 +48,8 @@ import java.time.YearMonth
 internal fun HomeQuickWeightCard(
     vm: FitNoteViewModel,
     weights: List<WeightRecordEntity>,
-    today: LocalDate = LocalDate.now()
+    today: LocalDate = LocalDate.now(),
+    onOpenBody: (() -> Unit)? = null
 ) {
     val todayKey = today.toString()
     val todayRecord = weights.firstOrNull { it.date == todayKey }
@@ -102,6 +103,12 @@ internal fun HomeQuickWeightCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
+        }
+        if (onOpenBody != null) {
+            TextButton(
+                onClick = onOpenBody,
+                modifier = Modifier.testTag("home-open-weight")
+            ) { Text("打开身体数据") }
         }
     }
 }
