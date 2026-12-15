@@ -434,15 +434,21 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     val scroll = rememberScrollState()
     val day = days.firstOrNull { it.date == date }
     val snapshot = snapshots.firstOrNull { it.date == date }
+    val today = LocalDate.now().toString()
+    val resolution = vm.resolve(date, day)
+    val validSets = entries.count { entry ->
+        entry.date == date && !entry.isPlaceholder && stages.any { it.entryId == entry.id }
+    }
     var complexActionId by remember { mutableStateOf<String?>(null) }
     var editingEntryId by remember { mutableStateOf<String?>(null) }
+    var confirmFinish by remember(date) { mutableStateOf(false) }
     LaunchedEffect(draft?.scrollOffset) { draft?.scrollOffset?.let { if (it > 0) scroll.scrollTo(it) } }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { nav.popBackStack() }) { Text("返回") }
             Column(Modifier.weight(1f)) {
                 Text(snapshot?.name ?: "安排训练", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("$date · ${stateLabel(vm.resolve(date, day).state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("$date · ${stateLabel(resolution.state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if (snapshot == null) {
@@ -456,6 +462,26 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             return@Column
         }
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (date == today && validSets > 0 && resolution.state in setOf(SessionState.ACTIVE, SessionState.COMPLETED)) {
+                Panel(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (resolution.state == SessionState.ACTIVE) "训练进行中" else "本次训练已完成", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (resolution.state == SessionState.ACTIVE) "可手动结束；静默 ${settings.idleMinutes} 分钟后也会自动完成。"
+                                else "继续录入、修改或删除有效组会重新进入训练中。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            onClick = { confirmFinish = true },
+                            enabled = resolution.state == SessionState.ACTIVE,
+                            modifier = Modifier.testTag("finish-training")
+                        ) { Text(if (resolution.state == SessionState.ACTIVE) "结束训练" else "已结束") }
+                    }
+                }
+            }
             RestTimerPanel(vm)
             val planned = dayActions.filter { it.date == date && it.templateId == snapshot.id }.sortedBy { it.position }
             val extra = entries.filter { it.date == date && planned.none { p -> p.actionId == it.actionId } }.map { it.actionId }.distinct()
@@ -496,6 +522,23 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             }
             Spacer(Modifier.height(80.dp))
         }
+    }
+    if (confirmFinish) {
+        AlertDialog(
+            onDismissRequest = { confirmFinish = false },
+            title = { Text("结束今天的训练？") },
+            text = { Text("结束后训练状态立即变为“已完成”；再录入、修改或删除有效组会重新进入训练中。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmFinish = false
+                        vm.finishTraining(date)
+                    },
+                    modifier = Modifier.testTag("confirm-finish-training")
+                ) { Text("确认结束") }
+            },
+            dismissButton = { TextButton(onClick = { confirmFinish = false }) { Text("取消") } }
+        )
     }
     if (complexActionId != null) {
         val actionId = complexActionId!!

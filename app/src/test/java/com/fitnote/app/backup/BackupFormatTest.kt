@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.fitnote.app.data.CategoryService
+import com.fitnote.app.data.TrainingPreferencesEntity
 import com.fitnote.app.data.WeightRecordEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -171,6 +172,27 @@ class BackupFormatTest {
         val text = """{"version":"1.0","data":{"fitness_user_profile":"{\"gender\":\"male\",\"birthDate\":\"1990-01\",\"height\":175,\"weight\":70}"}}"""
         val profile = requireNotNull(BackupFormat.parse(text).profile)
         assertEquals(1.2, profile.activityFactor, 0.0)
+    }
+
+    @Test fun `native idle thresholds including fifteen minutes survive canonical round trip`() {
+        listOf(15, 30, 60, 90, 120).forEach { minutes ->
+            val exported = BackupFormat.export(
+                actions = emptyList(), templates = emptyList(), templateActions = emptyList(),
+                days = emptyList(), dayTemplates = emptyList(), dayActions = emptyList(),
+                entries = emptyList(), stages = emptyList(), profile = null,
+                weights = emptyList(), anniversaries = emptyList(),
+                preferences = TrainingPreferencesEntity(idleMinutes = minutes)
+            )
+            assertEquals(minutes, BackupFormat.parse(exported).preferences?.idleMinutes)
+        }
+        val originalWithoutThreshold = BackupFormat.parse(
+            """{"version":"1.0","data":{"fitness_day_settings":{"autoFillData":true}}}"""
+        )
+        assertEquals(15, originalWithoutThreshold.preferences?.idleMinutes)
+        val originalWithInvalidThreshold = BackupFormat.parse(
+            """{"version":"1.0","data":{"fitness_day_settings":{"idleMinutes":45}}}"""
+        )
+        assertEquals(15, originalWithInvalidThreshold.preferences?.idleMinutes)
     }
 
     @Test fun `supported original documents become native facts and survive canonical round trip`() {

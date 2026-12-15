@@ -3,6 +3,7 @@ package com.fitnote.app.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,12 +13,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.domain.TrainingRules
 import java.time.LocalDate
 
 @Composable
@@ -85,11 +88,12 @@ private fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
         SwitchRow("气泡填充", settings.bubbleFill) { v -> vm.updateSettings { it.copy(bubbleFill = v) } }
         SwitchRow("液态玻璃", settings.liquidGlassEnabled) { v -> vm.updateSettings { it.copy(liquidGlassEnabled = v) } }
         Text("静默结束阈值", fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(30, 60, 90, 120).forEach { minutes ->
+        Text("超过该时间没有新录入会自动完成，默认 15 分钟。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TrainingRules.ALLOWED_IDLE_MINUTES.forEach { minutes ->
                 FilterChip(settings.idleMinutes == minutes, {
                     vm.updateSettings { it.copy(idleMinutes = minutes) }
-                }, label = { Text("$minutes 分钟") })
+                }, label = { Text("$minutes 分钟") }, modifier = Modifier.testTag("idle-minutes-$minutes"))
             }
         }
     }

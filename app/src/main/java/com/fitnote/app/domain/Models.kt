@@ -80,5 +80,5 @@ data class ThemeSettings(
     val partBaselines: String = "",
     val bubbleFill: Boolean = true,
     val liquidGlassEnabled: Boolean = false,
-    val idleMinutes: Int = 90
+    val idleMinutes: Int = TrainingRules.DEFAULT_IDLE_MINUTES
 )

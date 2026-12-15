@@ -302,42 +302,108 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         dao.putDay((existing ?: DayEntity(date)).copy(isRestDay = rest, color = if (rest) existing?.color.orEmpty() else existing?.color.orEmpty()))
     }
 
+    fun finishTraining(date: String = today()) = viewModelScope.launch(Dispatchers.IO) {
+        if (date != today()) {
+            notify("只能结束今天的训练")
+            return@launch
+        }
+        val now = System.currentTimeMillis()
+        var finishedDay: DayEntity? = null
+        var reason: String? = null
+        db.withTransaction {
+            val existing = dao.days().firstOrNull { it.date == date }
+            if (existing == null) {
+                reason = "尚无有效组，不能结束训练"
+                return@withTransaction
+            }
+            val facts = databaseSessionFacts(existing)
+            when (TrainingRules.resolveSession(facts, now, idleMinutes = configuredIdleMinutes()).state) {
+                SessionState.ACTIVE -> {
+                    val updated = existing.copy(
+                        startedAt = existing.startedAt ?: now,
+                        finishedAt = now
+                    )
+                    dao.putDay(updated)
+                    finishedDay = updated
+                }
+                SessionState.COMPLETED -> reason = "本次训练已完成"
+                SessionState.REST -> reason = "休息日无需结束训练"
+                SessionState.TODO -> reason = "尚无有效组，不能结束训练"
+            }
+        }
+        val day = finishedDay
+        if (day == null) {
+            notify(reason ?: "无法结束训练")
+            return@launch
+        }
+        val key = "${date}:${day.startedAt ?: now}:manual"
+        if (dao.backupRecords().none { it.sessionKey == key && it.success }) {
+            gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
+        }
+        notify("训练已结束")
+    }
+
     fun saveEntry(date: String, actionId: String, type: SetType, inputStages: List<Pair<Int, Double>>, editingId: String? = null) =
         viewModelScope.launch(Dispatchers.IO) {
             val validStages = inputStages.filter { it.first > 0 && it.second.isFinite() }
             if (validStages.isEmpty()) { if (editingId != null) deleteEntryInternal(editingId); return@launch }
             val now = System.currentTimeMillis()
-            val existingEntry = editingId?.let { id -> entries.value.firstOrNull { it.id == id } }
-            val day = days.value.firstOrNull { it.date == date } ?: DayEntity(date)
-            val snapshot = dayTemplates.value.firstOrNull { it.date == date }?.id ?: existingEntry?.templateId
-            val entryId = existingEntry?.id ?: "u:${UUID.randomUUID()}"
-            val position = existingEntry?.position ?: (entries.value.filter { it.date == date && it.actionId == actionId }.maxOfOrNull { it.position }?.plus(1) ?: 0)
+            val isToday = date == today()
             db.withTransaction {
+                val existingEntry = editingId?.let { id -> dao.entries().firstOrNull { it.id == id } }
+                val storedDay = dao.days().firstOrNull { it.date == date }
+                val day = storedDay ?: DayEntity(date)
+                val snapshot = dao.dayTemplates().firstOrNull { it.date == date }?.id ?: existingEntry?.templateId
+                val entryId = existingEntry?.id ?: "u:${UUID.randomUUID()}"
+                val position = existingEntry?.position
+                    ?: (dao.entries().filter { it.date == date && it.actionId == actionId }.maxOfOrNull { it.position }?.plus(1) ?: 0)
+                val oldFacts = if (isToday) databaseSessionFacts(day) else null
                 dao.deleteStagesForEntry(entryId)
                 dao.putEntry(EntryEntity(entryId, date, snapshot, actionId, position, type.name, false, existingEntry?.createdAt ?: now, now))
                 dao.putStages(validStages.mapIndexed { i, (reps, weight) -> StageEntity("$entryId:${UUID.randomUUID()}:$i", entryId, i, reps, weight) })
-                if (date == today()) {
-                    val oldFacts = sessionFacts(day)
-                    val wasCompleted = TrainingRules.resolveSession(oldFacts, now).state == SessionState.COMPLETED && oldFacts.validSets > 0
+                if (oldFacts != null) {
+                    val wasCompleted = TrainingRules.resolveSession(
+                        oldFacts,
+                        now,
+                        idleMinutes = configuredIdleMinutes()
+                    ).state == SessionState.COMPLETED && oldFacts.validSets > 0
                     val finalDay = day.copy(
                         isRestDay = false, startedAt = day.startedAt ?: now, lastActiveAt = now,
                         finishedAt = null, reopenedAt = if (wasCompleted) now else day.reopenedAt
                     )
                     dao.putDay(finalDay)
-                } else if (days.value.none { it.date == date }) dao.putDay(day)
+                } else if (storedDay == null) dao.putDay(day)
             }
             reconcileSessions()
             notify("本组已保存")
         }
 
     private suspend fun deleteEntryInternal(id: String) {
-        val entry = entries.value.firstOrNull { it.id == id } ?: return
+        if (dao.entries().none { it.id == id }) return
+        val now = System.currentTimeMillis()
         db.withTransaction {
-            dao.deleteStagesForEntry(id); dao.deleteEntry(id)
-            if (entry.date == today()) {
-                val remaining = entries.value.count { it.date == entry.date && it.id != id && !it.isPlaceholder }
-                val day = days.value.firstOrNull { it.date == entry.date }
-                if (day != null) dao.putDay(if (remaining == 0) day.copy(startedAt = null, lastActiveAt = null, finishedAt = null, reopenedAt = null) else day.copy(lastActiveAt = System.currentTimeMillis(), finishedAt = null, reopenedAt = System.currentTimeMillis()))
+            val current = dao.entries().firstOrNull { it.id == id } ?: return@withTransaction
+            val wasValid = !current.isPlaceholder && dao.stages().any { it.entryId == id }
+            val day = dao.days().firstOrNull { it.date == current.date }
+            val oldFacts = if (current.date == today() && wasValid && day != null) databaseSessionFacts(day) else null
+            val wasCompleted = oldFacts?.let {
+                TrainingRules.resolveSession(it, now, idleMinutes = configuredIdleMinutes()).state == SessionState.COMPLETED
+            } == true
+            dao.deleteStagesForEntry(id)
+            dao.deleteEntry(id)
+            if (day != null && !day.isRestDay && oldFacts != null) {
+                val remaining = databaseSessionFacts(day).validSets
+                dao.putDay(
+                    if (remaining == 0) {
+                        day.copy(startedAt = null, lastActiveAt = null, finishedAt = null, reopenedAt = null)
+                    } else {
+                        day.copy(
+                            lastActiveAt = now,
+                            finishedAt = null,
+                            reopenedAt = if (wasCompleted) now else day.reopenedAt
+                        )
+                    }
+                )
             }
         }
         notify("组记录已删除")
@@ -442,18 +508,29 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         return SessionFacts(day.date, day.isRestDay, planned, valid, day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt)
     }
 
+    private suspend fun databaseSessionFacts(day: DayEntity): SessionFacts {
+        val stageEntryIds = dao.stages().mapTo(mutableSetOf()) { it.entryId }
+        val valid = dao.entries().count { it.date == day.date && !it.isPlaceholder && it.id in stageEntryIds }
+        val planned = dao.dayActions().filter { it.date == day.date }.sumOf { it.targetSets }
+        return SessionFacts(day.date, day.isRestDay, planned, valid, day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt)
+    }
+
+    private suspend fun configuredIdleMinutes(): Int =
+        (dao.preferences() ?: TrainingPreferencesEntity()).toThemeSettings().idleMinutes
+
     suspend fun reconcileSessions(now: Long = System.currentTimeMillis()) {
         val allDays = dao.days()
         val allEntries = dao.entries()
         val allStages = dao.stages().groupBy { it.entryId }
         val allPlanned = dao.dayActions()
+        val idleMinutes = configuredIdleMinutes()
         allDays.forEach { day ->
             val facts = SessionFacts(
                 day.date, day.isRestDay, allPlanned.filter { it.date == day.date }.sumOf { it.targetSets },
                 allEntries.count { it.date == day.date && !it.isPlaceholder && allStages[it.id].orEmpty().isNotEmpty() },
                 day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt
             )
-            val resolution = TrainingRules.resolveSession(facts, now)
+            val resolution = TrainingRules.resolveSession(facts, now, idleMinutes = idleMinutes)
             if (resolution.shouldPersistCompletion) {
                 val ended = resolution.endedAt ?: facts.lastActiveAt ?: now
                 dao.putDay(day.copy(finishedAt = ended))
@@ -466,7 +543,11 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resolve(date: String, day: DayEntity?): SessionResolution {
         val d = day ?: DayEntity(date)
-        return TrainingRules.resolveSession(sessionFacts(d), System.currentTimeMillis())
+        return TrainingRules.resolveSession(
+            sessionFacts(d),
+            System.currentTimeMillis(),
+            idleMinutes = settings.value.idleMinutes
+        )
     }
 
     fun suggestedTemplateIndex(date: LocalDate = LocalDate.now()): Int? {

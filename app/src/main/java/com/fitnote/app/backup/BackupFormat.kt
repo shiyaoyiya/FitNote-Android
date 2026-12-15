@@ -305,7 +305,7 @@ object BackupFormat {
         } else {
             "dark"
         }
-        val idle = settings.int("idleMinutes")?.takeIf { it in setOf(30, 60, 90, 120) } ?: 90
+        val idle = TrainingRules.normalizeIdleMinutes(settings.int("idleMinutes") ?: TrainingRules.DEFAULT_IDLE_MINUTES)
         val preferences = TrainingPreferencesEntity(
             themeMode = theme,
             defaultRestSeconds = 90,

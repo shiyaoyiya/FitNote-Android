@@ -3,6 +3,7 @@ package com.fitnote.app.data
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.fitnote.app.domain.TrainingRules
 
 @Entity(tableName = "actions")
 data class ActionEntity(
@@ -175,7 +176,8 @@ data class TrainingPreferencesEntity(
     @ColumnInfo(defaultValue = "1") val glassAutoDegrade: Boolean = true,
     @ColumnInfo(defaultValue = "1") val bubbleFill: Boolean = true,
     @ColumnInfo(defaultValue = "0") val liquidGlassEnabled: Boolean = false,
-    @ColumnInfo(defaultValue = "90") val idleMinutes: Int = 90,
+    // 已有表的列默认值保持不变；应用内未配置时统一回退到十五分钟。
+    @ColumnInfo(defaultValue = "90") val idleMinutes: Int = TrainingRules.DEFAULT_IDLE_MINUTES,
     @ColumnInfo(defaultValue = "''") val partBaselines: String = ""
 )
 
