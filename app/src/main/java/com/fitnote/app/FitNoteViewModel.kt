@@ -640,43 +640,156 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun saveEntry(date: String, actionId: String, type: SetType, inputStages: List<Pair<Int, Double>>, editingId: String? = null) =
         viewModelScope.launch(Dispatchers.IO) {
             val validStages = inputStages.filter { it.first > 0 && it.second.isFinite() }
-            if (validStages.isEmpty()) { if (editingId != null) deleteEntryInternal(editingId); return@launch }
-            val now = System.currentTimeMillis()
-            val isToday = date == today()
-            db.withTransaction {
-                val existingEntry = editingId?.let { id -> dao.entries().firstOrNull { it.id == id } }
-                val storedDay = dao.days().firstOrNull { it.date == date }
-                val day = storedDay ?: DayEntity(date)
-                val snapshot = dao.dayTemplates().firstOrNull { it.date == date }?.id ?: existingEntry?.templateId
-                val entryId = existingEntry?.id ?: "u:${UUID.randomUUID()}"
-                val position = existingEntry?.position
-                    ?: (dao.entries().filter { it.date == date && it.actionId == actionId }.maxOfOrNull { it.position }?.plus(1) ?: 0)
-                val oldFacts = if (isToday) databaseSessionFacts(day) else null
-                dao.deleteStagesForEntry(entryId)
-                dao.putEntry(EntryEntity(entryId, date, snapshot, actionId, position, type.name, false, existingEntry?.createdAt ?: now, now))
-                dao.putStages(validStages.mapIndexed { i, (reps, weight) -> StageEntity("$entryId:${UUID.randomUUID()}:$i", entryId, i, reps, weight) })
-                if (oldFacts != null) {
-                    val wasCompleted = TrainingRules.resolveSession(
-                        oldFacts,
-                        now,
-                        idleMinutes = configuredIdleMinutes()
-                    ).state == SessionState.COMPLETED && oldFacts.validSets > 0
-                    val finalDay = day.copy(
-                        isRestDay = false, startedAt = day.startedAt ?: now, lastActiveAt = now,
-                        finishedAt = null, reopenedAt = if (wasCompleted) now else day.reopenedAt
-                    )
-                    dao.putDay(finalDay)
-                } else if (storedDay == null) dao.putDay(day)
+            if (validStages.isEmpty()) {
+                if (editingId != null) {
+                    val wasPlaceholder = deleteEntryInternal(editingId)
+                    if (wasPlaceholder != null) {
+                        if (!wasPlaceholder) reconcileSessions()
+                        notify(if (wasPlaceholder) "占位组已删除，训练进度和其他结果未改变" else "组记录已删除")
+                    }
+                }
+                return@launch
+            }
+            try {
+                writeFormalEntry(date, actionId, type, validStages, editingId, requirePlaceholder = false)
+            } catch (e: Exception) {
+                notify("本组保存失败：${e.message ?: "写入错误"}")
+                return@launch
             }
             reconcileSessions()
             notify("本组已保存")
         }
 
-    private suspend fun deleteEntryInternal(id: String) {
-        if (dao.entries().none { it.id == id }) return
+    fun convertPlaceholder(id: String, type: SetType, inputStages: List<Pair<Int, Double>>) =
+        viewModelScope.launch(Dispatchers.IO) {
+            val validStages = validStagesOrNull(inputStages)
+            if (validStages == null) {
+                notify("占位组未转换：请至少填写一个有效阶段；次数需为正整数，重量需为有效数字")
+                return@launch
+            }
+            try {
+                val placeholder = dao.entries().firstOrNull { it.id == id }
+                    ?: error("占位组不存在或已被删除")
+                require(placeholder.isPlaceholder) { "该组已不是占位组，请刷新后重试" }
+                writeFormalEntry(
+                    placeholder.date,
+                    placeholder.actionId,
+                    type,
+                    validStages,
+                    editingId = id,
+                    requirePlaceholder = true
+                )
+            } catch (e: Exception) {
+                notify("占位组转换失败，原占位组未改变：${e.message ?: "写入错误"}")
+                return@launch
+            }
+            reconcileSessions()
+            notify("占位组已转换为${type.label}正式组，并计入训练结果")
+        }
+
+    private fun validStagesOrNull(input: List<Pair<Int, Double>>): List<Pair<Int, Double>>? =
+        input.takeIf { stages ->
+            stages.isNotEmpty() && stages.all { (reps, weight) -> reps > 0 && weight.isFinite() }
+        }
+
+    private suspend fun writeFormalEntry(
+        date: String,
+        actionId: String,
+        type: SetType,
+        validStages: List<Pair<Int, Double>>,
+        editingId: String?,
+        requirePlaceholder: Boolean
+    ) {
         val now = System.currentTimeMillis()
+        val isToday = date == today()
         db.withTransaction {
-            val current = dao.entries().firstOrNull { it.id == id } ?: return@withTransaction
+            val existingEntry = editingId?.let { id -> dao.entries().firstOrNull { it.id == id } }
+            if (requirePlaceholder) {
+                require(existingEntry?.isPlaceholder == true) { "占位组不存在或已改变" }
+            } else {
+                require(existingEntry?.isPlaceholder != true) { "占位组必须通过转换操作写入正式阶段" }
+            }
+            val storedDay = dao.days().firstOrNull { it.date == date }
+            val day = storedDay ?: DayEntity(date)
+            val snapshot = dao.dayTemplates().firstOrNull { it.date == date }?.id ?: existingEntry?.templateId
+            val entryId = existingEntry?.id ?: "u:${UUID.randomUUID()}"
+            val position = existingEntry?.position
+                ?: (dao.entries().filter { it.date == date && it.actionId == actionId }.maxOfOrNull { it.position }?.plus(1) ?: 0)
+            val oldFacts = if (isToday) databaseSessionFacts(day) else null
+            dao.deleteStagesForEntry(entryId)
+            val committed = EntryEntity(
+                entryId,
+                date,
+                snapshot,
+                actionId,
+                position,
+                type.name,
+                isPlaceholder = false,
+                createdAt = existingEntry?.createdAt?.takeIf { it > 0 } ?: now,
+                updatedAt = now
+            )
+            dao.putEntry(committed)
+            dao.putStages(
+                validStages.mapIndexed { index, (reps, weight) ->
+                    StageEntity("$entryId:${UUID.randomUUID()}:$index", entryId, index, reps, weight)
+                }
+            )
+            if (oldFacts != null) {
+                val wasCompleted = TrainingRules.resolveSession(
+                    oldFacts,
+                    now,
+                    idleMinutes = configuredIdleMinutes()
+                ).state == SessionState.COMPLETED && oldFacts.validSets > 0
+                val finalDay = day.copy(
+                    isRestDay = false,
+                    startedAt = day.startedAt ?: now,
+                    lastActiveAt = now,
+                    finishedAt = null,
+                    reopenedAt = if (wasCompleted) now else day.reopenedAt
+                )
+                dao.putDay(finalDay)
+            } else if (storedDay == null) {
+                dao.putDay(day)
+            }
+        }
+    }
+
+    fun addPlaceholder(date: String, actionId: String) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val now = System.currentTimeMillis()
+            db.withTransaction {
+                require(dao.actions().any { it.id == actionId }) { "动作不存在或已不可用" }
+                val snapshot = dao.dayTemplates().firstOrNull { it.date == date }?.id
+                val position = dao.entries()
+                    .filter { it.date == date && it.actionId == actionId }
+                    .maxOfOrNull { it.position }
+                    ?.plus(1) ?: 0
+                dao.putEntry(
+                    EntryEntity(
+                        id = "p:${UUID.randomUUID()}",
+                        date = date,
+                        templateId = snapshot,
+                        actionId = actionId,
+                        position = position,
+                        type = SetType.NORMAL.name,
+                        isPlaceholder = true,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+                if (dao.days().none { it.date == date }) dao.putDay(DayEntity(date))
+            }
+            notify("占位组已添加，不计入有效组、容量、训练进度和活跃时间")
+        } catch (e: Exception) {
+            notify("占位组添加失败：${e.message ?: "写入错误"}")
+        }
+    }
+
+    private suspend fun deleteEntryInternal(id: String): Boolean? {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val current = dao.entries().firstOrNull { it.id == id } ?: return@withTransaction null
+            val wasPlaceholder = current.isPlaceholder
             val wasValid = !current.isPlaceholder && dao.stages().any { it.entryId == id }
             val day = dao.days().firstOrNull { it.date == current.date }
             val oldFacts = if (current.date == today() && wasValid && day != null) databaseSessionFacts(day) else null
@@ -699,11 +812,20 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 )
             }
+            wasPlaceholder
         }
-        notify("组记录已删除")
-        reconcileSessions()
     }
-    fun deleteEntry(id: String) = viewModelScope.launch(Dispatchers.IO) { deleteEntryInternal(id) }
+
+    fun deleteEntry(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        val wasPlaceholder = try {
+            deleteEntryInternal(id) ?: return@launch
+        } catch (e: Exception) {
+            notify("组记录删除失败：${e.message ?: "写入错误"}")
+            return@launch
+        }
+        if (!wasPlaceholder) reconcileSessions()
+        notify(if (wasPlaceholder) "占位组已删除，训练进度和其他结果未改变" else "组记录已删除")
+    }
 
     fun saveBodyProfile(gender: String, birth: String, height: Double, weight: Double, factor: Double) =
         viewModelScope.launch(Dispatchers.IO) {
