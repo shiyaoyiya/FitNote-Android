@@ -57,6 +57,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val trainingText = TrainingTextService(db)
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
+    private val dayTypeService = DayTypeService(db)
     private val dayActionStore = DayActionService(db)
     private val settingsStore = SettingsStore(app)
     private val backupFileAccess = AndroidBackupFileAccess(app)
@@ -650,6 +651,46 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         dao.putDay((existing ?: DayEntity(date)).copy(isRestDay = rest, color = if (rest) existing?.color.orEmpty() else existing?.color.orEmpty()))
     }
 
+    fun saveRestDay(
+        date: String,
+        reason: String,
+        color: String,
+        onResult: (DayTypeResult) -> Unit = {}
+    ) = dayTypeCommand(onResult, "已保存休息日", "已清除日期类型") {
+        dayTypeService.saveRest(date, reason, color)
+    }
+
+    fun saveAerobicDay(
+        date: String,
+        name: String,
+        minutes: Double,
+        color: String,
+        onResult: (DayTypeResult) -> Unit = {}
+    ) = dayTypeCommand(onResult, "已保存有氧记录", "已清除日期类型") {
+        dayTypeService.saveAerobic(date, name, minutes, color)
+    }
+
+    fun clearDayType(date: String, onResult: (DayTypeResult) -> Unit = {}) =
+        dayTypeCommand(onResult, "已清除日期类型", "已清除日期类型") {
+            dayTypeService.clearType(date)
+        }
+
+    private fun dayTypeCommand(
+        onResult: (DayTypeResult) -> Unit,
+        successMessage: String,
+        clearedMessage: String,
+        command: suspend () -> DayTypeResult
+    ) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { command() }
+        when (result) {
+            is DayTypeResult.Saved -> notify(
+                if (result.aerobic == null && result.day == null) clearedMessage else successMessage
+            )
+            is DayTypeResult.Rejected -> notify(result.message)
+        }
+        onResult(result)
+    }
+
     fun finishTraining(date: String = today()) = viewModelScope.launch(Dispatchers.IO) {
         if (date != today()) {
             notify("只能结束今天的训练")
@@ -765,7 +806,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             }
             val storedDay = dao.days().firstOrNull { it.date == date }
             val day = storedDay ?: DayEntity(date)
-            val snapshot = dao.dayTemplates().firstOrNull { it.date == date }?.id ?: existingEntry?.templateId
+            val snapshot = dao.dayTemplates().firstOrNull { it.date == date && !it.isAerobic }?.id
+                ?: existingEntry?.templateId
             val entryId = existingEntry?.id ?: "u:${UUID.randomUUID()}"
             val position = existingEntry?.position
                 ?: (dao.entries().filter { it.date == date && it.actionId == actionId }.maxOfOrNull { it.position }?.plus(1) ?: 0)
@@ -796,6 +838,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                 ).state == SessionState.COMPLETED && oldFacts.validSets > 0
                 val finalDay = day.copy(
                     isRestDay = false,
+                    color = if (day.isRestDay) "" else day.color,
+                    restReason = "",
                     startedAt = day.startedAt ?: now,
                     lastActiveAt = now,
                     finishedAt = null,
@@ -813,7 +857,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             val now = System.currentTimeMillis()
             db.withTransaction {
                 require(dao.actions().any { it.id == actionId }) { "动作不存在或已不可用" }
-                val snapshot = dao.dayTemplates().firstOrNull { it.date == date }?.id
+                val snapshot = dao.dayTemplates().firstOrNull { it.date == date && !it.isAerobic }?.id
                 val position = dao.entries()
                     .filter { it.date == date && it.actionId == actionId }
                     .maxOfOrNull { it.position }

@@ -140,7 +140,10 @@ object BackupFormat {
                     )
                 }
             }
-            val primaryTemplate = snapshots.lastOrNull { it.date == date }
+            // Group entries belong to strength snapshots. A later aerobic snapshot on
+            // the same day must not turn restored strength sets into non-strength facts.
+            val primaryTemplate = snapshots.lastOrNull { it.date == date && !it.isAerobic }
+                ?: snapshots.lastOrNull { it.date == date }
             dayEntries?.entrySet()?.forEach { (actionName, rawEntries) ->
                 if (!rawEntries.isJsonArray) return@forEach
                 val action = ensureAction(actionName, byName, actions)

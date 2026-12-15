@@ -105,16 +105,27 @@ class TemplateRepository(private val db: AppDatabase) {
         val dao = db.dao()
         val template = dao.templates().firstOrNull { it.id == templateId && it.deletedAt == null }
             ?: return@withTransaction false
-        if (dao.entries().any { it.date == date && !it.isPlaceholder }) {
+        val aerobicIds = dao.dayTemplates()
+            .filter { it.date == date && it.isAerobic }
+            .mapTo(mutableSetOf()) { it.id }
+        if (dao.entries().any {
+                it.date == date && !it.isPlaceholder &&
+                    (it.templateId == null || it.templateId !in aerobicIds)
+            }
+        ) {
             throw IllegalStateException("该日已有训练记录，不能直接替换模板")
         }
         val day = dao.days().firstOrNull { it.date == date }
         dao.putDay(
-            day?.copy(isRestDay = false, color = template.color)
+            day?.copy(isRestDay = false, color = template.color, restReason = "")
                 ?: DayEntity(date, color = template.color)
         )
         dao.deleteDayActionsForDay(date)
-        dao.deleteDayTemplatesForDay(date)
+        dao.deleteStrengthDayTemplatesForDay(date)
+        val aerobic = dao.dayTemplates().filter { it.date == date && it.isAerobic }
+        if (aerobic.isNotEmpty()) {
+            dao.putDayTemplates(aerobic.map { it.copy(position = it.position + 1) })
+        }
         val snapshot = DayTemplateEntity(
             id = "s:$date:${UUID.randomUUID()}",
             date = date,
