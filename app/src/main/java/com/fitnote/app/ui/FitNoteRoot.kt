@@ -31,6 +31,7 @@ import com.fitnote.app.account.AccountViewModel
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.announcements.AnnouncementScreen
 import com.fitnote.app.community.TemplateSquareRoute
+import com.fitnote.app.community.TemplateSharingRoute
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
 import com.fitnote.app.reminders.ReminderViewModel
@@ -137,9 +138,19 @@ fun FitNoteRoot(
                         TemplateSquareRoute(
                             accountState = accountState,
                             onBack = { nav.popBackStack() },
+                            onManageSharing = {
+                                nav.navigate("template-sharing") { launchSingleTop = true }
+                            },
                             onLogin = {
                                 nav.navigate("account") { launchSingleTop = true }
                             }
+                        )
+                    }
+                    composable("template-sharing") {
+                        TemplateSharingRoute(
+                            accountState = accountState,
+                            onBack = { nav.popBackStack() },
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } }
                         )
                     }
                     composable("feedback") {
@@ -241,12 +252,22 @@ private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
                 Text("忽略 ${value.summary.ignoredEmptyDays} 个只有废弃字段或没有训练事实的日期；它们不计入有效日。", color = MaterialTheme.colorScheme.primary)
             }
             if (value.summary.ignoredLegacyFields.isNotEmpty()) Text("已下线的旧字段不会恢复：${value.summary.ignoredLegacyFields.joinToString().take(120)}")
-            Text("覆盖会一次替换本机训练及其兼容资料；合并按日期覆盖同一天，保留文件外日期，并合并分类。训练偏好、计划与统计基线有值时以文件为准。")
+            Text(
+                if (value.summary.isFull) {
+                    "覆盖会一次替换本机训练及其兼容资料；合并按日期覆盖同一天，保留文件外日期，并合并分类。训练偏好、计划与统计基线有值时以文件为准。"
+                } else {
+                    "这是增量备份：导入始终按日期合并，同一天由文件事实覆盖，文件外日期保留；不会用文件外的空白删除本机日期。"
+                }
+            )
         }
     }, confirmButton = {
         Row {
-            TextButton(onClick = { vm.confirmImport(false) }, enabled = !busy) { Text("合并") }
-            Button(onClick = { vm.confirmImport(true) }, enabled = !busy) { Text("覆盖恢复") }
+            TextButton(onClick = { vm.confirmImport(false) }, enabled = !busy) {
+                Text(if (value.summary.isFull) "合并" else "合并增量")
+            }
+            if (value.summary.isFull) {
+                Button(onClick = { vm.confirmImport(true) }, enabled = !busy) { Text("覆盖恢复") }
+            }
         }
     }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }

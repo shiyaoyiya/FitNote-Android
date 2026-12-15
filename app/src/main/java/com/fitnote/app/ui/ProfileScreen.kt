@@ -29,7 +29,7 @@ import com.fitnote.app.platform.createBackupShareIntent
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 
-private enum class BackupExportAction { FILE, COPY, SHARE, DIRECTORY }
+private enum class BackupExportAction { FILE, INCREMENTAL, COPY, SHARE, DIRECTORY }
 
 enum class ProfileSection { BACKUP, BODY, ANNIVERSARIES }
 
@@ -64,6 +64,9 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController, initialSection: Prof
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importPreview) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { vm.exportTo(it) } }
+    val incrementalExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let { vm.exportTo(it, "incremental") }
+    }
     val directoryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::selectBackupDirectory) }
     val trainingCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         uri?.let { vm.exportTrainingCsv(it) }
@@ -72,6 +75,7 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController, initialSection: Prof
     fun performExportAction(action: BackupExportAction) {
         when (action) {
             BackupExportAction.FILE -> exportLauncher.launch("fitnote-backup-${LocalDate.now()}.json")
+            BackupExportAction.INCREMENTAL -> incrementalExportLauncher.launch("fitnote-incremental-${LocalDate.now()}.json")
             BackupExportAction.COPY -> vm.copyBackupToClipboard { result ->
                 result.onSuccess { vm.reportMessage("完整备份 JSON 已复制到剪贴板") }
             }
@@ -116,6 +120,10 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController, initialSection: Prof
                 Button(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }, Modifier.weight(1f)) { Text("导入备份") }
                 OutlinedButton(onClick = { exportAction = BackupExportAction.FILE }, Modifier.weight(1f)) { Text("导出明文 JSON") }
             }
+            OutlinedButton(
+                onClick = { exportAction = BackupExportAction.INCREMENTAL },
+                modifier = Modifier.fillMaxWidth().testTag("backup-export-incremental")
+            ) { Text("导出增量备份") }
             Text("自动恢复点 ${records.count { it.success }} / 7 · 最近：${records.firstOrNull()?.let { java.text.DateFormat.getDateTimeInstance().format(it.generatedAt) } ?: "尚无"}", style = MaterialTheme.typography.bodySmall)
             if (records.any { !it.success }) TextButton(onClick = { vm.retryBackup(records.first { !it.success }.sessionKey) }) { Text("重试失败的自动备份") }
         }
@@ -167,18 +175,21 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController, initialSection: Prof
     exportAction?.let { action ->
         val title = when (action) {
             BackupExportAction.FILE -> "导出包含个人数据的明文文件"
+            BackupExportAction.INCREMENTAL -> "导出上次成功备份后的增量"
             BackupExportAction.COPY -> "复制包含个人数据的明文备份"
             BackupExportAction.SHARE -> "分享包含个人数据的明文备份"
             BackupExportAction.DIRECTORY -> "把明文备份保存到所选目录"
         }
         val detail = when (action) {
             BackupExportAction.FILE -> "兼容备份包含训练、身体资料与体重记录，不加密。请只保存到你信任的位置，并在分享前谨慎检查。"
+            BackupExportAction.INCREMENTAL -> "增量备份只包含上次成功备份后新增或变更的日期，并记录基线时间与指纹。需要先完成一次完整备份；导入时始终按日期合并，同一天由文件覆盖，文件外日期保留。"
             BackupExportAction.COPY -> "完整备份 JSON 将明文写入系统剪贴板；较大备份会暂存为应用缓存文件并以内容 URI 提供读取。其他应用可能读取，请只粘贴到可信位置。"
             BackupExportAction.SHARE -> "应用会生成与文件导出相同的完整备份 JSON，并交给 Android 系统分享；文件不加密，请在发送前确认接收方。"
             BackupExportAction.DIRECTORY -> "完整备份 JSON 将明文写入当前所选目录。请确认该目录的访问权限和同步范围符合你的隐私要求。"
         }
         val confirm = when (action) {
             BackupExportAction.FILE -> "继续导出"
+            BackupExportAction.INCREMENTAL -> "选择保存位置"
             BackupExportAction.COPY -> "复制明文 JSON"
             BackupExportAction.SHARE -> "继续分享"
             BackupExportAction.DIRECTORY -> "保存到目录"

@@ -12,7 +12,10 @@ import com.fitnote.app.backup.BackupDirectoryFile
 import com.fitnote.app.backup.BackupDirectoryManager
 import com.fitnote.app.backup.BackupDirectoryStore
 import com.fitnote.app.backup.BackupGateway
+import com.fitnote.app.backup.FileBackupBaselineStore
+import com.fitnote.app.backup.IncrementalBackupService
 import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.PreparedBackup
 import com.fitnote.app.backup.SharedPreferencesBackupDirectoryStore
 import com.fitnote.app.backup.TemplateExchangeService
 import com.fitnote.app.backup.TemplateImportPreview
@@ -68,6 +71,10 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val backupFileAccess = AndroidBackupFileAccess(app)
     private val backupDirectoryManager = BackupDirectoryManager(backupFileAccess)
     private val backupDirectoryStore: BackupDirectoryStore = SharedPreferencesBackupDirectoryStore(app)
+    private val incrementalBackups = IncrementalBackupService(
+        exportFull = { gateway.export() },
+        baselineStore = FileBackupBaselineStore(File(app.filesDir, "backups/last-successful-baseline.json"))
+    )
     private val backupMutex = Mutex()
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -122,6 +129,27 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun notify(text: String) { message.tryEmit(text) }
     fun reportMessage(text: String) = notify(text)
     private fun today() = LocalDate.now().toString()
+    private suspend fun prepareBackup(backupType: String): PreparedBackup =
+        if (backupType.equals("incremental", ignoreCase = true)) {
+            incrementalBackups.prepareIncremental()
+        } else {
+            incrementalBackups.prepareFull()
+        }
+
+    private suspend fun prepareFullBackup(): PreparedBackup = incrementalBackups.prepareFull()
+
+    private fun recordSuccessfulBackup(prepared: PreparedBackup) {
+        incrementalBackups.recordSuccessfulBackup(prepared.snapshotToCommit)
+    }
+
+    private suspend fun saveAutoBackup(key: String) {
+        val record = gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
+        if (record.success) {
+            File(record.path).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.let { snapshot ->
+                runCatching { incrementalBackups.recordSuccessfulBackup(snapshot) }
+            }
+        }
+    }
 
     private suspend fun <T> backupOperation(block: suspend () -> T): Result<T> = backupMutex.withLock {
         busy.value = true
@@ -266,11 +294,13 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (!backupDirectoryManager.hasWritePermission(treeUri)) {
                     error("所选目录只授予读取权限，请重新选择并允许保存")
                 }
+                val prepared = prepareFullBackup()
                 val document = backupDirectoryManager.writeSnapshot(
                     treeUri,
-                    gateway.export(),
+                    prepared.content,
                     System.currentTimeMillis()
                 )
+                recordSuccessfulBackup(prepared)
                 val refresh = runCatching { backupDirectoryManager.scan(treeUri) }
                 refresh.onSuccess { listing ->
                     backupDirectory.value = BackupDirectoryState(
@@ -311,7 +341,10 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         result.fold(
             onSuccess = { parsed ->
-                notify("已${if (overwrite) "覆盖恢复" else "合并"}：${parsed.summary.days} 个有效日（文件共 ${parsed.summary.rawDayKeys} 个日期键）、${parsed.summary.entries} 条组记录")
+                notify(
+                    "已${if (overwrite && parsed.summary.isFull) "覆盖恢复" else "按日期合并"}：" +
+                        "${parsed.summary.days} 个有效日（文件共 ${parsed.summary.rawDayKeys} 个日期键）、${parsed.summary.entries} 条组记录"
+                )
                 reconcileSessions()
             },
             onFailure = { notify("导入失败，原有数据未改变：${it.message ?: "写入错误"}") }
@@ -322,15 +355,17 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 backupOperation {
-                    val json = gateway.export(backupType)
+                    val prepared = prepareBackup(backupType)
                     getApplication<Application>().contentResolver.openOutputStream(uri)
-                        ?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
+                        ?.bufferedWriter(Charsets.UTF_8)?.use { it.write(prepared.content) }
                         ?: error("无法打开导出位置")
+                    recordSuccessfulBackup(prepared)
+                    prepared
                 }
             }
             result.fold(
-                onSuccess = {
-                    notify("兼容备份已导出")
+                onSuccess = { prepared ->
+                    notify(if (prepared.incremental) "增量备份已导出，仅包含新增或变更日期" else "兼容备份已导出")
                     onDone(true, null)
                 },
                 onFailure = {
@@ -386,7 +421,11 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun copyBackupToClipboard(onDone: (Result<Unit>) -> Unit = {}) = viewModelScope.launch {
         val result = withContext(Dispatchers.IO) {
-            backupOperation { copyBackupText(getApplication(), gateway.export()) }
+            backupOperation {
+                val prepared = prepareFullBackup()
+                copyBackupText(getApplication(), prepared.content)
+                recordSuccessfulBackup(prepared)
+            }
         }
         result.exceptionOrNull()?.let { notify("复制失败：${it.message ?: "剪贴板不可用"}") }
         onDone(result)
@@ -403,7 +442,9 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             backupOperation {
                 val app = getApplication<Application>()
                 val directory = File(app.cacheDir, BACKUP_SHARE_CACHE_PATH)
-                val file = writeBackupShareFile(directory, gateway.export(), System.currentTimeMillis())
+                val prepared = prepareFullBackup()
+                val file = writeBackupShareFile(directory, prepared.content, System.currentTimeMillis())
+                recordSuccessfulBackup(prepared)
                 FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
             }
         }
@@ -776,7 +817,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         val key = "${date}:${day.startedAt ?: now}:manual"
         if (dao.backupRecords().none { it.sessionKey == key && it.success }) {
-            gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
+            saveAutoBackup(key)
         }
         notify("训练已结束")
     }
@@ -1061,7 +1102,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun tick() = viewModelScope.launch(Dispatchers.IO) { reconcileSessions() }
 
     fun retryBackup(sessionKey: String) = viewModelScope.launch(Dispatchers.IO) {
-        gateway.saveAutoBackup(sessionKey, File(getApplication<Application>().filesDir, "auto_backups"))
+        saveAutoBackup(sessionKey)
     }
 
     private fun sessionFacts(day: DayEntity): SessionFacts {
@@ -1105,7 +1146,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                 dao.putDay(day.copy(finishedAt = ended))
                 val key = "${day.date}:${facts.startedAt ?: ended}"
                 val exists = dao.backupRecords().any { it.sessionKey == key && it.success }
-                if (!exists) gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
+                if (!exists) saveAutoBackup(key)
             }
         }
     }
