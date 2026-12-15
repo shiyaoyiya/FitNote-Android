@@ -6,6 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val cloudBackupTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private val cloudUploadTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
 fun formatCloudBackupTime(record: CloudBackupRecord, zoneId: ZoneId = ZoneId.systemDefault()): String =
     record.createTimeMillis?.let { formatCloudBackupEpochMillis(it, zoneId) }
@@ -14,6 +15,9 @@ fun formatCloudBackupTime(record: CloudBackupRecord, zoneId: ZoneId = ZoneId.sys
 
 fun formatCloudBackupEpochMillis(millis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String =
     cloudBackupTimeFormatter.format(Instant.ofEpochMilli(millis).atZone(zoneId))
+
+fun formatCloudBackupCompletionTime(millis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String =
+    cloudUploadTimeFormatter.format(Instant.ofEpochMilli(millis).atZone(zoneId))
 
 fun formatCloudBackupSize(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0)

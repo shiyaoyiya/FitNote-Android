@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -199,6 +200,7 @@ class HttpAccountApi(
                 )
             )
         } catch (error: Throwable) {
+            if (error is CancellationException) throw error
             return failureFor(error)
         }
         if (response.status == 401 || response.status == 403) {

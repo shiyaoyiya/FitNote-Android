@@ -190,4 +190,23 @@ class AccountRepositoryTest {
         assertTrue(offline.state.value.session is SessionState.SignedOut)
         assertTrue((offline.state.value.session as SessionState.SignedOut).reason!!.contains("待重新验证"))
     }
+
+    @Test
+    fun cloudAuthorizationFailureClearsOnlyTheExactEncryptedSessionThatMadeTheRequest() = runBlocking {
+        val oldSession = session("old-token")
+        val newSession = session("new-token")
+        val sessions = MemorySessions()
+        val api = FakeApi().apply { authResult = ApiResult.Success(newSession) }
+        val repository = AccountRepository(api, MemorySettings(), sessions)
+        repository.login("tester", "secret1")
+
+        assertTrue(!repository.invalidateSessionIfCurrent(oldSession, "旧请求失效"))
+        assertEquals(newSession, sessions.session)
+        assertTrue(repository.state.value.session is SessionState.Authenticated)
+
+        assertTrue(repository.invalidateSessionIfCurrent(newSession, "新会话也已被服务器拒绝"))
+        assertNull(sessions.session)
+        val signedOut = repository.state.value.session as SessionState.SignedOut
+        assertTrue(signedOut.reason!!.contains("新会话也已被服务器拒绝"))
+    }
 }

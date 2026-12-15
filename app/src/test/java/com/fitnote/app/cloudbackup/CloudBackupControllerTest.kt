@@ -230,7 +230,7 @@ class CloudBackupControllerTest {
     }
 
     @Test
-    fun failedUploadKeepsLocalBackupReadOnlyAndRetryReusesTheSameNote() = runBlocking {
+    fun failedUploadKeepsLocalBackupReadOnlyAndRetrySendsTheSameSnapshot() = runBlocking {
         val api = FakeApi()
         val uploaded = record(301)
         var attempts = 0
@@ -247,7 +247,7 @@ class CloudBackupControllerTest {
         val exported = """{"version":"1.0","entries":[]}"""
         val controller = CloudBackupController(api, exportBackup = {
             exportCalls++
-            exported
+            if (exportCalls == 1) exported else """{"version":"1.0","entries":[{"changed":true}]}"""
         }, clock = { 8_000L })
         controller.updateAccount("http://127.0.0.1:8088", session())
 
@@ -260,10 +260,45 @@ class CloudBackupControllerTest {
 
         controller.retryUpload()
 
-        assertEquals(2, exportCalls)
+        assertEquals(1, exportCalls)
         assertEquals(listOf("手动备份", "手动备份"), api.uploadCalls.map { it.note })
+        assertEquals(listOf(exported, exported), api.uploadCalls.map { it.content })
+        assertEquals(
+            listOf("fitnote_backup_8000.json", "fitnote_backup_8000.json"),
+            api.uploadCalls.map { it.fileName }
+        )
         assertTrue(controller.state.value.upload is CloudUploadState.Success)
         assertEquals(1, api.listCalls.size)
+    }
+
+    @Test
+    fun aSecondUploadActionCannotStartWhileAnExplicitUploadIsStillInFlight() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeApi()
+        api.onUpload = { call, _ ->
+            if (call.note == "第一次") {
+                started.complete(Unit)
+                gate.await()
+            }
+            ApiResult.Success(record(350))
+        }
+        var exportCalls = 0
+        val controller = CloudBackupController(api, exportBackup = {
+            exportCalls++
+            """{"version":"1.0"}"""
+        })
+        controller.updateAccount("http://127.0.0.1:8088", session())
+
+        val first = launch(Dispatchers.Default) { controller.upload("第一次") }
+        withTimeout(2_000) { started.await() }
+        controller.upload("第二次")
+
+        assertEquals(1, exportCalls)
+        assertEquals(listOf("第一次"), api.uploadCalls.map { it.note })
+        assertTrue(controller.state.value.upload is CloudUploadState.Uploading)
+        gate.complete(Unit)
+        first.join()
     }
 
     @Test
@@ -289,6 +324,47 @@ class CloudBackupControllerTest {
         val deniedState = denied.state.value.upload as CloudUploadState.Failure
         assertFalse(deniedState.canRetry)
         assertTrue(deniedState.message.contains("重新登录"))
+    }
+
+    @Test
+    fun rejectedCloudListAndUploadAskAccountsToClearTheMatchingExpiredSession() = runBlocking {
+        val expired = mutableListOf<Pair<AccountSession, String>>()
+        val listApi = FakeApi(onList = {
+            ApiResult.Failure(ApiFailureKind.UNAUTHORIZED, "令牌过期", 401)
+        })
+        val listController = CloudBackupController(
+            api = listApi,
+            exportBackup = { "{}" },
+            onSessionExpired = { session, reason -> expired += session to reason }
+        )
+        val current = session(token = "expired-token")
+        listController.updateAccount("http://127.0.0.1:8088", current)
+
+        listController.refresh()
+
+        val listFailure = listController.state.value.list as CloudListState.Error
+        assertTrue(listFailure.needsLogin)
+        assertEquals(current.session, expired.single().first)
+        assertTrue(expired.single().second.contains("重新登录"))
+        assertTrue(expired.single().second.contains("本地训练和本地备份未改变"))
+
+        val uploadApi = FakeApi(onUpload = { _, _ ->
+            ApiResult.Failure(ApiFailureKind.UNAUTHORIZED, "令牌过期", 401)
+        })
+        val uploadController = CloudBackupController(
+            api = uploadApi,
+            exportBackup = { """{"version":"1.0"}""" },
+            onSessionExpired = { session, reason -> expired += session to reason }
+        )
+        uploadController.updateAccount("http://127.0.0.1:8088", current)
+
+        uploadController.upload("手动")
+
+        val uploadFailure = uploadController.state.value.upload as CloudUploadState.Failure
+        assertTrue(uploadFailure.message.contains("重新登录"))
+        assertFalse(uploadFailure.canRetry)
+        assertEquals(2, expired.size)
+        assertEquals(expired[0].first, expired[1].first)
     }
 
     @Test

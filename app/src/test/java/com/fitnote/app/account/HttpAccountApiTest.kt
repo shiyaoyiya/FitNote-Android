@@ -2,9 +2,11 @@ package com.fitnote.app.account
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -40,6 +42,20 @@ class HttpAccountApiTest {
     fun stop() {
         server.stop(0)
         (server.executor as java.util.concurrent.ExecutorService).shutdownNow()
+    }
+
+    @Test
+    fun cancelledAccountRequestsRemainCancellationsInsteadOfNetworkFailures() {
+        val cancelled = HttpAccountApi(transport = object : AccountTransport {
+            override suspend fun execute(request: AccountHttpRequest): AccountHttpResponse =
+                throw CancellationException("left the account screen")
+        })
+
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                cancelled.check(baseUrl, 1_000)
+            }
+        }
     }
 
     @Test

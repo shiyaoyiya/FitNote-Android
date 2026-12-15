@@ -182,6 +182,28 @@ class AccountRepository(
         Unit
     }
 
+    /**
+     * A cloud request can discover that its bearer credential is no longer accepted.
+     * Clear the Keystore-backed session only when it is still the exact session that
+     * made the failed request, so a stale response cannot sign out a newer login.
+     */
+    suspend fun invalidateSessionIfCurrent(expected: AccountSession, reason: String): Boolean =
+        mutex.withLock {
+            val current = (_state.value.session as? SessionState.Authenticated)?.session
+            if (current == null || current != expected) {
+                return@withLock false
+            }
+            sessionStore.clear()
+            _state.update {
+                it.copy(
+                    session = SessionState.SignedOut(reason),
+                    busy = false,
+                    message = reason
+                )
+            }
+            true
+        }
+
     private suspend fun authenticate(call: suspend () -> ApiResult<AccountSession>) {
         _state.update { it.copy(busy = true, message = "正在连接账号服务器…") }
         when (val result = call()) {

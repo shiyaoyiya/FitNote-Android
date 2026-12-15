@@ -48,7 +48,9 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
     var serverInput by remember { mutableStateOf(state.serverUrl) }
     LaunchedEffect(state.serverUrl) { serverInput = state.serverUrl }
     LaunchedEffect(state.serverUrl, state.session) {
-        cloudVm.syncAccount(state.serverUrl, state.session)
+        cloudVm.syncAccount(state.serverUrl, state.session) { expected, reason ->
+            vm.invalidateCloudSession(expected, reason)
+        }
     }
     var registerMode by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }

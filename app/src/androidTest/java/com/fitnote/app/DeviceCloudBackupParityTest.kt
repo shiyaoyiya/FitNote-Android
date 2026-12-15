@@ -12,16 +12,20 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.fitnote.app.account.AndroidAccountSettingsStore
 import com.fitnote.app.account.AndroidSecureSessionStore
+import com.fitnote.app.backup.BackupFormat
 import com.fitnote.app.cloudbackup.formatCloudBackupSize
 import com.fitnote.app.data.AppDatabase
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.BufferedInputStream
 import java.io.Closeable
+import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -42,7 +46,8 @@ class DeviceCloudBackupParityTest {
         val templates: Int,
         val days: Int,
         val entries: Int,
-        val stages: Int
+        val stages: Int,
+        val localBackupFiles: List<Triple<String, Long, Long>>
     )
 
     @Test
@@ -55,25 +60,7 @@ class DeviceCloudBackupParityTest {
 
         LocalCloudBackupServer().use { server ->
             try {
-                compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
-                compose.waitForIdle()
-                compose.onNodeWithTag("account-server-url").performScrollTo()
-                    .performTextReplacement(server.baseUrl)
-                compose.onNodeWithTag("account-check-server").performScrollTo().performClick()
-                compose.waitUntil(10_000) {
-                    runCatching {
-                        compose.onNodeWithTag("account-connection").assertTextContains("在线", substring = true)
-                    }.isSuccess
-                }
-
-                compose.onNodeWithTag("account-username").performScrollTo()
-                    .performTextReplacement("cloud_user")
-                compose.onNodeWithTag("account-password").performScrollTo()
-                    .performTextReplacement("secret1")
-                compose.onNodeWithTag("account-submit").performScrollTo().performClick()
-                compose.waitUntil(10_000) {
-                    compose.onNodeWithTag("account-authenticated").fetchSemanticsNodeOrNull() != null
-                }
+                login(server)
                 compose.waitUntil(10_000) {
                     compose.onNodeWithTag("cloud-backup-empty").fetchSemanticsNodeOrNull() != null
                 }
@@ -81,7 +68,7 @@ class DeviceCloudBackupParityTest {
                     .assertTextContains("云端暂无备份", substring = true)
 
                 val db = AppDatabase.get(context)
-                val before = runBlocking { snapshot(db) }
+                val before = runBlocking { snapshot(db, context) }
 
                 compose.onNodeWithTag("cloud-backup-note").performScrollTo()
                     .performTextReplacement("设备端确认备份")
@@ -92,7 +79,7 @@ class DeviceCloudBackupParityTest {
                 compose.onNodeWithTag("cloud-backup-upload-error").performScrollTo()
                     .assertTextContains("模拟网络中断", substring = true)
                     .assertTextContains("本地数据未改变", substring = true)
-                assertEquals(before, runBlocking { snapshot(db) })
+                assertEquals(before, runBlocking { snapshot(db, context) })
                 assertEquals(1, server.uploadBodies.size)
 
                 compose.onNodeWithTag("cloud-backup-retry").performScrollTo().performClick()
@@ -106,9 +93,13 @@ class DeviceCloudBackupParityTest {
                 compose.onNodeWithTag("cloud-backup-record-901").performScrollTo()
                     .assertTextContains("12 个训练日 · 3 个模板 · 8 个动作 · 总容量 1234.5 kg", substring = true)
                     .assertTextContains("2026-12-15 06:30", substring = true)
-                assertEquals(before, runBlocking { snapshot(db) })
+                assertEquals(before, runBlocking { snapshot(db, context) })
                 assertEquals(2, server.uploadBodies.size)
-                assertTrue(server.uploadBodies.all { it.contains("\"version\":\"1.0\"") })
+                assertEquals(2, server.uploadedBackupJson.size)
+                assertEquals(server.uploadedBackupJson[0], server.uploadedBackupJson[1])
+                val parsedUpload = BackupFormat.parse(server.uploadedBackupJson[0])
+                assertTrue(parsedUpload.summary.isFull)
+                assertFalse(server.uploadedBackupJson.any { it.contains("cloud-token") })
                 assertTrue(server.uploadBodies.all { it.contains("设备端确认备份") })
                 assertEquals("Bearer cloud-token", server.uploadAuthorization.get())
 
@@ -119,7 +110,7 @@ class DeviceCloudBackupParityTest {
                 }
                 compose.onNodeWithTag("cloud-backup-offline").performScrollTo()
                     .assertTextContains("本地训练和本地备份不受影响", substring = true)
-                assertEquals(before, runBlocking { snapshot(db) })
+                assertEquals(before, runBlocking { snapshot(db, context) })
             } finally {
                 settings.writeServerUrl(oldServer)
                 sessions.clear()
@@ -127,14 +118,78 @@ class DeviceCloudBackupParityTest {
         }
     }
 
-    private suspend fun snapshot(db: AppDatabase): LocalSnapshot {
+    @Test
+    fun rejectedCloudRefreshClearsEncryptedRealtimeSessionAndReturnsToLoginGuidance() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val settings = AndroidAccountSettingsStore(context)
+        val sessions = AndroidSecureSessionStore(context)
+        val oldServer = settings.readServerUrl()
+        sessions.clear()
+
+        LocalCloudBackupServer().use { server ->
+            try {
+                login(server)
+                compose.waitUntil(10_000) {
+                    compose.onNodeWithTag("cloud-backup-empty").fetchSemanticsNodeOrNull() != null
+                }
+                val before = runBlocking { snapshot(AppDatabase.get(context), context) }
+
+                server.rejectAuthentication()
+                compose.onNodeWithTag("cloud-backup-refresh").performScrollTo().performClick()
+
+                compose.waitUntil(10_000) {
+                    runCatching {
+                        compose.onNodeWithTag("account-reason")
+                            .assertTextContains("会话已失效", substring = true)
+                    }.isSuccess
+                }
+                assertNull(sessions.read())
+                compose.onNodeWithTag("account-reason").performScrollTo()
+                    .assertTextContains("本地训练和本地备份未改变", substring = true)
+                compose.onNodeWithTag("cloud-backup-login-guidance").performScrollTo()
+                    .assertTextContains("请先在页面上方登录账号", substring = true)
+                assertEquals(before, runBlocking { snapshot(AppDatabase.get(context), context) })
+            } finally {
+                settings.writeServerUrl(oldServer)
+                sessions.clear()
+            }
+        }
+    }
+
+    private fun login(server: LocalCloudBackupServer) {
+        compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("account-server-url").performScrollTo()
+            .performTextReplacement(server.baseUrl)
+        compose.onNodeWithTag("account-check-server").performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            runCatching {
+                compose.onNodeWithTag("account-connection").assertTextContains("在线", substring = true)
+            }.isSuccess
+        }
+        compose.onNodeWithTag("account-username").performScrollTo()
+            .performTextReplacement("cloud_user")
+        compose.onNodeWithTag("account-password").performScrollTo()
+            .performTextReplacement("secret1")
+        compose.onNodeWithTag("account-submit").performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            compose.onNodeWithTag("account-authenticated").fetchSemanticsNodeOrNull() != null
+        }
+    }
+
+    private suspend fun snapshot(db: AppDatabase, context: android.content.Context): LocalSnapshot {
         val dao = db.dao()
         return LocalSnapshot(
             actions = dao.actions().size,
             templates = dao.templates().size,
             days = dao.days().size,
             entries = dao.entries().size,
-            stages = dao.stages().size
+            stages = dao.stages().size,
+            localBackupFiles = File(context.filesDir, "auto_backups")
+                .listFiles()
+                .orEmpty()
+                .sortedBy { it.name }
+                .map { Triple(it.name, it.length(), it.lastModified()) }
         )
     }
 
@@ -159,11 +214,17 @@ private class LocalCloudBackupServer : Closeable {
     private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val baseUrl: String = "http://127.0.0.1:${socket.localPort}"
     val uploadBodies = CopyOnWriteArrayList<String>()
+    val uploadedBackupJson = CopyOnWriteArrayList<String>()
     val uploadAuthorization = AtomicReference<String?>()
     val lastUploadedSize = AtomicLong(0L)
     private val failFirstUpload = AtomicBoolean(true)
+    private val rejectAuthentication = AtomicBoolean(false)
     private val record = AtomicReference<StoredRecord?>(null)
     private val lastListQuery = AtomicReference<String?>()
+
+    fun rejectAuthentication() {
+        rejectAuthentication.set(true)
+    }
 
     @Volatile
     private var closed = false
@@ -196,7 +257,9 @@ private class LocalCloudBackupServer : Closeable {
             "/api/backup/list" -> {
                 lastListQuery.set(query)
                 val current = record.get()
-                if (current == null) {
+                if (rejectAuthentication.get()) {
+                    401 to """{"code":401,"message":"登录状态已失效","data":null}"""
+                } else if (current == null) {
                     200 to ok("""{"total":0,"records":[]}""")
                 } else {
                     200 to ok(
@@ -206,13 +269,17 @@ private class LocalCloudBackupServer : Closeable {
             }
             "/api/backup/upload" -> {
                 uploadAuthorization.set(request.headers["authorization"])
+                if (rejectAuthentication.get()) {
+                    return 401 to """{"code":401,"message":"登录状态已失效","data":null}"""
+                }
                 val bodyText = String(request.body, StandardCharsets.UTF_8)
                 uploadBodies += bodyText
+                val filePart = extractFilePart(request.headers["content-type"].orEmpty(), request.body)
+                    ?: return 500 to """{"code":500,"message":"缺少备份文件","data":null}"""
+                uploadedBackupJson += String(filePart, StandardCharsets.UTF_8)
                 if (failFirstUpload.compareAndSet(true, false)) {
                     500 to """{"code":500,"message":"模拟网络中断","data":null}"""
                 } else {
-                    val filePart = extractFilePart(request.headers["content-type"].orEmpty(), request.body)
-                        ?: return 200 to """{"code":500,"message":"缺少备份文件","data":null}"""
                     val fileName = extractFileName(request.headers["content-type"].orEmpty(), request.body)
                     val stored = StoredRecord(901, fileName, filePart.size.toLong())
                     lastUploadedSize.set(stored.fileSize)

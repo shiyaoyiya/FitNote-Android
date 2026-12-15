@@ -29,4 +29,8 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repository.login(username, password) }
 
     fun logout() = viewModelScope.launch { repository.logout() }
+
+    suspend fun invalidateCloudSession(expected: AccountSession, reason: String) {
+        repository.invalidateSessionIfCurrent(expected, reason)
+    }
 }

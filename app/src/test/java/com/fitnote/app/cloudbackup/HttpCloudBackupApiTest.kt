@@ -1,12 +1,17 @@
 package com.fitnote.app.cloudbackup
 
 import com.fitnote.app.account.ApiFailureKind
+import com.fitnote.app.account.AccountHttpRequest
+import com.fitnote.app.account.AccountHttpResponse
+import com.fitnote.app.account.AccountTransport
 import com.fitnote.app.account.ApiResult
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CancellationException
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -29,6 +34,7 @@ class HttpCloudBackupApiTest {
     private val unauthorized = AtomicBoolean(false)
     private val serverFailure = AtomicBoolean(false)
     private val malformed = AtomicBoolean(false)
+    private val missingPageRecords = AtomicBoolean(false)
     private val slow = AtomicBoolean(false)
     private val zone = ZoneId.of("Asia/Shanghai")
 
@@ -160,6 +166,30 @@ class HttpCloudBackupApiTest {
         assertEquals(ApiFailureKind.TIMEOUT, timeout.kind)
     }
 
+    @Test
+    fun listRejectsAPageThatOmitsItsRecordsArrayEvenWhenTotalLooksValid() = runBlocking {
+        missingPageRecords.set(true)
+
+        val result = api.list(baseUrl, "jwt", 1, 10, "", 1_000)
+
+        assertTrue(result is ApiResult.Failure)
+        assertEquals(ApiFailureKind.INVALID_RESPONSE, (result as ApiResult.Failure).kind)
+    }
+
+    @Test
+    fun cancelledRequestsRemainCancellationsInsteadOfBecomingNetworkFailures() {
+        val api = HttpCloudBackupApi(object : AccountTransport {
+            override suspend fun execute(request: AccountHttpRequest): AccountHttpResponse =
+                throw CancellationException("left the screen")
+        })
+
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                api.list(baseUrl, "jwt", 1, 10, "", 1_000)
+            }
+        }
+    }
+
     private fun handle(exchange: HttpExchange) {
         try {
             authHeader.set(exchange.requestHeaders.getFirst("Authorization"))
@@ -189,6 +219,8 @@ class HttpCloudBackupApiTest {
                         respond(exchange, 401, """{"code":401,"message":"未登录","data":null}""")
                     } else if (malformed.get()) {
                         respond(exchange, 200, "not-json")
+                    } else if (missingPageRecords.get()) {
+                        respond(exchange, 200, ok("""{"total":2}"""))
                     } else {
                         respond(
                             exchange,

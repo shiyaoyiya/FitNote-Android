@@ -1,12 +1,17 @@
 package com.fitnote.app.cloudbackup
 
 import com.fitnote.app.account.ApiFailureKind
+import com.fitnote.app.account.AccountHttpRequest
+import com.fitnote.app.account.AccountHttpResponse
+import com.fitnote.app.account.AccountTransport
 import com.fitnote.app.account.ApiResult
+import com.fitnote.app.account.UrlConnectionAccountTransport
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -46,7 +51,7 @@ interface CloudBackupApi {
  * GET  /api/backup/list?page=&size=&keyword=
  */
 class HttpCloudBackupApi(
-    private val transport: CloudBackupTransport = UrlConnectionCloudBackupTransport(),
+    private val transport: AccountTransport = UrlConnectionAccountTransport(),
     private val zoneId: ZoneId = ZoneId.systemDefault(),
     private val boundaryFactory: () -> String = { "fitnote-${UUID.randomUUID()}" }
 ) : CloudBackupApi {
@@ -64,17 +69,18 @@ class HttpCloudBackupApi(
         val body = buildMultipart(boundary, safeFileName, content, note)
         val response = try {
             transport.execute(
-                CloudBackupHttpRequest(
+                AccountHttpRequest(
                     method = "POST",
                     url = "${serverUrl.trimEnd('/')}/api/backup/upload",
-                    headers = mapOf("Authorization" to "Bearer $accessToken"),
+                    bearerToken = accessToken,
                     contentType = "multipart/form-data; boundary=$boundary",
-                    body = body,
-                    timeoutMillis = timeoutMillis
-                ),
-                onProgress
+                    bodyBytes = body,
+                    timeoutMillis = timeoutMillis,
+                    onUploadProgress = onProgress
+                )
             )
         } catch (error: Throwable) {
+            if (error is CancellationException) throw error
             return failureFor(error)
         }
         return when (val envelope = parseEnvelope(response)) {
@@ -112,14 +118,15 @@ class HttpCloudBackupApi(
         }
         val response = try {
             transport.execute(
-                CloudBackupHttpRequest(
+                AccountHttpRequest(
                     method = "GET",
                     url = "${serverUrl.trimEnd('/')}/api/backup/list?$query",
-                    headers = mapOf("Authorization" to "Bearer $accessToken"),
+                    bearerToken = accessToken,
                     timeoutMillis = timeoutMillis
                 )
             )
         } catch (error: Throwable) {
+            if (error is CancellationException) throw error
             return failureFor(error)
         }
         return when (val envelope = parseEnvelope(response)) {
@@ -144,7 +151,7 @@ class HttpCloudBackupApi(
         val data: JsonElement?
     )
 
-    private fun parseEnvelope(response: CloudBackupHttpResponse): ApiResult<Envelope> {
+    private fun parseEnvelope(response: AccountHttpResponse): ApiResult<Envelope> {
         if (response.status == 401 || response.status == 403) {
             return failure(ApiFailureKind.UNAUTHORIZED, "登录状态无效或已过期，请重新登录账号", response.status)
         }
@@ -173,15 +180,21 @@ class HttpCloudBackupApi(
     }
 
     private fun parsePage(data: JsonObject): CloudBackupPage {
-        val array = data.get("records") as? JsonArray ?: data.get("list") as? JsonArray ?: JsonArray()
+        val array = data.get("records") as? JsonArray
+            ?: data.get("list") as? JsonArray
+            ?: throw IllegalArgumentException("Backup page is missing its records array")
         val records = array.mapNotNull { element ->
             (element as? JsonObject)?.let { runCatching { parseRecord(it) }.getOrNull() }
         }
-        val total = data.int("total") ?: records.size
         if (array.size() > 0 && records.size != array.size()) {
             throw IllegalArgumentException("Backup page contains an invalid record")
         }
-        return CloudBackupPage(total.coerceAtLeast(records.size), records)
+        val total = data.long("total")
+            ?: throw IllegalArgumentException("Backup page is missing total")
+        if (total !in records.size.toLong()..Int.MAX_VALUE.toLong()) {
+            throw IllegalArgumentException("Backup page total is invalid")
+        }
+        return CloudBackupPage(total.toInt(), records)
     }
 
     private fun parseRecord(obj: JsonObject): CloudBackupRecord {
@@ -192,10 +205,16 @@ class HttpCloudBackupApi(
             createTimeElement.isJsonArray -> createTimeElement.asJsonArray.joinToString("-") { it.asString }
             else -> ""
         }
+        require(createTimeRaw.isNotBlank()) { "Backup record is missing createTime" }
+        val id = obj.long("id") ?: throw IllegalArgumentException("Backup record is missing id")
+        val fileName = obj.string("fileName")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("Backup record is missing fileName")
+        val fileSize = obj.long("fileSize")?.takeIf { it > 0L }
+            ?: throw IllegalArgumentException("Backup record is missing fileSize")
         return CloudBackupRecord(
-            id = obj.long("id"),
-            fileName = obj.string("fileName")?.takeIf { it.isNotBlank() } ?: "fitnote-backup.json",
-            fileSize = obj.long("fileSize") ?: 0L,
+            id = id,
+            fileName = fileName,
+            fileSize = fileSize,
             backupType = obj.int("backupType"),
             version = obj.string("version"),
             totalDays = obj.int("totalDays") ?: 0,

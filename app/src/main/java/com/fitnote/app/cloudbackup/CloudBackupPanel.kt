@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -114,14 +115,16 @@ fun CloudBackupPanel(
                 Surface(
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("cloud-backup-upload-result")
+                    modifier = Modifier.fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
+                        .testTag("cloud-backup-upload-result")
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            "上传成功 · ${formatCloudBackupEpochMillis(upload.completedAtMillis)}",
+                            "上传成功 · ${formatCloudBackupCompletionTime(upload.completedAtMillis)}",
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -202,7 +205,7 @@ private fun CloudBackupList(
         }
         is CloudListState.Offline -> {
             Text(
-                "离线：${state.message}。请检查网络或服务器连接后刷新；本地训练和本地备份不受影响。",
+                "离线：${state.message}。请检查网络，或到页面上方重新核对服务器地址与连接状态后刷新；本地训练和本地备份不受影响。",
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.testTag("cloud-backup-offline")
             )
@@ -254,7 +257,9 @@ private fun CloudBackupRecordCard(record: CloudBackupRecord) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().testTag("cloud-backup-record-${record.id ?: record.fileName}")
+        modifier = Modifier.fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .testTag("cloud-backup-record-${record.id ?: record.fileName}")
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
