@@ -121,6 +121,20 @@ class TemplateSquareApiContractTest {
     }
 
     @Test
+    fun signedInFavoritesUseTheAuthoritativePaginatedEndpoint() = runBlocking {
+        val result = api.collections(baseUrl, page = 2, size = 100, "jwt-from-login", 1_000)
+            as ApiResult.Success
+
+        assertEquals("/api/template/collect/page", requestTarget.get().substringBefore('?'))
+        assertEquals("2", query(requestTarget.get())["page"])
+        assertEquals("100", query(requestTarget.get())["size"])
+        assertEquals("Bearer jwt-from-login", authorization.get())
+        assertEquals(23L, result.value.total)
+        assertEquals(listOf(12L), result.value.templates.map { it.id })
+        assertEquals("下肢日", result.value.templates.single().name)
+    }
+
+    @Test
     fun authenticatedDownloadAndCollectionMutationsUseExistingServerContract() = runBlocking {
         val session = (HttpAccountApi().login(baseUrl, "alice", "secret123", 1_000)
             as ApiResult.Success<AccountSession>).value
@@ -241,6 +255,26 @@ class TemplateSquareApiContractTest {
                     200,
                     ok("""[{"id":1,"name":"胸部","color":"#f00"},{"id":2,"name":"腿部","color":"#0f0"}]""")
                 )
+                "/api/template/collect/page" -> {
+                    if (authorization.get() != "Bearer jwt-from-login") {
+                        respond(exchange, 401, """{"code":401,"message":"请先登录","data":null}""")
+                    } else {
+                        respond(
+                            exchange,
+                            200,
+                            ok(
+                                """
+                                {"total":23,"records":[
+                                  {"id":12,"name":"下肢日","description":"","coverColor":"#52c41a",
+                                   "actionCount":1,"totalSets":5,"isOfficial":0,"sortWeight":0,
+                                   "viewCount":7,"collectCount":2,"downloadCount":2,
+                                   "createTime":"2026-12-13T08:00:00","userName":null,"tags":[]}
+                                ]}
+                                """.trimIndent()
+                            )
+                        )
+                    }
+                }
                 "/api/template/square/11" -> {
                     val signedIn = authorization.get() == "Bearer jwt-from-login"
                     respond(

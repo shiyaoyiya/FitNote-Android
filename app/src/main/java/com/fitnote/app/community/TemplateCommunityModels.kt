@@ -1,5 +1,6 @@
 package com.fitnote.app.community
 
+import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
 
 enum class ExistingTemplateReason {
@@ -73,6 +74,14 @@ interface TemplateCommunityOperations {
 
     fun favorites(serverUrl: String, userId: String): List<CommunityFavorite>
 
+    suspend fun refreshFavorites(
+        serverUrl: String,
+        accessToken: String,
+        userId: String,
+        timeoutMillis: Int
+    ): ApiResult<List<CommunityFavorite>> =
+        ApiResult.Success(favorites(serverUrl, userId))
+
     fun recordAuthoritativeDetail(
         serverUrl: String,
         userId: String,
@@ -101,4 +110,13 @@ interface TemplateCommunityApi {
         bearerToken: String,
         timeoutMillis: Int
     ): ApiResult<Unit>
+
+    suspend fun collections(
+        serverUrl: String,
+        page: Int,
+        size: Int,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<SquarePage> =
+        ApiResult.Failure(ApiFailureKind.INVALID_RESPONSE, "服务器未提供收藏列表接口")
 }

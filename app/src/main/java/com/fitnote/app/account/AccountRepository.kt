@@ -677,11 +677,6 @@ class AccountRepository(
      * Clear the Keystore-backed session only when it is still the exact session that
      * made the failed request, so a stale response cannot sign out a newer login.
      */
-    /**
-     * A cloud request can discover that its bearer credential is no longer accepted.
-     * Clear the Keystore-backed session only when it is still the exact session that
-     * made the failed request, so a stale response cannot sign out a newer login.
-     */
     suspend fun invalidateSessionIfCurrent(expected: AccountSession, reason: String): Boolean =
         mutex.withLock {
             val current = (_state.value.session as? SessionState.Authenticated)?.session
@@ -869,7 +864,6 @@ class AccountRepository(
             }
         }
         // Keep the current in-memory and on-disk copy untouched. Network/server failure is not a write.
-        if (previous == null) Unit
     }
 
     private fun markSecurityCompleted(operation: AccountSecurityOperation) {

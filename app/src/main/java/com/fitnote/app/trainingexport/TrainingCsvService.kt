@@ -40,7 +40,8 @@ class TrainingCsvService(private val db: AppDatabase) {
                 if (snapshot.isAerobic) {
                     TrainingCsvTemplate(
                         name = snapshot.name.ifBlank { "未命名有氧" },
-                        aerobic = true
+                        aerobic = true,
+                        aerobicCapacityKg = snapshot.aerobicMinutes ?: 0.0
                     )
                 } else {
                     val templateEntries = entries.filter { entry ->

@@ -382,7 +382,9 @@ class TemplateSharingControllerTest {
             token
         )
         fallback.load()
-        assertTrue(fallback.shareText(83).orEmpty().contains("FN-83"))
+        val fallbackText = fallback.shareText(83).orEmpty()
+        assertTrue(fallbackText.contains("$server/api/template/square/83"))
+        assertFalse(fallbackText.contains("FN-83"))
     }
 
     @Test

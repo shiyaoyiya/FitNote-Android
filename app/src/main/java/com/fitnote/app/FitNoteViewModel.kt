@@ -64,7 +64,6 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val trainingText = TrainingTextService(db)
     private val trainingCsv = TrainingCsvService(db)
     private val categoryService = CategoryService(db)
-    private val templateStore = TemplateRepository(db)
     private val dayTypeService = DayTypeService(db)
     private val dayActionStore = DayActionService(db)
     private val settingsStore = SettingsStore(app)
@@ -76,6 +75,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         baselineStore = FileBackupBaselineStore(File(app.filesDir, "backups/last-successful-baseline.json"))
     )
     private val backupMutex = Mutex()
+    private val bodyPlan = BodyPlanUseCases(db, ::today, System::currentTimeMillis, ::notify)
+    private val trainingCatalog = TrainingCatalogUseCases(db, ::notify)
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
     val actions = dao.observeActions().cached(emptyList())
@@ -143,12 +144,9 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun saveAutoBackup(key: String) {
-        val record = gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
-        if (record.success) {
-            File(record.path).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.let { snapshot ->
-                runCatching { incrementalBackups.recordSuccessfulBackup(snapshot) }
-            }
-        }
+        // Private recovery points are not exchange baselines. Advancing the incremental baseline
+        // here would make a completed workout disappear from the next cross-device backup.
+        gateway.saveAutoBackup(key, File(getApplication<Application>().filesDir, "auto_backups"))
     }
 
     private suspend fun <T> backupOperation(block: suspend () -> T): Result<T> = backupMutex.withLock {
@@ -570,23 +568,23 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addCategory(name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
-        categoryCommand(onResult) { categoryService.addCategory(name) }
+        categoryCommand(onResult) { trainingCatalog.addCategory(name) }
 
     fun renameCategory(id: String, name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
-        categoryCommand(onResult) { categoryService.renameCategory(id, name) }
+        categoryCommand(onResult) { trainingCatalog.renameCategory(id, name) }
 
     fun deleteCategory(id: String, migrateToId: String? = null, onResult: (CategoryCommandResult) -> Unit = {}) =
-        categoryCommand(onResult) { categoryService.deleteCategory(id, migrateToId) }
+        categoryCommand(onResult) { trainingCatalog.deleteCategory(id, migrateToId) }
 
     fun addSubcategory(categoryId: String, name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
-        categoryCommand(onResult) { categoryService.addSubcategory(categoryId, name) }
+        categoryCommand(onResult) { trainingCatalog.addSubcategory(categoryId, name) }
 
     fun renameSubcategory(
         categoryId: String, id: String, name: String, onResult: (CategoryCommandResult) -> Unit = {}
-    ) = categoryCommand(onResult) { categoryService.renameSubcategory(categoryId, id, name) }
+    ) = categoryCommand(onResult) { trainingCatalog.renameSubcategory(categoryId, id, name) }
 
     fun deleteSubcategory(categoryId: String, id: String, onResult: (CategoryCommandResult) -> Unit = {}) =
-        categoryCommand(onResult) { categoryService.deleteSubcategory(categoryId, id) }
+        categoryCommand(onResult) { trainingCatalog.deleteSubcategory(categoryId, id) }
 
     private fun categoryCommand(
         onResult: (CategoryCommandResult) -> Unit,
@@ -601,82 +599,28 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         id: String?, name: String, categories: String, subcategories: String,
         unilateral: Boolean, mode: BodyweightMode, createdAt: Long = System.currentTimeMillis()
     ) = viewModelScope.launch(Dispatchers.IO) {
-        if (name.isBlank()) { notify("动作名称不能为空"); return@launch }
-        val existing = actions.value.firstOrNull { it.id == id }
-        val actionId = id ?: "u:${UUID.randomUUID()}"
-        val categoryIds = categories.split('|').map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        if (categoryIds.isEmpty()) { notify("请至少选择一个身体部位"); return@launch }
-        val subcategoryRefs = subcategories.split('|').map { it.trim() }.filter { it.contains(':') }.mapNotNull { token ->
-            val categoryId = token.substringBefore(':')
-            val subcategoryId = token.substringAfter(':')
-            if (categoryId in categoryIds && subcategoryId.isNotBlank()) categoryId to subcategoryId else null
-        }.distinct()
-        db.withTransaction {
-            dao.putAction(ActionEntity(
-                id = actionId, name = name.trim(), categories = categoryIds.joinToString("|"),
-                subcategories = subcategoryRefs.joinToString("|") { "${it.first}:${it.second}" },
-                categoryName = categories.substringBefore('|').substringBefore(',').trim(),
-                createdAt = existing?.createdAt ?: createdAt, isUnilateral = unilateral, bodyweightMode = mode.name,
-                deletedAt = existing?.deletedAt, archived = false
-            ))
-            dao.deleteActionCategoriesForAction(actionId)
-            dao.deleteActionSubcategoriesForAction(actionId)
-            dao.putActionCategories(categoryIds.map { ActionCategoryEntity(actionId, it) })
-            dao.putActionSubcategories(subcategoryRefs.map { (categoryId, subcategoryId) ->
-                ActionSubcategoryEntity(actionId, categoryId, subcategoryId)
-            })
-        }
-        notify("动作已保存")
+        trainingCatalog.saveAction(id, name, categories, subcategories, unilateral, mode, createdAt)
     }
 
     fun deleteAction(id: String) = viewModelScope.launch(Dispatchers.IO) {
-        val a = actions.value.firstOrNull { it.id == id } ?: return@launch
-        dao.putAction(a.copy(deletedAt = System.currentTimeMillis()))
-        notify("已从当前动作库移除，历史记录保留")
+        trainingCatalog.deleteAction(id)
     }
 
     fun saveTemplate(id: String?, name: String, color: String, links: List<Pair<String, Int>>) =
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                templateStore.save(
-                    id = id,
-                    name = name,
-                    color = color,
-                    links = links.map { (actionId, sets) -> TemplateLinkDraft(actionId, sets) }
-                )
-                notify("模板已保存")
-            } catch (e: IllegalArgumentException) {
-                notify(e.message ?: "模板保存失败")
-            } catch (e: IllegalStateException) {
-                notify(e.message ?: "模板保存失败")
-            }
+            trainingCatalog.saveTemplate(id, name, color, links)
         }
 
     fun deleteTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
-        try {
-            if (templateStore.softDelete(id)) notify("模板已删除，历史训练日不受影响")
-        } catch (e: IllegalArgumentException) {
-            notify(e.message ?: "模板不存在")
-        }
+        trainingCatalog.deleteTemplate(id)
     }
 
     fun duplicateTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
-        try {
-            templateStore.duplicate(id)
-            notify("模板已复制")
-        } catch (e: IllegalArgumentException) {
-            notify(e.message ?: "模板复制失败")
-        }
+        trainingCatalog.duplicateTemplate(id)
     }
 
     fun applyTemplate(date: String, templateId: String) = viewModelScope.launch(Dispatchers.IO) {
-        try {
-            if (templateStore.applyToDay(date, templateId)) {
-                notify("已应用模板：${templates.value.firstOrNull { it.id == templateId }?.name.orEmpty()}")
-            }
-        } catch (e: IllegalStateException) {
-            notify(e.message ?: "模板应用失败")
-        }
+        trainingCatalog.applyTemplate(date, templateId)
     }
 
     fun addDayAction(
@@ -738,7 +682,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun setRestDay(date: String, rest: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         val existing = days.value.firstOrNull { it.date == date }
         if (!rest && entries.value.any { it.date == date && !it.isPlaceholder }) { notify("已有训练记录，不能设为休息日"); return@launch }
-        dao.putDay((existing ?: DayEntity(date)).copy(isRestDay = rest, color = if (rest) existing?.color.orEmpty() else existing?.color.orEmpty()))
+        dao.putDay((existing ?: DayEntity(date)).copy(isRestDay = rest, color = existing?.color.orEmpty()))
     }
 
     fun saveRestDay(
@@ -1017,70 +961,20 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveBodyProfile(gender: String, birth: String, height: Double, weight: Double, factor: Double) =
         viewModelScope.launch(Dispatchers.IO) {
-            val canonicalGender = BodyProfileRules.normalizeGender(gender)
-            val errors = BodyProfileRules.validateProfile(
-                BodyProfile(canonicalGender ?: gender, birth, height, weight, factor),
-                LocalDate.now()
-            )
-            if (canonicalGender == null || errors.isNotEmpty()) {
-                notify(errors.firstOrNull()?.message ?: "性别需为男或女")
-                return@launch
-            }
-            val now = System.currentTimeMillis()
-            dao.putProfile(BodyProfileEntity(gender = canonicalGender, birthYearMonth = birth, heightCm = height, weightKg = weight, activityFactor = factor, updatedAt = now))
-            dao.putWeight(WeightRecordEntity(today(), weight, now))
-            notify("身体档案已保存")
+            bodyPlan.saveBodyProfile(gender, birth, height, weight, factor)
         }
 
     fun recordWeight(date: String, weight: Double) = viewModelScope.launch(Dispatchers.IO) {
-        val errors = BodyProfileRules.validateWeight(date, weight, LocalDate.now())
-        if (errors.isNotEmpty()) { notify(errors.first().message); return@launch }
-        dao.putWeight(WeightRecordEntity(date, weight, System.currentTimeMillis()))
-        if (date == today()) profile.value?.let { dao.putProfile(it.copy(weightKg = weight, updatedAt = System.currentTimeMillis())) }
+        bodyPlan.recordWeight(date, weight)
     }
 
     fun saveAnniversary(id: String?, title: String, date: String, show: Boolean) = viewModelScope.launch(Dispatchers.IO) {
-        if (title.isBlank() || runCatching { LocalDate.parse(date) }.isFailure) { notify("请填写标题和有效日期"); return@launch }
-        dao.putAnniversary(AnniversaryEntity(id ?: UUID.randomUUID().toString(), title.trim(), date, show))
-        notify("纪念日已保存")
+        bodyPlan.saveAnniversary(id, title, date, show)
     }
-    fun deleteAnniversary(id: String) = viewModelScope.launch(Dispatchers.IO) { dao.deleteAnniversary(id) }
+    fun deleteAnniversary(id: String) = viewModelScope.launch(Dispatchers.IO) { bodyPlan.deleteAnniversary(id) }
 
     fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) = viewModelScope.launch(Dispatchers.IO) {
-        val canonicalMode = TrainingPlanRules.normalizeMode(mode)
-        val count = TrainingPlanRules.planLength(canonicalMode, cycleLength)
-        db.withTransaction {
-            val current = dao.plan()
-            val activeTemplates = dao.templates().filter { it.deletedAt == null }.associateBy { it.id }
-            val chosen = slots.toMap()
-                .filterKeys { it in 0 until count }
-                .mapValues { (_, templateId) -> activeTemplates[templateId] }
-                .filterValues { it != null }
-                .mapValues { (_, template) -> requireNotNull(template) }
-            val sameMode = current != null && TrainingPlanRules.normalizeMode(current.mode) == canonicalMode
-            dao.putPlan(
-                (current ?: PlanEntity()).copy(
-                    enabled = true,
-                    mode = canonicalMode,
-                    cycleLength = if (canonicalMode == "cycle") count else (current?.cycleLength ?: 3).coerceIn(1, TrainingPlanRules.MAX_CYCLE_DAYS),
-                    startOffset = if (sameMode) Math.floorMod(current.startOffset, count) else 0,
-                    lastActiveDate = if (sameMode) current.lastActiveDate else ""
-                )
-            )
-            dao.clearPlanSlots(canonicalMode)
-            dao.putPlanSlots((0 until count).map { index ->
-                val template = chosen[index]
-                PlanSlotEntity(
-                    mode = canonicalMode,
-                    dayIndex = index,
-                    position = index,
-                    enabled = template != null,
-                    templateId = template?.id,
-                    templateName = template?.name.orEmpty()
-                )
-            })
-        }
-        notify("分化计划已保存")
+        bodyPlan.savePlan(mode, cycleLength, slots)
     }
 
     fun saveDraft(date: String, templateId: String?, scroll: Int, weight: String, reps: String, actionId: String?) = viewModelScope.launch(Dispatchers.IO) {

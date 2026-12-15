@@ -31,13 +31,8 @@ class CloudBackupController(
     },
     private val onBackupSucceeded: suspend (String) -> Unit = {}
 ) {
-    private data class Credential(
-        val serverUrl: String,
-        val session: AccountSession
-    )
-
     private data class UploadSnapshot(
-        val credential: Credential,
+        val credential: CloudCredential,
         val generation: Long,
         val startedAtMillis: Long,
         val fileName: String,
@@ -48,7 +43,7 @@ class CloudBackupController(
     )
 
     private data class PendingRestore(
-        val credential: Credential,
+        val credential: CloudCredential,
         val generation: Long,
         val record: CloudBackupRecord,
         val parsed: ParsedBackup,
@@ -60,13 +55,23 @@ class CloudBackupController(
     val state: StateFlow<CloudBackupUiState> = _state.asStateFlow()
 
     @Volatile
-    private var credential: Credential? = null
+    private var credential: CloudCredential? = null
     private val generation = AtomicLong()
     private val listRequestId = AtomicLong()
     private val uploadMutex = Mutex()
     private val restoreMutex = Mutex()
     private val downloadRequestId = AtomicLong()
-    private val deleteRequestId = AtomicLong()
+    private val deleteCoordinator = CloudBackupDeleteCoordinator(
+        api = api,
+        state = _state,
+        credential = { credential },
+        generation = { generation.get() },
+        timeoutMillis = downloadTimeoutMillis,
+        expireCredential = ::expireCredential,
+        reloadPage = ::loadPage,
+        failureMessage = ::deleteFailureMessage,
+        isMissingTarget = ::isMissingTarget
+    )
     @Volatile
     private var pendingUpload: UploadSnapshot? = null
     @Volatile
@@ -85,7 +90,7 @@ class CloudBackupController(
         val normalized = serverUrl.trim().trimEnd('/')
         val authenticated = session as? SessionState.Authenticated
         val next = authenticated?.let {
-            Credential(normalized, it.session)
+            CloudCredential(normalized, it.session)
         }
         if (next == credential && normalized == _state.value.serverUrl) {
             return false
@@ -93,7 +98,7 @@ class CloudBackupController(
         generation.incrementAndGet()
         listRequestId.incrementAndGet()
         downloadRequestId.incrementAndGet()
-        deleteRequestId.incrementAndGet()
+        deleteCoordinator.invalidate()
         credential = next
         pendingUpload = null
         lastUploadNote = ""
@@ -361,116 +366,23 @@ class CloudBackupController(
     }
 
     fun requestDelete(record: CloudBackupRecord) {
-        if (_state.value.delete is CloudDeleteState.Deleting) return
-        _state.update { it.copy(delete = CloudDeleteState.Confirmation(record)) }
+        deleteCoordinator.request(record)
     }
 
     fun cancelDelete() {
-        if (_state.value.delete is CloudDeleteState.Deleting) return
-        deleteRequestId.incrementAndGet()
-        _state.update { it.copy(delete = CloudDeleteState.Idle) }
+        deleteCoordinator.cancel()
     }
 
     suspend fun confirmDelete() {
-        val confirmation = _state.value.delete as? CloudDeleteState.Confirmation ?: return
-        performDelete(confirmation.record)
+        deleteCoordinator.confirm()
     }
 
     suspend fun retryDelete() {
-        val failure = _state.value.delete as? CloudDeleteState.Failure ?: return
-        if (!failure.canRetry) return
-        performDelete(failure.record)
+        deleteCoordinator.retry()
     }
 
-    private suspend fun performDelete(record: CloudBackupRecord) {
-        val cred = credential
-        val expectedGeneration = generation.get()
-        val expectedRequestId = deleteRequestId.incrementAndGet()
-        if (cred == null) {
-            _state.update {
-                it.copy(
-                    delete = CloudDeleteState.Failure(
-                        record,
-                        "请先登录账号再删除云端备份；本地训练和本地备份未改变。",
-                        ApiFailureKind.UNAUTHORIZED,
-                        canRetry = false
-                    )
-                )
-            }
-            return
-        }
-        _state.update { it.copy(delete = CloudDeleteState.Deleting(record)) }
-        val result = try {
-            api.delete(
-                serverUrl = cred.serverUrl,
-                accessToken = cred.session.accessToken,
-                id = requireNotNull(record.id) { "云端备份记录缺少 id" },
-                timeoutMillis = downloadTimeoutMillis
-            )
-        } catch (error: CancellationException) {
-            if (isCurrentDelete(cred, expectedGeneration, expectedRequestId)) {
-                _state.update {
-                    if (it.delete is CloudDeleteState.Deleting) {
-                        it.copy(delete = CloudDeleteState.Idle)
-                    } else {
-                        it
-                    }
-                }
-            }
-            throw error
-        } catch (error: Throwable) {
-            ApiResult.Failure(
-                ApiFailureKind.SERVER,
-                error.message?.takeIf { it.isNotBlank() } ?: "删除请求失败"
-            )
-        }
-        if (!isCurrentDelete(cred, expectedGeneration, expectedRequestId)) return
-        when (result) {
-            is ApiResult.Failure -> {
-                _state.update {
-                    it.copy(
-                        delete = CloudDeleteState.Failure(
-                            record = record,
-                            message = deleteFailureMessage(result),
-                            kind = result.kind,
-                            canRetry = result.kind != ApiFailureKind.UNAUTHORIZED && !isMissingTarget(result)
-                        )
-                    )
-                }
-                if (result.kind == ApiFailureKind.UNAUTHORIZED) {
-                    expireCredential(cred, expectedGeneration)
-                }
-            }
-            is ApiResult.Success -> {
-                var refreshPage = 1
-                _state.update { current ->
-                    val content = current.list as? CloudListState.Content
-                    val remaining = content?.records?.filterNot { it.id == record.id }
-                    if (content != null && remaining != null) {
-                        val updated = content.copy(
-                            records = remaining,
-                            total = (content.total - 1).coerceAtLeast(remaining.size)
-                        )
-                        refreshPage = if (updated.records.isEmpty() && updated.page > 1) {
-                            updated.page - 1
-                        } else {
-                            updated.page
-                        }
-                        current.copy(list = updated, delete = CloudDeleteState.Success(record))
-                    } else {
-                        current.copy(delete = CloudDeleteState.Success(record))
-                    }
-                }
-                loadPage(refreshPage, _state.value.query)
-            }
-        }
-    }
-
-    private fun isCurrentDownload(cred: Credential, expectedGeneration: Long, requestId: Long): Boolean =
+    private fun isCurrentDownload(cred: CloudCredential, expectedGeneration: Long, requestId: Long): Boolean =
         isCurrent(cred, expectedGeneration) && downloadRequestId.get() == requestId
-
-    private fun isCurrentDelete(cred: Credential, expectedGeneration: Long, requestId: Long): Boolean =
-        isCurrent(cred, expectedGeneration) && deleteRequestId.get() == requestId
 
     private suspend fun loadPage(page: Int, query: String) {
         val cred = credential
@@ -712,10 +624,10 @@ class CloudBackupController(
         }
     }
 
-    private fun isCurrent(cred: Credential, expectedGeneration: Long): Boolean =
+    private fun isCurrent(cred: CloudCredential, expectedGeneration: Long): Boolean =
         generation.get() == expectedGeneration && credential == cred
 
-    private suspend fun expireCredential(cred: Credential, expectedGeneration: Long) {
+    private suspend fun expireCredential(cred: CloudCredential, expectedGeneration: Long) {
         if (isCurrent(cred, expectedGeneration)) {
             onSessionExpired(
                 cred.session,

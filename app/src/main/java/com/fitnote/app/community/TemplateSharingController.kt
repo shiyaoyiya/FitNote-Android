@@ -389,16 +389,16 @@ class TemplateSharingController(
                 ?.takeIf { it.id == record.id }
                 ?.shareCode
                 ?.takeIf { it.isNotBlank() }
-            ?: "FN-${record.id}"
         val link = record.shareUrl?.takeIf { it.isNotBlank() }
             ?: _state.value.lastPublished
                 ?.takeIf { it.id == record.id }
                 ?.shareUrl
                 ?.takeIf { it.isNotBlank() }
+            ?: "${serverUrl.trimEnd('/')}/api/template/square/${record.id}"
         return buildString {
             appendLine("FitNote 模板分享：${record.name}")
-            append("分享码：").append(code)
-            if (link != null) append("\n链接：").append(link)
+            if (code != null) append("分享码：").append(code).append('\n')
+            append("链接：").append(link)
             append("\n服务器：").append(serverUrl)
         }
     }
