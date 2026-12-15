@@ -41,9 +41,13 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
     val context = LocalContext.current
     var exportAction by remember { mutableStateOf<BackupExportAction?>(null) }
     var backupText by remember { mutableStateOf("") }
+    var pendingTrainingCsvName by remember { mutableStateOf<String?>(null) }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importPreview) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { vm.exportTo(it) } }
     val directoryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::selectBackupDirectory) }
+    val trainingCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        uri?.let { vm.exportTrainingCsv(it) }
+    }
 
     fun performExportAction(action: BackupExportAction) {
         when (action) {
@@ -114,6 +118,12 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
             },
             onPreview = { vm.previewBackupText(backupText) }
         )
+        TrainingExportPanel(
+            busy = busy,
+            onExportCsv = {
+                vm.prepareTrainingCsvExport { fileName -> pendingTrainingCsvName = fileName }
+            }
+        )
         SettingsPanel(settings, vm)
         BodyDataPanel(vm, profile, weights)
         PlanPanel(vm, templates, nav)
@@ -150,6 +160,26 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
                 }) { Text(confirm) }
             },
             dismissButton = { TextButton(onClick = { exportAction = null }) { Text("取消") } }
+        )
+    }
+    pendingTrainingCsvName?.let { fileName ->
+        AlertDialog(
+            onDismissRequest = { pendingTrainingCsvName = null },
+            title = { Text("导出个人训练 CSV") },
+            text = {
+                Text(
+                    "将最近 90 天的训练事实导出为明文 CSV（$fileName）。文件包含模板、动作、组数、容量和次数，可能涉及个人训练信息，请保存到你信任的位置。"
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingTrainingCsvName = null
+                    trainingCsvLauncher.launch(fileName)
+                }) { Text("选择保存位置") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTrainingCsvName = null }) { Text("取消") }
+            }
         )
     }
 }

@@ -23,6 +23,9 @@ import com.fitnote.app.domain.*
 import com.fitnote.app.platform.copyBackupText
 import com.fitnote.app.platform.readClipboardText
 import com.fitnote.app.platform.TimerScheduler
+import com.fitnote.app.trainingexport.TrainingCsvFileWriter
+import com.fitnote.app.trainingexport.TrainingCsvService
+import com.fitnote.app.trainingexport.trainingCsvFileName
 import com.fitnote.app.trainingtext.TrainingTextImportRequest
 import com.fitnote.app.trainingtext.TrainingTextImportResult
 import com.fitnote.app.trainingtext.TrainingTextPreview
@@ -37,6 +40,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.UUID
 
@@ -55,6 +59,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val gateway = BackupGateway(db)
     private val templateExchange = TemplateExchangeService(db)
     private val trainingText = TrainingTextService(db)
+    private val trainingCsv = TrainingCsvService(db)
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
     private val dayTypeService = DayTypeService(db)
@@ -334,6 +339,50 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             )
         }
+
+    fun prepareTrainingCsvExport(onReady: (String?) -> Unit) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                trainingCsv.exportRecent(LocalDate.now())
+                    .takeIf { it.hasData }
+                    ?.let { trainingCsvFileName(LocalDateTime.now()) }
+            }
+        }
+        result.fold(
+            onSuccess = { fileName ->
+                if (fileName == null) notify("最近 90 天没有可导出的训练数据")
+                onReady(fileName)
+            },
+            onFailure = {
+                notify("检查训练导出数据失败：${it.message ?: "读取错误"}")
+                onReady(null)
+            }
+        )
+    }
+
+    fun exportTrainingCsv(uri: Uri, onDone: (Result<Int>) -> Unit = {}) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                val document = trainingCsv.exportRecent(LocalDate.now())
+                if (!document.hasData) {
+                    runCatching { getApplication<Application>().contentResolver.delete(uri, null, null) }
+                    error("最近 90 天没有可导出的训练数据")
+                }
+                val app = getApplication<Application>()
+                TrainingCsvFileWriter().write(
+                    openOutput = { app.contentResolver.openOutputStream(uri, "w") },
+                    bytes = document.encodedBytes(),
+                    cleanup = { runCatching { app.contentResolver.delete(uri, null, null) } }
+                ).getOrThrow()
+                document.dataRows
+            }
+        }
+        result.fold(
+            onSuccess = { rows -> notify("训练 CSV 已导出：$rows 行数据") },
+            onFailure = { notify("CSV 导出失败，训练数据未改变：${it.message ?: "写入错误"}") }
+        )
+        onDone(result)
+    }
 
     fun copyBackupToClipboard(onDone: (Result<Unit>) -> Unit = {}) = viewModelScope.launch {
         val result = withContext(Dispatchers.IO) {
