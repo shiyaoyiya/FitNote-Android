@@ -155,6 +155,11 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
                         trainingTotals = trainingTotals,
                         busy = state.busy
                     )
+                    AccountSecurityPanel(
+                        vm = vm,
+                        state = state,
+                        session = session.session
+                    )
                     OutlinedButton(
                         onClick = vm::logout,
                         enabled = !state.busy,
@@ -214,6 +219,7 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
                         enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth().testTag("account-submit")
                     ) { Text(if (registerMode) "注册并登录" else "登录") }
+                    PasswordRecoveryPanel(vm = vm, state = state)
                 }
             }
             state.message?.let {
