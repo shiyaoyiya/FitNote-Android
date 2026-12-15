@@ -26,6 +26,7 @@ class TemplateSquareApiContractTest {
     private val mode = AtomicReference("normal")
     private val requestTarget = AtomicReference("")
     private val authorization = AtomicReference<String?>()
+    private val method = AtomicReference("")
 
     @Before
     fun start() {
@@ -120,6 +121,43 @@ class TemplateSquareApiContractTest {
     }
 
     @Test
+    fun authenticatedDownloadAndCollectionMutationsUseExistingServerContract() = runBlocking {
+        val session = (HttpAccountApi().login(baseUrl, "alice", "secret123", 1_000)
+            as ApiResult.Success<AccountSession>).value
+
+        val imported = api.download(baseUrl, 11, session.accessToken, 1_000) as ApiResult.Success
+        assertEquals("/api/template/square/11/download", requestTarget.get())
+        assertEquals("GET", method.get())
+        assertEquals("Bearer jwt-from-login", authorization.get())
+        assertTrue(imported.value.contains("\"actions\":[\"哑铃卧推\",\"哑铃飞鸟\"]"))
+
+        assertTrue(api.collect(baseUrl, 11, session.accessToken, 1_000) is ApiResult.Success)
+        assertEquals("/api/template/collect/11", requestTarget.get())
+        assertEquals("POST", method.get())
+        assertEquals("Bearer jwt-from-login", authorization.get())
+
+        assertTrue(api.uncollect(baseUrl, 11, session.accessToken, 1_000) is ApiResult.Success)
+        assertEquals("/api/template/collect/11", requestTarget.get())
+        assertEquals("DELETE", method.get())
+        assertEquals("Bearer jwt-from-login", authorization.get())
+    }
+
+    @Test
+    fun downloadAndCollectionNeverMutateWithoutSessionOrValidResponse() = runBlocking {
+        val missing = api.download(baseUrl, 11, " ", 1_000) as ApiResult.Failure
+        assertEquals(ApiFailureKind.UNAUTHORIZED, missing.kind)
+        assertEquals("", requestTarget.get())
+
+        val denied = api.collect(baseUrl, 11, "expired", 1_000) as ApiResult.Failure
+        assertEquals(ApiFailureKind.UNAUTHORIZED, denied.kind)
+        assertEquals("/api/template/collect/11", requestTarget.get())
+
+        mode.set("malformed-download")
+        val malformed = api.download(baseUrl, 11, "jwt-from-login", 1_000) as ApiResult.Failure
+        assertEquals(ApiFailureKind.INVALID_RESPONSE, malformed.kind)
+    }
+
+    @Test
     fun serverUnauthorizedMalformedAndTimeoutResponsesRemainFailures() = runBlocking {
         mode.set("server-error")
         val failed = api.list(baseUrl, SquareQuery(), 1_000) as ApiResult.Failure
@@ -144,6 +182,7 @@ class TemplateSquareApiContractTest {
         try {
             requestTarget.set(exchange.requestURI.toString())
             authorization.set(exchange.requestHeaders.getFirst("Authorization"))
+            method.set(exchange.requestMethod)
             val path = exchange.requestURI.path
             if (path == "/api/auth/user/login") {
                 exchange.requestBody.readBytes()
@@ -169,6 +208,10 @@ class TemplateSquareApiContractTest {
                 }
                 "malformed" -> {
                     respond(exchange, 200, "not-json")
+                    return
+                }
+                "malformed-download" -> {
+                    respond(exchange, 200, ok("null"))
                     return
                 }
                 "slow" -> Thread.sleep(350)
@@ -242,6 +285,28 @@ class TemplateSquareApiContractTest {
                         """.trimIndent()
                     )
                 )
+                "/api/template/square/11/download" -> {
+                    if (authorization.get() != "Bearer jwt-from-login") {
+                        respond(exchange, 401, """{"code":401,"message":"请先登录后再下载","data":null}""")
+                    } else {
+                        respond(
+                            exchange,
+                            200,
+                            ok(
+                                "\"{\\\"name\\\":\\\"上肢推\\\",\\\"actions\\\":[\\\"哑铃卧推\\\",\\\"哑铃飞鸟\\\"],\\\"actionSets\\\":{\\\"哑铃卧推\\\":4,\\\"哑铃飞鸟\\\":4}}\""
+                            )
+                        )
+                    }
+                }
+                "/api/template/collect/11" -> {
+                    if (authorization.get() != "Bearer jwt-from-login") {
+                        respond(exchange, 401, """{"code":401,"message":"请先登录","data":null}""")
+                    } else if (exchange.requestMethod in setOf("POST", "DELETE")) {
+                        respond(exchange, 200, ok("null"))
+                    } else {
+                        respond(exchange, 405, """{"code":405,"message":"方法不支持","data":null}""")
+                    }
+                }
                 else -> respond(exchange, 404, """{"code":404,"message":"模板不存在","data":null}""")
             }
         } finally {

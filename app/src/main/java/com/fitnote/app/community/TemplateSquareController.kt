@@ -1,6 +1,7 @@
 package com.fitnote.app.community
 
 import com.fitnote.app.account.ApiResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,16 +16,19 @@ class TemplateSquareController(
     serverUrl: String,
     bearerToken: String? = null,
     private val timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
+    private val community: TemplateCommunityOperations? = null,
     private val now: () -> Long = System::currentTimeMillis
 ) {
     private var serverUrl: String = serverUrl
     private var bearerToken: String? = bearerToken?.takeIf { it.isNotBlank() }
+    private var userId: String? = null
     private val _state = MutableStateFlow(TemplateSquareUiState())
     val state: StateFlow<TemplateSquareUiState> = _state.asStateFlow()
 
     private var listGeneration = 0L
     private var tagsGeneration = 0L
     private var detailGeneration = 0L
+    private var communityGeneration = 0L
 
     suspend fun load() {
         reload(_state.value.query.copy(page = 1), keepCurrent = false, forceTags = false)
@@ -116,7 +120,9 @@ class TemplateSquareController(
 
     suspend fun openDetail(id: Long) {
         val current = _state.value
-        val summary = current.templates.firstOrNull { it.id == id } ?: return
+        val summary = current.templates.firstOrNull { it.id == id }
+            ?: current.favorites.firstOrNull { it.template.id == id }?.template
+            ?: return
         if (current.detail?.loading == true && current.detail.summary.id == id) return
         val generation = ++detailGeneration
         val listAtStart = listGeneration
@@ -158,17 +164,41 @@ class TemplateSquareController(
                         cachedAtMillis = if (latest.fromCache) latest.cachedAtMillis ?: timestamp else timestamp
                     )
                 )
+                val signedInUserId = userId
+                val nextFavorites = when {
+                    signedInUserId == null -> latest.favorites.map {
+                        if (it.template.id == id) it.copy(template = freshSummary) else it
+                    }
+
+                    fresh.collected -> {
+                        latest.favorites.filterNot { it.template.id == id } +
+                            CommunityFavorite(
+                                serverUrl = serverUrl,
+                                userId = signedInUserId,
+                                template = freshSummary,
+                                confirmedAtMillis = timestamp
+                            )
+                    }
+
+                    else -> latest.favorites.filterNot { it.template.id == id }
+                }.sortedByDescending { it.confirmedAtMillis }
                 _state.value = latest.copy(
                     templates = updatedRows,
+                    favorites = nextFavorites,
                     detail = TemplateSquareDetailState(
                         summary = freshSummary,
                         actions = fresh.actions,
                         totalSets = fresh.totalSets,
+                        templateData = fresh.templateData,
+                        collected = fresh.collected,
                         loading = false,
                         fromCache = false,
                         error = null
                     )
                 )
+                if (signedInUserId != null) {
+                    community?.recordAuthoritativeDetail(serverUrl, signedInUserId, fresh)
+                }
             }
 
             is ApiResult.Failure -> {
@@ -185,6 +215,8 @@ class TemplateSquareController(
                             summary = cachedSummary,
                             actions = cached.detail.actions,
                             totalSets = cached.detail.totalSets,
+                            templateData = cached.detail.templateData,
+                            collected = false,
                             loading = false,
                             fromCache = true,
                             error = result.message
@@ -211,24 +243,246 @@ class TemplateSquareController(
 
     fun closeDetail() {
         detailGeneration++
-        _state.value = _state.value.copy(detail = null)
+        _state.value = _state.value.copy(
+            detail = null,
+            importPreview = null,
+            importError = null,
+            importMessage = null,
+            collectionError = null,
+            collectionBusy = false
+        )
+    }
+
+    suspend fun requestImport() {
+        val current = _state.value
+        val detail = current.detail ?: return
+        if (current.importing) return
+        if (bearerToken == null || userId == null) {
+            _state.value = current.copy(
+                importPreview = null,
+                importError = "登录后才能导入社区模板",
+                importMessage = null
+            )
+            return
+        }
+        val operations = community ?: return
+        _state.value = current.copy(importError = null, importMessage = null)
+        when (val result = operations.previewImport(serverUrl, detail.toDetail())) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    importPreview = result.value,
+                    importError = null
+                )
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    importPreview = null,
+                    importError = result.message,
+                    importMessage = null
+                )
+            }
+        }
+    }
+
+    suspend fun confirmImport() {
+        val current = _state.value
+        val preview = current.importPreview ?: return
+        val detail = current.detail ?: return
+        if (current.importing) return
+        val token = bearerToken
+        val signedInUserId = userId
+        if (token == null || signedInUserId == null) {
+            _state.value = current.copy(importError = "登录后才能导入社区模板", importPreview = null)
+            return
+        }
+        val operations = community ?: return
+        val sourceAtStart = serverUrl
+        val generation = communityGeneration
+        _state.value = current.copy(importing = true, importError = null, importMessage = null)
+        val result = try {
+            operations.confirmImport(
+                serverUrl = sourceAtStart,
+                accessToken = token,
+                userId = signedInUserId,
+                detail = detail.toDetail(),
+                preview = preview
+            )
+        } catch (cancelled: CancellationException) {
+            if (generation == communityGeneration) {
+                _state.value = _state.value.copy(importing = false)
+            }
+            throw cancelled
+        }
+        if (generation != communityGeneration) return
+        when (result) {
+            is ApiResult.Success -> {
+                val latest = _state.value
+                val latestDetail = latest.detail
+                val updatedSummary = latestDetail?.summary?.copy(
+                    downloadCount = result.value.downloadCount
+                        ?: (latestDetail.summary.downloadCount + 1)
+                )
+                _state.value = latest.copy(
+                    templates = latest.templates.map {
+                        if (it.id == updatedSummary?.id) updatedSummary else it
+                    },
+                    favorites = latest.favorites.map {
+                        if (it.template.id == updatedSummary?.id) {
+                            it.copy(template = updatedSummary)
+                        } else {
+                            it
+                        }
+                    },
+                    detail = if (latestDetail != null && updatedSummary != null) {
+                        latestDetail.copy(summary = updatedSummary)
+                    } else {
+                        latestDetail
+                    },
+                    importPreview = null,
+                    importing = false,
+                    importError = null,
+                    importMessage = "已导入本地模板「${result.value.templateName}」"
+                )
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    importing = false,
+                    importError = result.message
+                )
+            }
+        }
+    }
+
+    fun cancelImport() {
+        _state.value = _state.value.copy(importPreview = null, importError = null)
+    }
+
+    fun clearImportMessage() {
+        _state.value = _state.value.copy(importMessage = null)
+    }
+
+    suspend fun toggleCollection() {
+        val current = _state.value
+        val detail = current.detail ?: return
+        if (current.collectionBusy) return
+        val token = bearerToken
+        val signedInUserId = userId
+        if (token == null || signedInUserId == null) {
+            _state.value = current.copy(collectionError = "登录后才能收藏模板")
+            return
+        }
+        val operations = community ?: return
+        val sourceAtStart = serverUrl
+        val generation = communityGeneration
+        val collect = !detail.collected
+        _state.value = current.copy(collectionBusy = true, collectionError = null)
+        val result = try {
+            operations.setCollected(
+                serverUrl = sourceAtStart,
+                accessToken = token,
+                userId = signedInUserId,
+                template = detail.summary,
+                collect = collect
+            )
+        } catch (cancelled: CancellationException) {
+            if (generation == communityGeneration) {
+                _state.value = _state.value.copy(collectionBusy = false)
+            }
+            throw cancelled
+        }
+        if (generation != communityGeneration) return
+        when (result) {
+            is ApiResult.Success -> {
+                val latest = _state.value
+                val latestDetail = latest.detail ?: return
+                val updatedSummary = latestDetail.summary.copy(
+                    collectCount = result.value.collectCount.coerceAtLeast(0)
+                )
+                val nextFavorites = when {
+                    !result.value.collected -> latest.favorites.filterNot {
+                        it.template.id == updatedSummary.id
+                    }
+
+                    result.value.favorite != null -> {
+                        latest.favorites.filterNot { it.template.id == updatedSummary.id } +
+                            result.value.favorite.copy(
+                                template = result.value.favorite.template.copy(
+                                    collectCount = result.value.collectCount
+                                )
+                            )
+                    }
+
+                    else -> latest.favorites.filterNot {
+                        it.template.id == updatedSummary.id
+                    } + CommunityFavorite(
+                        serverUrl = sourceAtStart,
+                        userId = signedInUserId,
+                        template = updatedSummary,
+                        confirmedAtMillis = now()
+                    )
+                }.sortedByDescending { it.confirmedAtMillis }
+                _state.value = latest.copy(
+                    templates = latest.templates.map {
+                        if (it.id == updatedSummary.id) updatedSummary else it
+                    },
+                    favorites = nextFavorites,
+                    detail = latestDetail.copy(
+                        summary = updatedSummary,
+                        collected = result.value.collected
+                    ),
+                    collectionBusy = false,
+                    collectionError = null
+                )
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    collectionBusy = false,
+                    collectionError = result.message
+                )
+            }
+        }
     }
 
     /**
      * A changed server invalidates every in-flight response and all visible data. Changing
      * only the token keeps the current public list; the next detail call uses the new session.
      */
-    fun updateSource(newServerUrl: String, newBearerToken: String?) {
+    fun updateSource(newServerUrl: String, newBearerToken: String?, newUserId: String? = null) {
         val safeToken = newBearerToken?.takeIf { it.isNotBlank() }
+        val safeUser = newUserId?.takeIf { it.isNotBlank() && safeToken != null }
+        if (newServerUrl != serverUrl || safeToken != bearerToken || safeUser != userId) {
+            communityGeneration++
+        }
         if (newServerUrl != serverUrl) {
             serverUrl = newServerUrl
             bearerToken = safeToken
+            userId = safeUser
             listGeneration++
             tagsGeneration++
             detailGeneration++
-            _state.value = TemplateSquareUiState()
+            _state.value = TemplateSquareUiState(
+                favorites = community?.favorites(serverUrl, safeUser.orEmpty()).orEmpty()
+            )
         } else {
             bearerToken = safeToken
+            userId = safeUser
+            val current = _state.value
+            _state.value = current.copy(
+                favorites = if (safeUser != null) {
+                    community?.favorites(serverUrl, safeUser).orEmpty()
+                } else {
+                    emptyList()
+                },
+                detail = if (safeUser == null) {
+                    current.detail?.copy(collected = false)
+                } else {
+                    current.detail
+                },
+                collectionError = null
+            )
         }
     }
 
@@ -251,6 +505,12 @@ class TemplateSquareController(
             fromCache = if (retain) current.fromCache else false,
             cachedAtMillis = if (retain) current.cachedAtMillis else null,
             detail = null,
+            importPreview = null,
+            importError = null,
+            importMessage = null,
+            importing = false,
+            collectionBusy = false,
+            collectionError = null,
             endReached = if (retain) current.endReached else false
         )
         val loaded = loadFirstPage(normalized, generation) ?: return
@@ -385,6 +645,14 @@ class TemplateSquareController(
     }
 
     private fun cacheQuery(query: SquareQuery): SquareQuery = query.copy(page = 1)
+
+    private fun TemplateSquareDetailState.toDetail() = SquareTemplateDetail(
+        summary = summary,
+        actions = actions,
+        totalSets = totalSets,
+        collected = collected,
+        templateData = templateData
+    )
 
     private sealed interface LoadResult {
         data class Fresh(

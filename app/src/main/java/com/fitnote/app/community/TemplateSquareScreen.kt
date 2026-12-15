@@ -47,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.account.AccountUiState
+import com.fitnote.app.account.SessionState
 import java.text.DateFormat
 import java.util.Date
 
@@ -54,6 +55,7 @@ import java.util.Date
 fun TemplateSquareRoute(
     accountState: AccountUiState,
     onBack: () -> Unit,
+    onLogin: () -> Unit,
     vm: TemplateSquareViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -65,6 +67,7 @@ fun TemplateSquareRoute(
     TemplateSquareScreen(
         state = state,
         sourceServer = sourceServer,
+        signedIn = accountState.session is SessionState.Authenticated,
         onBack = onBack,
         onSearch = vm::search,
         onSelectTag = vm::selectTag,
@@ -74,7 +77,12 @@ fun TemplateSquareRoute(
         onRetryTags = vm::retryTags,
         onOpenDetail = vm::openDetail,
         onRetryDetail = vm::retryDetail,
-        onCloseDetail = vm::closeDetail
+        onCloseDetail = vm::closeDetail,
+        onLogin = onLogin,
+        onRequestImport = vm::requestImport,
+        onConfirmImport = vm::confirmImport,
+        onCancelImport = vm::cancelImport,
+        onToggleCollection = vm::toggleCollection
     )
 }
 
@@ -82,6 +90,7 @@ fun TemplateSquareRoute(
 fun TemplateSquareScreen(
     state: TemplateSquareUiState,
     sourceServer: String,
+    signedIn: Boolean,
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     onSelectTag: (Long?) -> Unit,
@@ -91,11 +100,25 @@ fun TemplateSquareScreen(
     onRetryTags: () -> Unit,
     onOpenDetail: (Long) -> Unit,
     onRetryDetail: () -> Unit,
-    onCloseDetail: () -> Unit
+    onCloseDetail: () -> Unit,
+    onLogin: () -> Unit,
+    onRequestImport: () -> Unit,
+    onConfirmImport: () -> Unit,
+    onCancelImport: () -> Unit,
+    onToggleCollection: () -> Unit
 ) {
     var searchInput by rememberSaveable { mutableStateOf(state.query.keyword) }
+    var showingFavorites by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
-    BackHandler(enabled = state.detail != null) { onCloseDetail() }
+    BackHandler(
+        enabled = state.importPreview != null || state.detail != null || showingFavorites
+    ) {
+        when {
+            state.importPreview != null -> onCancelImport()
+            state.detail != null -> onCloseDetail()
+            else -> showingFavorites = false
+        }
+    }
 
     Column(Modifier.fillMaxSize().testTag("template-square-screen")) {
         Row(
@@ -124,6 +147,26 @@ fun TemplateSquareScreen(
             ) { Text(if (state.loading) "刷新中" else "刷新") }
         }
 
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = !showingFavorites,
+                onClick = { showingFavorites = false },
+                label = { Text("模板广场") },
+                modifier = Modifier.testTag("square-view-all")
+            )
+            FilterChip(
+                selected = showingFavorites,
+                onClick = { showingFavorites = true },
+                label = { Text("本机收藏 ${state.favorites.size}".trim()) },
+                modifier = Modifier.testTag("square-view-favorites")
+            )
+        }
+
+        if (!showingFavorites) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -192,8 +235,9 @@ fun TemplateSquareScreen(
                 )
             }
         }
+        }
 
-        state.tagsError?.let { error ->
+        if (!showingFavorites) state.tagsError?.let { error ->
             SquareMessagePanel(
                 title = if (state.tagsFromCache) "标签来自缓存，暂未更新" else "标签加载失败",
                 detail = error,
@@ -202,12 +246,12 @@ fun TemplateSquareScreen(
                 tag = "square-tags-error"
             )
         }
-        if (state.loading) {
+        if (!showingFavorites && state.loading) {
             LinearProgressIndicator(
                 Modifier.fillMaxWidth().testTag("square-loading")
             )
         }
-        state.loadError?.let { error ->
+        if (!showingFavorites) state.loadError?.let { error ->
             when {
                 state.fromCache -> {
                     val cachedAt = state.cachedAtMillis?.let {
@@ -238,6 +282,15 @@ fun TemplateSquareScreen(
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
+                showingFavorites -> {
+                    CommunityFavoritesList(
+                        favorites = state.favorites,
+                        signedIn = signedIn,
+                        onOpen = onOpenDetail,
+                        onSignIn = onLogin
+                    )
+                }
+
                 state.loading && state.templates.isEmpty() -> {
                     Column(
                         Modifier.align(Alignment.Center),
@@ -324,7 +377,28 @@ fun TemplateSquareScreen(
         }
     }
     state.detail?.let { detail ->
-        TemplateSquareDetailDialog(detail, onRetryDetail, onCloseDetail)
+        TemplateSquareDetailDialog(
+            state = detail,
+            importing = state.importing,
+            importError = state.importError,
+            importMessage = state.importMessage,
+            collectionBusy = state.collectionBusy,
+            collectionError = state.collectionError,
+            signedIn = signedIn,
+            onRetry = onRetryDetail,
+            onClose = onCloseDetail,
+            onLogin = onLogin,
+            onRequestImport = onRequestImport,
+            onToggleCollection = onToggleCollection
+        )
+    }
+    state.importPreview?.let { preview ->
+        CommunityImportPreviewDialog(
+            preview = preview,
+            importing = state.importing,
+            onConfirm = onConfirmImport,
+            onCancel = onCancelImport
+        )
     }
 }
 
@@ -386,8 +460,17 @@ private fun TemplateSquareCard(template: SquareTemplate, onClick: () -> Unit) {
 @Composable
 private fun TemplateSquareDetailDialog(
     state: TemplateSquareDetailState,
+    importing: Boolean,
+    importError: String?,
+    importMessage: String?,
+    collectionBusy: Boolean,
+    collectionError: String?,
+    signedIn: Boolean,
     onRetry: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onLogin: () -> Unit,
+    onRequestImport: () -> Unit,
+    onToggleCollection: () -> Unit
 ) {
     val item = state.summary
     Dialog(onDismissRequest = onClose) {
@@ -473,10 +556,196 @@ private fun TemplateSquareDetailDialog(
                 if (!state.loading && state.error == null && state.actions.isEmpty()) {
                     Text("暂无动作清单", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { if (signedIn) onToggleCollection() else onLogin() },
+                        enabled = !state.loading && state.error == null && !collectionBusy,
+                        modifier = Modifier.weight(1f).testTag("square-detail-collect")
+                    ) {
+                        Text(
+                            when {
+                                !signedIn -> "登录后收藏"
+                                collectionBusy -> "处理中…"
+                                state.collected -> "取消收藏"
+                                else -> "收藏"
+                            }
+                        )
+                    }
+                    Button(
+                        onClick = { if (signedIn) onRequestImport() else onLogin() },
+                        enabled = !state.loading && state.error == null &&
+                            state.templateData.isNotBlank() && !importing,
+                        modifier = Modifier.weight(1f).testTag("square-detail-import")
+                    ) {
+                        Text(
+                            when {
+                                !signedIn -> "登录后导入"
+                                importing -> "正在导入…"
+                                else -> "导入到本地模板"
+                            }
+                        )
+                    }
+                }
+                collectionError?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("square-collect-error")
+                    )
+                }
+                importError?.takeIf { !importing }?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("square-import-error")
+                    )
+                }
+                importMessage?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("square-import-success")
+                    )
+                }
                 Button(
                     onClick = onClose,
                     modifier = Modifier.fillMaxWidth().testTag("square-detail-close")
                 ) { Text("关闭") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityFavoritesList(
+    favorites: List<CommunityFavorite>,
+    signedIn: Boolean,
+    onOpen: (Long) -> Unit,
+    onSignIn: () -> Unit
+) {
+    when {
+        !signedIn -> {
+            Column(
+                Modifier.fillMaxSize().padding(24.dp).testTag("square-favorites-login"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("登录后查看本机已确认的收藏", fontWeight = FontWeight.SemiBold)
+                Text("仅显示当前账号在本机收到的服务确认结果。")
+                TextButton(onClick = onSignIn) { Text("去登录") }
+            }
+        }
+
+        favorites.isEmpty() -> {
+            Column(
+                Modifier.fillMaxSize().padding(24.dp).testTag("square-favorites-empty"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("本机还没有已确认的收藏", fontWeight = FontWeight.SemiBold)
+                Text("服务未提供收藏列表接口；收藏成功后只在本机显示。")
+            }
+        }
+
+        else -> {
+            LazyColumn(
+                Modifier.fillMaxSize().testTag("square-favorites-list"),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "local-favorites-boundary") {
+                    Text("仅显示本机已确认的收藏；服务未提供收藏列表接口，其他设备上的收藏不会自动同步。")
+                }
+                items(favorites, key = { "${it.serverUrl}:${it.userId}:${it.template.id}" }) { favorite ->
+                    TemplateSquareCard(favorite.template) { onOpen(favorite.template.id) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityImportPreviewDialog(
+    preview: CommunityImportPreview,
+    importing: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Dialog(onDismissRequest = { if (!importing) onCancel() }) {
+        Surface(
+            Modifier.fillMaxWidth().widthIn(max = 600.dp).testTag("square-import-preview"),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "确认导入「${preview.templateName}」",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                when (preview.existingTemplateReason) {
+                    ExistingTemplateReason.LINKED_COMMUNITY_TEMPLATE ->
+                        Text(
+                            "本地已有此社区模板的关联模板，将更新其动作和组数，不创建第二份。",
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                    ExistingTemplateReason.SAME_NAME ->
+                        Text(
+                            "本地已存在同名模板，确认后将复用该模板身份并更新其定义；历史训练快照不受影响。",
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                    null -> Text("将创建本地模板及下列动作映射。")
+                }
+                Text("动作映射", fontWeight = FontWeight.Bold)
+                preview.actions.forEachIndexed { index, action ->
+                    Surface(
+                        Modifier.fillMaxWidth().testTag("square-import-map-$index"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            "${action.remoteName} → " +
+                                if (action.createsAction) {
+                                    "新建动作（${action.targetSets} 组）"
+                                } else {
+                                    "${action.localActionName}（${action.targetSets} 组）"
+                                },
+                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+                Text(
+                    "确认后会下载并增加原模板下载量；只有下载内容和本地事务都成功才完成导入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (importing) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().testTag("square-import-progress"))
+                    Text("正在下载并原子写入本地模板…")
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        enabled = !importing,
+                        modifier = Modifier.weight(1f).testTag("square-import-cancel")
+                    ) { Text("取消") }
+                    Button(
+                        onClick = onConfirm,
+                        enabled = !importing,
+                        modifier = Modifier.weight(1f).testTag("square-import-confirm")
+                    ) { Text("确认导入") }
+                }
             }
         }
     }
