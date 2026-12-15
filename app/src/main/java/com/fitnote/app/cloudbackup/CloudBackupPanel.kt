@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,7 +37,15 @@ fun CloudBackupPanel(
     onNextPage: () -> Unit,
     onPreviousPage: () -> Unit,
     onUpload: (String) -> Unit,
-    onRetryUpload: () -> Unit
+    onRetryUpload: () -> Unit,
+    onDownload: (CloudBackupRecord) -> Unit,
+    onConfirmRestore: (Boolean) -> Unit,
+    onCancelRestore: () -> Unit,
+    onRetryRestore: () -> Unit,
+    onRequestDelete: (CloudBackupRecord) -> Unit,
+    onConfirmDelete: () -> Unit,
+    onCancelDelete: () -> Unit,
+    onRetryDelete: () -> Unit
 ) {
     var note by rememberSaveable(state.serverUrl) { mutableStateOf("") }
     var query by rememberSaveable(state.serverUrl) { mutableStateOf(state.query) }
@@ -158,7 +167,7 @@ fun CloudBackupPanel(
                 value = query,
                 onValueChange = { query = it.take(60) },
                 modifier = Modifier.weight(1f).testTag("cloud-backup-search"),
-                label = { Text("搜索文件名或备注") },
+                label = { Text("按文件名搜索") },
                 singleLine = true
             )
             OutlinedButton(
@@ -175,7 +184,50 @@ fun CloudBackupPanel(
         CloudBackupList(
             state = state.list,
             onNextPage = onNextPage,
-            onPreviousPage = onPreviousPage
+            onPreviousPage = onPreviousPage,
+            actionsEnabled = state.download !is CloudDownloadState.Downloading &&
+                state.download !is CloudDownloadState.Restoring &&
+                state.delete !is CloudDeleteState.Deleting,
+            onDownload = onDownload,
+            onRequestDelete = onRequestDelete
+        )
+        CloudDownloadSection(
+            state = state.download,
+            onConfirmRestore = onConfirmRestore,
+            onCancelRestore = onCancelRestore,
+            onRetryRestore = onRetryRestore,
+            onRetryDownload = onDownload
+        )
+        CloudDeleteSection(
+            state = state.delete,
+            onRetryDelete = onRetryDelete,
+            onDismiss = onCancelDelete
+        )
+    }
+
+    val deletion = state.delete as? CloudDeleteState.Confirmation
+    if (deletion != null) {
+        AlertDialog(
+            onDismissRequest = onCancelDelete,
+            title = { Text("删除这份云端备份？") },
+            text = {
+                Text(
+                    "将从账号云端永久删除“${deletion.record.fileName}”这条记录及云端文件。" +
+                        "这不会删除本机训练、本地导出文件或已有本地恢复点，取消不会发出删除请求。"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmDelete,
+                    modifier = Modifier.testTag("cloud-delete-confirm")
+                ) { Text("确认删除云端备份") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onCancelDelete,
+                    modifier = Modifier.testTag("cloud-delete-cancel")
+                ) { Text("取消") }
+            }
         )
     }
 }
@@ -184,7 +236,10 @@ fun CloudBackupPanel(
 private fun CloudBackupList(
     state: CloudListState,
     onNextPage: () -> Unit,
-    onPreviousPage: () -> Unit
+    onPreviousPage: () -> Unit,
+    actionsEnabled: Boolean,
+    onDownload: (CloudBackupRecord) -> Unit,
+    onRequestDelete: (CloudBackupRecord) -> Unit
 ) {
     when (state) {
         CloudListState.SignedOut -> Unit
@@ -230,7 +285,12 @@ private fun CloudBackupList(
                 modifier = Modifier.testTag("cloud-backup-page-summary")
             )
             state.records.forEach { record ->
-                CloudBackupRecordCard(record)
+                CloudBackupRecordCard(
+                    record = record,
+                    actionsEnabled = actionsEnabled,
+                    onDownload = { onDownload(record) },
+                    onRequestDelete = { onRequestDelete(record) }
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -253,7 +313,13 @@ private fun CloudBackupList(
 }
 
 @Composable
-private fun CloudBackupRecordCard(record: CloudBackupRecord) {
+private fun CloudBackupRecordCard(
+    record: CloudBackupRecord,
+    actionsEnabled: Boolean,
+    onDownload: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    var showDetails by rememberSaveable(record.id) { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         shape = RoundedCornerShape(16.dp),
@@ -274,6 +340,281 @@ private fun CloudBackupRecordCard(record: CloudBackupRecord) {
             record.remark?.let {
                 Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            TextButton(
+                onClick = { showDetails = !showDetails },
+                modifier = Modifier.testTag("cloud-backup-details-${record.id ?: record.fileName}")
+            ) { Text(if (showDetails) "收起详情" else "查看详情") }
+            if (showDetails) {
+                Text("备份详情", fontWeight = FontWeight.SemiBold)
+                Text("云端记录 ID：${record.id ?: "未知"}", style = MaterialTheme.typography.bodySmall)
+                Text("文件名：${record.fileName}", style = MaterialTheme.typography.bodySmall)
+                Text("创建时间：${formatCloudBackupTime(record)}", style = MaterialTheme.typography.bodySmall)
+                Text("文件大小：${formatCloudBackupSize(record.fileSize)}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "版本：${record.version?.takeIf { it.isNotBlank() } ?: "未提供"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "备份类型：${when (record.backupType) {
+                        1 -> "完整备份"
+                        2 -> "增量备份"
+                        else -> "未提供"
+                    }}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "备注：${record.remark?.takeIf { it.isNotBlank() } ?: "无"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(record.summaryText(), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDownload,
+                    enabled = actionsEnabled,
+                    modifier = Modifier.weight(1f)
+                        .testTag("cloud-backup-download-${record.id ?: record.fileName}")
+                ) { Text("下载并预览") }
+                TextButton(
+                    onClick = onRequestDelete,
+                    enabled = actionsEnabled,
+                    modifier = Modifier.weight(1f)
+                        .testTag("cloud-backup-delete-${record.id ?: record.fileName}")
+                ) { Text("删除云端备份", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudDownloadSection(
+    state: CloudDownloadState,
+    onConfirmRestore: (Boolean) -> Unit,
+    onCancelRestore: () -> Unit,
+    onRetryRestore: () -> Unit,
+    onRetryDownload: (CloudBackupRecord) -> Unit
+) {
+    when (state) {
+        CloudDownloadState.Idle -> Unit
+        is CloudDownloadState.Downloading -> {
+            HorizontalDivider()
+            Text("正在下载并校验“${state.record.fileName}”", fontWeight = FontWeight.SemiBold)
+            LinearProgressIndicator(
+                progress = { state.progress / 100f },
+                modifier = Modifier.fillMaxWidth().testTag("cloud-download-progress")
+            )
+            Text(
+                "下载进度 ${state.progress}% · 下载完成前不会写入本地训练事实",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("cloud-download-progress-text")
+            )
+            OutlinedButton(
+                onClick = onCancelRestore,
+                modifier = Modifier.testTag("cloud-download-cancel")
+            ) { Text("取消下载，不改本地") }
+        }
+        is CloudDownloadState.Preview -> {
+            HorizontalDivider()
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .semantics(mergeDescendants = true) {}
+                    .testTag("cloud-restore-preview")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "下载完成，先预览；尚未恢复本地数据",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("来源：${state.record.fileName}", style = MaterialTheme.typography.bodySmall)
+                    CloudPreviewSummary(state.preview, Modifier.testTag("cloud-restore-preview-summary"))
+                    Text(
+                        "覆盖恢复会替换本机兼容资料；合并恢复按日期采用备份中的同日事实，并保留文件外日期。" +
+                            "请明确选择恢复方式，取消不会修改本地数据。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { onConfirmRestore(true) },
+                        modifier = Modifier.fillMaxWidth().testTag("cloud-restore-overwrite")
+                    ) { Text("覆盖恢复（替换本机兼容资料）") }
+                    OutlinedButton(
+                        onClick = { onConfirmRestore(false) },
+                        modifier = Modifier.fillMaxWidth().testTag("cloud-restore-merge")
+                    ) { Text("合并恢复（保留文件外日期）") }
+                    TextButton(
+                        onClick = onCancelRestore,
+                        modifier = Modifier.testTag("cloud-restore-cancel")
+                    ) { Text("取消，不改本地") }
+                }
+            }
+        }
+        is CloudDownloadState.Restoring -> {
+            HorizontalDivider()
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(
+                if (state.overwrite) {
+                    "正在一个事务中覆盖恢复“${state.record.fileName}”…"
+                } else {
+                    "正在一个事务中合并恢复“${state.record.fileName}”…"
+                },
+                modifier = Modifier.testTag("cloud-restore-running")
+            )
+        }
+        is CloudDownloadState.Restored -> {
+            HorizontalDivider()
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .semantics(mergeDescendants = true) {}
+                    .testTag("cloud-restore-success")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        if (state.overwrite) "已覆盖恢复云端备份" else "已合并恢复云端备份",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(state.record.fileName)
+                    CloudPreviewSummary(state.preview)
+                    Text(
+                        "恢复已在一个本地事务中完成；已有本地导出文件、自动备份和恢复点未被删除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        is CloudDownloadState.Failure -> {
+            HorizontalDivider()
+            Text(
+                state.message,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag(
+                    if (state.preview == null) "cloud-download-error" else "cloud-restore-error"
+                )
+            )
+            if (state.preview != null) {
+                CloudPreviewSummary(state.preview)
+                if (state.canRetry) {
+                    OutlinedButton(
+                        onClick = onRetryRestore,
+                        modifier = Modifier.testTag("cloud-restore-retry")
+                    ) { Text("重试${if (state.overwrite == true) "覆盖" else "合并"}恢复") }
+                }
+                TextButton(
+                    onClick = onCancelRestore,
+                    modifier = Modifier.testTag("cloud-restore-error-dismiss")
+                ) { Text("取消，不再恢复") }
+            } else {
+                if (state.canRetry) {
+                    OutlinedButton(
+                        onClick = { onRetryDownload(state.record) },
+                        modifier = Modifier.testTag("cloud-download-retry")
+                    ) { Text("重试下载") }
+                }
+                TextButton(
+                    onClick = onCancelRestore,
+                    modifier = Modifier.testTag("cloud-download-error-dismiss")
+                ) { Text("关闭") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudPreviewSummary(
+    preview: CloudBackupPreview,
+    modifier: Modifier = Modifier
+) {
+    val summary = preview.summary
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            "版本 ${preview.version} · ${if (preview.isFull) "完整备份" else "增量备份"}",
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            "有效日 ${summary.days}（文件日期键 ${summary.rawDayKeys}）· ${summary.actions} 个动作 · " +
+                "${summary.templates} 个模板 · ${summary.entries} 条组记录 · ${summary.stages} 个阶段",
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (summary.archivedActions > 0) {
+            Text("将为缺失动作建立 ${summary.archivedActions} 条隐藏归档", style = MaterialTheme.typography.bodySmall)
+        }
+        if (summary.ignoredEmptyDays > 0) {
+            Text("将忽略 ${summary.ignoredEmptyDays} 个只含已下线字段的空日期", style = MaterialTheme.typography.bodySmall)
+        }
+        if (summary.ignoredLegacyFields.isNotEmpty()) {
+            Text(
+                "将忽略已下线或未知的日期字段：${summary.ignoredLegacyFields.joinToString("、")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudDeleteSection(
+    state: CloudDeleteState,
+    onRetryDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    when (state) {
+        CloudDeleteState.Idle, is CloudDeleteState.Confirmation -> Unit
+        is CloudDeleteState.Deleting -> {
+            HorizontalDivider()
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(
+                "正在删除云端备份“${state.record.fileName}”…本地训练、导出文件与恢复点不会改变",
+                modifier = Modifier.testTag("cloud-delete-running")
+            )
+        }
+        is CloudDeleteState.Success -> {
+            HorizontalDivider()
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .semantics(mergeDescendants = true) {}
+                    .testTag("cloud-delete-success")
+            ) {
+                Text(
+                    "已删除云端备份“${state.record.fileName}”。只删除了服务端记录和云端文件；" +
+                        "本地训练、本地导出文件与已有本地恢复点未改变。",
+                    modifier = Modifier.padding(12.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        is CloudDeleteState.Failure -> {
+            HorizontalDivider()
+            Text(
+                state.message,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("cloud-delete-error")
+            )
+            if (state.canRetry) {
+                OutlinedButton(
+                    onClick = onRetryDelete,
+                    modifier = Modifier.testTag("cloud-delete-retry")
+                ) { Text("重试删除") }
+            }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cloud-delete-dismiss")
+            ) { Text("关闭") }
         }
     }
 }

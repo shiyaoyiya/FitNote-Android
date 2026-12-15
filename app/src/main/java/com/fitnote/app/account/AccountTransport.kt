@@ -32,7 +32,9 @@ data class AccountBinaryRequest(
     val body: ByteArray? = null,
     val contentType: String? = null,
     val bearerToken: String? = null,
-    val timeoutMillis: Int = 5_000
+    val timeoutMillis: Int = 5_000,
+    val onDownloadProgress: (Int) -> Unit = {},
+    val maxResponseBytes: Int = 6 * 1024 * 1024
 )
 
 data class AccountBinaryResponse(
@@ -54,6 +56,10 @@ interface AccountTransport {
                 contentType = request.contentType
             )
         )
+        if (response.status in 200..299) {
+            request.onDownloadProgress(0)
+            request.onDownloadProgress(100)
+        }
         return AccountBinaryResponse(
             status = response.status,
             body = response.body.toByteArray(StandardCharsets.UTF_8),
@@ -141,7 +147,18 @@ class UrlConnectionAccountTransport : AccountTransport {
                 coroutineContext.ensureActive()
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                val body = stream?.use { readLimited(it, MAX_BINARY_RESPONSE_BYTES) } ?: ByteArray(0)
+                if (status in 200..299) request.onDownloadProgress(0)
+                val downloadProgress: (Int) -> Unit =
+                    if (status in 200..299) request.onDownloadProgress else { _ -> }
+                val body = stream?.use {
+                    readLimited(
+                        input = it,
+                        limit = request.maxResponseBytes.coerceAtLeast(1),
+                        totalLength = connection.contentLengthLong,
+                        onProgress = downloadProgress
+                    )
+                } ?: ByteArray(0)
+                if (status in 200..299) request.onDownloadProgress(100)
                 coroutineContext.ensureActive()
                 AccountBinaryResponse(status, body, connection.contentType)
             } finally {
@@ -149,22 +166,34 @@ class UrlConnectionAccountTransport : AccountTransport {
             }
         }
 
-    private fun readLimited(input: java.io.InputStream, limit: Int): ByteArray {
+    private fun readLimited(
+        input: java.io.InputStream,
+        limit: Int,
+        totalLength: Long = -1L,
+        onProgress: (Int) -> Unit = {}
+    ): ByteArray {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8 * 1024)
         var total = 0
+        var lastPercent = 0
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
             total += count
             if (total > limit) throw java.io.IOException("服务器响应超过安全大小限制")
             output.write(buffer, 0, count)
+            if (totalLength > 0L) {
+                val percent = ((total.toLong() * 100L) / totalLength).toInt().coerceIn(0, 100)
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    onProgress(percent)
+                }
+            }
         }
         return output.toByteArray()
     }
 
     private companion object {
         const val UPLOAD_CHUNK_BYTES = 16 * 1024
-        const val MAX_BINARY_RESPONSE_BYTES = 6 * 1024 * 1024
     }
 }
