@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,12 +26,15 @@ import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.domain.ThemeSettings
 import com.fitnote.app.domain.TrainingRules
 import com.fitnote.app.platform.createBackupShareIntent
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 
 private enum class BackupExportAction { FILE, INCREMENTAL, COPY, SHARE, DIRECTORY }
 
+enum class ProfileSection { BACKUP, BODY, ANNIVERSARIES }
+
 @Composable
-fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
+fun ProfileScreen(vm: FitNoteViewModel, nav: NavController, initialSection: ProfileSection? = null) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val profile by vm.profile.collectAsStateWithLifecycle()
     val weights by vm.weights.collectAsStateWithLifecycle()
@@ -42,6 +47,21 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
     var exportAction by remember { mutableStateOf<BackupExportAction?>(null) }
     var backupText by remember { mutableStateOf("") }
     var pendingTrainingCsvName by remember { mutableStateOf<String?>(null) }
+    val backupRequester = remember { BringIntoViewRequester() }
+    val bodyRequester = remember { BringIntoViewRequester() }
+    val anniversaryRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(initialSection) {
+        val requester = when (initialSection) {
+            ProfileSection.BACKUP -> backupRequester
+            ProfileSection.BODY -> bodyRequester
+            ProfileSection.ANNIVERSARIES -> anniversaryRequester
+            null -> null
+        }
+        if (requester != null) {
+            delay(150)
+            requester.bringIntoView()
+        }
+    }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importPreview) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { vm.exportTo(it) } }
     val incrementalExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -88,7 +108,12 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
                 modifier = Modifier.testTag("template-square-entry")
             ) { Text("浏览模板广场") }
         }
-        Panel(Modifier.fillMaxWidth()) {
+        Panel(
+            Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(backupRequester)
+                .testTag("profile-backup-section")
+        ) {
             Text("兼容备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("版本 1.0 明文 JSON。导入先预览，覆盖或合并都只在一个事务中提交。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -133,9 +158,18 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
             }
         )
         SettingsPanel(settings, vm)
-        BodyDataPanel(vm, profile, weights)
+        BodyDataPanel(
+            vm,
+            profile,
+            weights,
+            Modifier.bringIntoViewRequester(bodyRequester).testTag("profile-body-section")
+        )
         PlanPanel(vm, templates, nav)
-        AnniversaryPanel(vm, anniversaries)
+        AnniversaryPanel(
+            vm,
+            anniversaries,
+            Modifier.bringIntoViewRequester(anniversaryRequester).testTag("profile-anniversary-section")
+        )
         Spacer(Modifier.height(28.dp))
     }
     exportAction?.let { action ->
@@ -242,11 +276,15 @@ private fun PlanPanel(vm: FitNoteViewModel, templates: List<com.fitnote.app.data
 }
 
 @Composable
-private fun AnniversaryPanel(vm: FitNoteViewModel, anniversaries: List<com.fitnote.app.data.AnniversaryEntity>) {
+private fun AnniversaryPanel(
+    vm: FitNoteViewModel,
+    anniversaries: List<com.fitnote.app.data.AnniversaryEntity>,
+    modifier: Modifier = Modifier
+) {
     var title by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(LocalDate.now().toString()) }
     var show by remember { mutableStateOf(true) }
-    Panel(Modifier.fillMaxWidth()) {
+    Panel(modifier.fillMaxWidth()) {
         Text("纪念日", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         anniversaries.forEach { a ->
             Row(verticalAlignment = Alignment.CenterVertically) {
