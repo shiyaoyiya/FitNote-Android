@@ -25,7 +25,6 @@ class TemplateSquareController(
     private var listGeneration = 0L
     private var tagsGeneration = 0L
     private var detailGeneration = 0L
-    private var searchMatches: List<SquareTemplate>? = null
 
     suspend fun load() {
         reload(_state.value.query.copy(page = 1), keepCurrent = false, forceTags = false)
@@ -63,32 +62,6 @@ class TemplateSquareController(
         val current = _state.value
         if (current.loading || current.loadingMore || !current.hasMore) return
         val generation = listGeneration
-        val matches = searchMatches
-        if (current.isSearching && matches != null) {
-            val nextPage = current.loadedPage + 1
-            val visible = matches.take(nextPage * current.query.size.coerceAtLeast(1))
-            val latest = _state.value
-            val timestamp = now()
-            cache.writeList(
-                CachedSquareList(
-                    serverUrl = serverUrl,
-                    query = cacheQuery(latest.query),
-                    templates = matches,
-                    total = matches.size.toLong(),
-                    cachedAtMillis = timestamp
-                )
-            )
-            _state.value = latest.copy(
-                templates = visible,
-                total = matches.size.toLong(),
-                loadedPage = nextPage,
-                loadingMore = false,
-                loadMoreError = null,
-                endReached = visible.size >= matches.size
-            )
-            return
-        }
-
         val nextPage = current.loadedPage + 1
         _state.value = current.copy(loadingMore = true, loadMoreError = null)
         when (
@@ -167,9 +140,6 @@ class TemplateSquareController(
                 val updatedRows = latest.templates.map { item ->
                     if (item.id == id) freshSummary else item
                 }
-                searchMatches = searchMatches?.map { item ->
-                    if (item.id == id) freshSummary else item
-                }
                 val timestamp = now()
                 cache.writeDetail(
                     CachedTemplateDetail(
@@ -179,17 +149,12 @@ class TemplateSquareController(
                         cachedAtMillis = timestamp
                     )
                 )
-                val cacheRows = if (latest.isSearching && searchMatches != null) {
-                    searchMatches.orEmpty()
-                } else {
-                    updatedRows
-                }
                 cache.writeList(
                     CachedSquareList(
                         serverUrl = serverUrl,
                         query = cacheQuery(latest.query),
-                        templates = cacheRows,
-                        total = cacheRows.size.toLong(),
+                        templates = updatedRows,
+                        total = updatedRows.size.toLong(),
                         cachedAtMillis = if (latest.fromCache) latest.cachedAtMillis ?: timestamp else timestamp
                     )
                 )
@@ -261,7 +226,6 @@ class TemplateSquareController(
             listGeneration++
             tagsGeneration++
             detailGeneration++
-            searchMatches = null
             _state.value = TemplateSquareUiState()
         } else {
             bearerToken = safeToken
@@ -275,7 +239,6 @@ class TemplateSquareController(
         val retain = keepCurrent && sameQuery
         val generation = ++listGeneration
         detailGeneration++
-        searchMatches = null
         _state.value = current.copy(
             query = normalized,
             templates = if (retain) current.templates else emptyList(),
@@ -290,11 +253,7 @@ class TemplateSquareController(
             detail = null,
             endReached = if (retain) current.endReached else false
         )
-        val loaded = if (normalized.keyword.isBlank()) {
-            loadFirstPage(normalized, generation)
-        } else {
-            scanSearch(normalized, generation)
-        } ?: return
+        val loaded = loadFirstPage(normalized, generation) ?: return
         applyLoadResult(normalized, loaded, generation)
         fetchTags(force = forceTags)
     }
@@ -319,72 +278,6 @@ class TemplateSquareController(
         }
     }
 
-    private suspend fun scanSearch(query: SquareQuery, generation: Long): LoadResult? {
-        val scanned = mutableListOf<SquareTemplate>()
-        val seen = mutableSetOf<Long>()
-        var serverPage = 1
-        var consumed = 0L
-        var serverTotal = 0L
-        while (true) {
-            val scanQuery = query.copy(
-                page = serverPage,
-                size = SEARCH_SCAN_PAGE_SIZE,
-                keyword = ""
-            )
-            when (val result = api.list(serverUrl, scanQuery, timeoutMillis)) {
-                is ApiResult.Success -> {
-                    if (generation != listGeneration) return null
-                    serverTotal = result.value.total
-                    result.value.templates.forEach { item ->
-                        if (seen.add(item.id)) scanned += item
-                    }
-                    consumed += result.value.templates.size
-                    val done = result.value.templates.isEmpty() ||
-                        consumed >= serverTotal
-                    if (done) break
-                    serverPage++
-                    if (serverPage > MAX_SEARCH_PAGES) {
-                        return LoadResult.Failed("模板数量过多，暂时无法完成搜索")
-                    }
-                }
-
-                is ApiResult.Failure -> {
-                    if (generation != listGeneration) return null
-                    return LoadResult.Failed(result.message)
-                }
-            }
-        }
-
-        val matches = mutableListOf<SquareTemplate>()
-        scanned.forEach { item ->
-            if (matchesNameOrTag(item, query.keyword)) {
-                matches += item
-            } else {
-                when (val detail = api.detail(serverUrl, item.id, bearerToken, timeoutMillis)) {
-                    is ApiResult.Success -> {
-                        if (generation != listGeneration) return null
-                        if (detail.value.actions.any { it.name.contains(query.keyword, ignoreCase = true) }) {
-                            matches += item
-                        }
-                    }
-
-                    is ApiResult.Failure -> {
-                        if (generation != listGeneration) return null
-                        return LoadResult.Failed("搜索动作失败：${detail.message}")
-                    }
-                }
-            }
-        }
-        val visible = matches.take(query.size.coerceAtLeast(1))
-        return LoadResult.Fresh(
-            templates = visible,
-            total = matches.size.toLong(),
-            loadedPage = 1,
-            endReached = visible.size >= matches.size,
-            allMatches = matches
-        )
-    }
-
     private fun applyLoadResult(query: SquareQuery, loaded: LoadResult, generation: Long) {
         if (generation != listGeneration) return
         val current = _state.value
@@ -398,15 +291,13 @@ class TemplateSquareController(
                         next
                     }
                 }
-                searchMatches = loaded.allMatches
                 val timestamp = now()
-                val cachedRows = loaded.allMatches ?: preserved
                 cache.writeList(
                     CachedSquareList(
                         serverUrl = serverUrl,
                         query = cacheQuery(query),
-                        templates = cachedRows,
-                        total = cachedRows.size.toLong(),
+                        templates = preserved,
+                        total = preserved.size.toLong(),
                         cachedAtMillis = timestamp
                     )
                 )
@@ -427,38 +318,20 @@ class TemplateSquareController(
 
             is LoadResult.Failed -> {
                 val cached = cache.readList(serverUrl, cacheQuery(query))
-                if (query.keyword.isNotBlank() && cached != null) {
-                    val all = cached.templates
-                    val visible = all.take(query.size.coerceAtLeast(1))
-                    searchMatches = all
-                    _state.value = current.copy(
-                        query = query,
-                        templates = visible,
-                        total = all.size.toLong(),
-                        loadedPage = 1,
-                        loading = false,
-                        loadingMore = false,
-                        loadError = loaded.message,
-                        loadMoreError = null,
-                        fromCache = true,
-                        cachedAtMillis = cached.cachedAtMillis,
-                        endReached = visible.size >= all.size
-                    )
-                } else {
-                    _state.value = current.copy(
-                        query = query,
-                        templates = cached?.templates.orEmpty(),
-                        total = cached?.templates?.size?.toLong() ?: 0,
-                        loadedPage = 0,
-                        loading = false,
-                        loadingMore = false,
-                        loadError = loaded.message,
-                        loadMoreError = null,
-                        fromCache = cached != null,
-                        cachedAtMillis = cached?.cachedAtMillis,
-                        endReached = true
-                    )
-                }
+                val visible = cached?.templates.orEmpty().take(query.size.coerceAtLeast(1))
+                _state.value = current.copy(
+                    query = query,
+                    templates = visible,
+                    total = cached?.total ?: 0,
+                    loadedPage = 0,
+                    loading = false,
+                    loadingMore = false,
+                    loadError = loaded.message,
+                    loadMoreError = null,
+                    fromCache = cached != null,
+                    cachedAtMillis = cached?.cachedAtMillis,
+                    endReached = visible.size.toLong() >= (cached?.total ?: 0)
+                )
             }
         }
     }
@@ -496,10 +369,6 @@ class TemplateSquareController(
         }
     }
 
-    private fun matchesNameOrTag(template: SquareTemplate, keyword: String): Boolean =
-        template.name.contains(keyword, ignoreCase = true) ||
-            template.tags.any { it.name.contains(keyword, ignoreCase = true) }
-
     private fun uniqueTemplates(items: List<SquareTemplate>): List<SquareTemplate> =
         appendUniqueTemplates(emptyList(), items)
 
@@ -522,8 +391,7 @@ class TemplateSquareController(
             val templates: List<SquareTemplate>,
             val total: Long,
             val loadedPage: Int,
-            val endReached: Boolean,
-            val allMatches: List<SquareTemplate>? = null
+            val endReached: Boolean
         ) : LoadResult
 
         data class Failed(val message: String) : LoadResult
@@ -531,8 +399,6 @@ class TemplateSquareController(
 
     companion object {
         const val DEFAULT_PAGE_SIZE = 20
-        const val SEARCH_SCAN_PAGE_SIZE = 50
         const val DEFAULT_TIMEOUT_MILLIS = 6_000
-        private const val MAX_SEARCH_PAGES = 200
     }
 }

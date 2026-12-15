@@ -106,12 +106,12 @@ class DeviceTemplateSquareParityTest {
                 compose.onNodeWithTag("square-search-input").performTextReplacement("卧推")
                 compose.onNodeWithTag("square-search-submit").performClick()
                 waitUntil {
-                    server.lastListTarget.get().orEmpty().contains("size=50") &&
-                        !server.lastListTarget.get().orEmpty().contains("keyword=") &&
+                    server.lastListTarget.get().orEmpty().contains("keyword=") &&
                         countNodes("square-item-101") == 1 &&
                         countNodes("square-item-102") == 0 &&
                         countNodes("square-item-103") == 0
                 }
+                assertEquals(7, server.currentViews101)
 
                 compose.onNodeWithTag("square-item-101").performClick()
                 waitForTag("square-detail")
@@ -133,6 +133,7 @@ class DeviceTemplateSquareParityTest {
                     .assertTextContains("4 组", substring = true)
                 compose.onNodeWithTag("square-detail-action-1")
                     .assertTextContains("哑铃飞鸟", substring = true)
+                assertEquals(8, server.currentViews101)
                 compose.onNodeWithTag("square-detail-close").performClick()
                 compose.waitForIdle()
 
@@ -186,6 +187,7 @@ private class LocalTemplateSquareServer : Closeable {
     private val views101 = AtomicInteger(7)
     private val views102 = AtomicInteger(3)
     private val views103 = AtomicInteger(1)
+    val currentViews101: Int get() = views101.get()
 
     @Volatile
     private var closed = false
@@ -227,12 +229,21 @@ private class LocalTemplateSquareServer : Closeable {
         "/api/template/square/page" -> {
             val all = query["size"] == "50"
             val records = when {
+                query["keyword"] == "卧推" -> listOf(squareRecord101())
+                query["keyword"] == "完全不存在的动作" -> emptyList()
                 query["tagId"] == "2" -> listOf(squareRecord102())
                 all -> listOf(squareRecord101(), squareRecord102(), squareRecord103())
                 query["page"] == "2" -> listOf(squareRecord102(), squareRecord103())
                 else -> listOf(squareRecord101(), squareRecord102())
             }
-            val total = if (query["tagId"] == "2") 1 else 3
+            val total = when {
+                query["keyword"] == "卧推" -> 1
+                query["keyword"] == "完全不存在的动作" -> 0
+                query["tagId"] == "2" -> 1
+                query["page"] == "2" -> 2
+                all -> 3
+                else -> 2
+            }
             val body = """{"total":$total,"records":[${records.joinToString(",")}]}"""
             200 to ok(body)
         }

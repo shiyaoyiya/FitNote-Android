@@ -89,7 +89,7 @@ class TemplateSquareControllerTest {
     }
 
     @Test
-    fun nameTagAndActionSearchScanTheServerThenFilterAndSortLocally() = runBlocking {
+    fun searchUsesReadOnlyServerQueryAndNeverLoadsDetails() = runBlocking {
         val records = listOf(
             template(1, "推拉腿基础", tags = listOf(TemplateTag(1, "胸部"))),
             template(2, "核心稳定", tags = listOf(TemplateTag(2, "核心"))),
@@ -98,20 +98,16 @@ class TemplateSquareControllerTest {
         )
         val api = ScriptedSquareApi().apply {
             listHandler = { query ->
-                assertEquals("", query.keyword)
                 assertEquals(3L, query.tagId)
-                val rows = if (query.page == 1) records.take(2) else records.drop(2)
+                val rows = when (query.keyword) {
+                    "卧推" -> records.take(1)
+                    "腿部" -> records.drop(2)
+                    "推拉" -> records.take(1)
+                    else -> records
+                }
                 success(SquarePage(total = records.size.toLong(), page = query.page, templates = rows))
             }
-            detailHandler = { id ->
-                val actions = when (id) {
-                    1L -> listOf(TemplateActionPreview("哑铃卧推", 4))
-                    2L -> listOf(TemplateActionPreview("卷腹", 3))
-                    3L -> listOf(TemplateActionPreview("杠铃深蹲", 5))
-                    else -> listOf(TemplateActionPreview("跑步", 1))
-                }
-                success(detail(records.first { it.id == id }, actions))
-            }
+            detailHandler = { error("只读列表搜索不得请求详情") }
         }
         val controller = TemplateSquareController(api, MemoryTemplateSquareCache(), server)
         controller.selectTag(3)
@@ -119,28 +115,27 @@ class TemplateSquareControllerTest {
 
         controller.search("卧推")
         assertEquals(listOf(1L), controller.state.value.templates.map { it.id })
-        assertEquals(1L, controller.state.value.total)
         assertEquals("卧推", controller.state.value.query.keyword)
-        assertTrue(api.listCalls.any { it.page == 2 && it.keyword.isEmpty() && it.tagId == 3L })
-        assertTrue(api.listCalls.any { it.sort == SquareSort.HOT && it.tagId == 3L && it.keyword.isEmpty() })
+        assertTrue(api.listCalls.any {
+            it.page == 1 && it.keyword == "卧推" && it.tagId == 3L && it.sort == SquareSort.HOT
+        })
 
-        api.detailRequests.clear()
         controller.search("腿部")
         assertEquals(listOf(3L, 4L), controller.state.value.templates.map { it.id })
-        assertEquals(listOf(1L, 2L), api.detailRequests)
+        assertTrue(api.listCalls.any { it.keyword == "腿部" && it.tagId == 3L && it.sort == SquareSort.HOT })
 
-        api.detailRequests.clear()
         controller.search("推拉")
         assertEquals(listOf(1L), controller.state.value.templates.map { it.id })
-        assertFalse(1L in api.detailRequests)
+        assertTrue(api.detailRequests.isEmpty())
     }
 
     @Test
-    fun searchPagesLocallyWithoutRepeatingTheFullServerScan() = runBlocking {
+    fun searchUsesServerPagesAndDeduplicatesResults() = runBlocking {
         val records = (1..43).map { template(it.toLong(), "训练模板 $it") }
         val api = ScriptedSquareApi().apply {
             listHandler = { query ->
-                success(SquarePage(records.size.toLong(), query.page, records))
+                val start = (query.page - 1) * query.size
+                success(SquarePage(records.size.toLong(), query.page, records.drop(start).take(query.size)))
             }
             detailHandler = { error("名称命中的模板不应读取详情") }
         }
@@ -156,7 +151,7 @@ class TemplateSquareControllerTest {
         controller.loadMore()
         assertEquals(40, controller.state.value.templates.size)
         assertTrue(controller.state.value.hasMore)
-        assertEquals(1, api.listCalls.size)
+        assertEquals(2, api.listCalls.size)
 
         val offlineApi = ScriptedSquareApi().apply {
             listHandler = { failure("离线") }
@@ -167,20 +162,15 @@ class TemplateSquareControllerTest {
         assertTrue(offline.state.value.fromCache)
         assertEquals(43L, offline.state.value.total)
         assertEquals(20, offline.state.value.templates.size)
-        offline.loadMore()
-        assertEquals(40, offline.state.value.templates.size)
-        offline.loadMore()
-        assertEquals(43, offline.state.value.templates.size)
-        assertFalse(offline.state.value.hasMore)
 
         controller.loadMore()
         assertEquals(43, controller.state.value.templates.size)
         assertFalse(controller.state.value.hasMore)
-        assertEquals(1, api.listCalls.size)
+        assertEquals(3, api.listCalls.size)
 
         controller.loadMore()
         assertEquals(43, controller.state.value.templates.size)
-        assertEquals(1, api.listCalls.size)
+        assertEquals(3, api.listCalls.size)
     }
 
     @Test
