@@ -23,6 +23,10 @@ import com.fitnote.app.domain.*
 import com.fitnote.app.platform.copyBackupText
 import com.fitnote.app.platform.readClipboardText
 import com.fitnote.app.platform.TimerScheduler
+import com.fitnote.app.trainingtext.TrainingTextImportRequest
+import com.fitnote.app.trainingtext.TrainingTextImportResult
+import com.fitnote.app.trainingtext.TrainingTextPreview
+import com.fitnote.app.trainingtext.TrainingTextService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -50,6 +54,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val dao = db.dao()
     val gateway = BackupGateway(db)
     private val templateExchange = TemplateExchangeService(db)
+    private val trainingText = TrainingTextService(db)
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
     private val dayActionStore = DayActionService(db)
@@ -88,6 +93,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val pendingImport = MutableStateFlow<ParsedBackup?>(null)
     val backupDirectory = MutableStateFlow(BackupDirectoryState())
     val pendingTemplateExchange = MutableStateFlow<TemplateImportPreview?>(null)
+    val pendingTrainingText = MutableStateFlow<TrainingTextPreview?>(null)
     val busy = MutableStateFlow(false)
     val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -380,6 +386,54 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelTemplateExchange() { pendingTemplateExchange.value = null }
+
+    fun previewTrainingText(date: String, text: String) = viewModelScope.launch(Dispatchers.IO) {
+        if (busy.value) return@launch
+        busy.value = true
+        try {
+            pendingTrainingText.value = trainingText.preview(date, text)
+        } catch (e: Exception) {
+            pendingTrainingText.value = null
+            notify(e.message ?: "训练文本解析失败")
+        } finally {
+            busy.value = false
+        }
+    }
+
+    fun cancelTrainingTextImport() {
+        pendingTrainingText.value = null
+    }
+
+    fun confirmTrainingTextImport(request: TrainingTextImportRequest) = viewModelScope.launch(Dispatchers.IO) {
+        val preview = pendingTrainingText.value ?: return@launch
+        if (busy.value) return@launch
+        busy.value = true
+        try {
+            when (val result = trainingText.confirm(preview, request)) {
+                is TrainingTextImportResult.Imported -> {
+                    pendingTrainingText.value = null
+                    notify(
+                        if (result.repeatedConfirmation) "这份文本已经导入，没有重复添加"
+                        else "已导入 ${result.entries} 组训练记录"
+                    )
+                    reconcileSessions()
+                }
+                is TrainingTextImportResult.Rejected -> notify(result.message)
+            }
+        } finally {
+            busy.value = false
+        }
+    }
+
+    fun copyTrainingText(date: String, onReady: (String?) -> Unit) = viewModelScope.launch {
+        val text = withContext(Dispatchers.IO) {
+            runCatching { trainingText.copyDay(date) }
+                .onFailure { notify(it.message ?: "复制训练文本失败") }
+                .getOrNull()
+        }
+        onReady(text)
+        if (text != null) notify("当天有效训练已复制为文本") else notify("这一天没有可复制的有效训练")
+    }
 
     fun confirmTemplateExchange(request: TemplateImportRequest, onDone: (Boolean) -> Unit = {}) =
         viewModelScope.launch(Dispatchers.IO) {
