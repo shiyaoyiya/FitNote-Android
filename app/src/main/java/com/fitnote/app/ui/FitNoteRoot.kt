@@ -31,6 +31,7 @@ import com.fitnote.app.account.AccountViewModel
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.announcements.AnnouncementScreen
 import com.fitnote.app.community.TemplateSquareRoute
+import com.fitnote.app.community.TemplateSharingRoute
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
 import com.fitnote.app.reminders.ReminderViewModel
@@ -131,7 +132,17 @@ fun FitNoteRoot(
                     composable("template-square") {
                         TemplateSquareRoute(
                             accountState = accountState,
-                            onBack = { nav.popBackStack() }
+                            onBack = { nav.popBackStack() },
+                            onManageSharing = {
+                                nav.navigate("template-sharing") { launchSingleTop = true }
+                            }
+                        )
+                    }
+                    composable("template-sharing") {
+                        TemplateSharingRoute(
+                            accountState = accountState,
+                            onBack = { nav.popBackStack() },
+                            onLogin = { nav.navigate("account") { launchSingleTop = true } }
                         )
                     }
                     composable("feedback") {

@@ -54,6 +54,7 @@ import java.util.Date
 fun TemplateSquareRoute(
     accountState: AccountUiState,
     onBack: () -> Unit,
+    onManageSharing: () -> Unit,
     vm: TemplateSquareViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -66,6 +67,7 @@ fun TemplateSquareRoute(
         state = state,
         sourceServer = sourceServer,
         onBack = onBack,
+        onManageSharing = onManageSharing,
         onSearch = vm::search,
         onSelectTag = vm::selectTag,
         onSelectSort = vm::selectSort,
@@ -83,6 +85,7 @@ fun TemplateSquareScreen(
     state: TemplateSquareUiState,
     sourceServer: String,
     onBack: () -> Unit,
+    onManageSharing: () -> Unit,
     onSearch: (String) -> Unit,
     onSelectTag: (Long?) -> Unit,
     onSelectSort: (SquareSort) -> Unit,
@@ -117,6 +120,10 @@ fun TemplateSquareScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            TextButton(
+                onClick = onManageSharing,
+                modifier = Modifier.testTag("template-square-manage-sharing")
+            ) { Text("发布与管理") }
             TextButton(
                 onClick = onRefresh,
                 enabled = !state.loading,
