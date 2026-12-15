@@ -52,4 +52,8 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
     fun updateNickname(value: String) = viewModelScope.launch { repository.updateNickname(value) }
     fun uploadAvatar(bytes: ByteArray, contentType: String, filename: String) =
         viewModelScope.launch { repository.uploadAvatar(AvatarUpload(bytes, contentType, filename)) }
+
+    suspend fun invalidateCloudSession(expected: AccountSession, reason: String) {
+        repository.invalidateSessionIfCurrent(expected, reason)
+    }
 }

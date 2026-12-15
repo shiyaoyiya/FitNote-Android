@@ -54,7 +54,8 @@ class DeviceImportedWorkflowTest {
         settle()
         compose.onNodeWithText("合成上肢日").performClick()
         settle(800)
-        compose.onNodeWithTag("weight-a:smoke-bench").performScrollTo().assertIsDisplayed()
+        scrollIntoView(compose.onNodeWithTag("weight-a:smoke-bench"))
+        compose.onNodeWithTag("weight-a:smoke-bench").assertIsDisplayed()
         val today = LocalDate.now().toString()
         compose.onNodeWithTag("weight-a:smoke-bench").performTextInput("50")
         compose.onNodeWithTag("reps-a:smoke-bench").performTextInput("8")
@@ -66,7 +67,8 @@ class DeviceImportedWorkflowTest {
         compose.onNodeWithTag("confirm-a:smoke-bench").performClick()
         waitFor { runBlocking { dao.entries().count { it.date == today && it.actionId == "a:smoke-bench" } == 2 } }
         settle()
-        compose.onNodeWithTag("weight-a:smoke-pullup").performScrollTo().performTextInput("10")
+        scrollIntoView(compose.onNodeWithTag("weight-a:smoke-pullup"))
+        compose.onNodeWithTag("weight-a:smoke-pullup").performTextInput("10")
         compose.onNodeWithTag("reps-a:smoke-pullup").performTextInput("8")
         compose.onNodeWithTag("reps-a:smoke-pullup").performImeAction()
         waitFor { runBlocking { dao.entries().count { it.date == today && it.actionId == "a:smoke-pullup" } == 1 } }
@@ -129,6 +131,17 @@ class DeviceImportedWorkflowTest {
         compose.mainClock.advanceTimeBy(millis)
         Thread.sleep(250)
         compose.mainClock.advanceTimeBy(millis)
+    }
+
+    private fun scrollIntoView(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
+        compose.mainClock.autoAdvance = true
+        try {
+            node.performScrollTo()
+            compose.waitForIdle()
+        } finally {
+            compose.mainClock.autoAdvance = false
+        }
+        compose.mainClock.advanceTimeByFrame()
     }
 
     private fun waitFor(timeoutMs: Long = 5_000, condition: () -> Boolean) {

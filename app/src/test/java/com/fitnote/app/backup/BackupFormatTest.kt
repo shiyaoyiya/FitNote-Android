@@ -3,6 +3,8 @@ package com.fitnote.app.backup
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.fitnote.app.data.CategoryService
+import com.fitnote.app.data.TrainingPreferencesEntity
 import com.fitnote.app.data.WeightRecordEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +37,9 @@ class BackupFormatTest {
         assertEquals("#378BFF", parsed.dayTemplates.single().color)
         assertTrue(parsed.actions.any { it.archived && it.name == "不存在的动作" })
         assertEquals(2, parsed.dayActions.single { it.templateId == parsed.dayTemplates.single().id && it.position == 0 }.targetSets)
+        assertEquals(CategoryService.DEFAULT_CATEGORIES, parsed.categories)
+        assertEquals(CategoryService.DEFAULT_SUBCATEGORIES, parsed.subcategories)
+        assertEquals(listOf("chest"), parsed.actionCategories.map { it.categoryId })
     }
 
     @Test fun `invalid version and damaged json fail before persistence`() {
@@ -62,6 +67,40 @@ class BackupFormatTest {
         assertEquals(1, config.sourceVersion)
         assertEquals(5.0, parsed.statBaselines.single { it.bodyPartId == "legs" }.low, 0.0)
         assertEquals(11.0, parsed.statBaselines.single { it.bodyPartId == "legs" }.high, 0.0)
+    }
+
+    @Test fun `legacy placeholder keeps its non-fact meaning while unknown group types still normalize`() {
+        val text = """
+            {"version":"1.0","data":{
+              "fitness_actions":[{"id":"bench","name":"卧推","categories":["chest"]}],
+              "fitness_daydata":{"2026-12-14":{"color":"#378BFF",
+                "templates":{"胸日":{"actionOrder":["卧推"],"actionSets":{"卧推":2}}},
+                "entries":{"卧推":[
+                  {"fitnoteId":"old-placeholder","type":"legacy-placeholder-kind","isPlaceholder":true,"stages":[{"reps":8,"weight":100}]},
+                  {"fitnoteId":"old-formal","type":"legacy-unknown-kind","stages":[{"reps":5,"weight":40}]}
+                ]}
+              }}
+            }}
+        """.trimIndent()
+
+        val first = BackupFormat.parse(text)
+        val placeholder = first.entries.single { it.id == "old-placeholder" }
+        val formal = first.entries.single { it.id == "old-formal" }
+        assertTrue(placeholder.isPlaceholder)
+        assertEquals("NORMAL", placeholder.type)
+        assertFalse(formal.isPlaceholder)
+        assertEquals("NORMAL", formal.type)
+        assertEquals(listOf("old-formal"), first.stages.map { it.entryId }.distinct())
+        assertEquals(1, first.summary.stages)
+
+        val exported = BackupFormat.export(
+            first.actions, first.templates, first.templateActions, first.days, first.dayTemplates,
+            first.dayActions, first.entries, first.stages, null, emptyList(), emptyList()
+        )
+        val second = BackupFormat.parse(exported)
+        assertTrue(second.entries.single { it.id == "old-placeholder" }.isPlaceholder)
+        assertEquals(listOf("old-formal"), second.stages.map { it.entryId }.distinct())
+        assertEquals(1, second.summary.stages)
     }
 
     @Test fun `synthetic 400-day compatibility baseline round trips counts`() {
@@ -167,6 +206,27 @@ class BackupFormatTest {
         val text = """{"version":"1.0","data":{"fitness_user_profile":"{\"gender\":\"male\",\"birthDate\":\"1990-01\",\"height\":175,\"weight\":70}"}}"""
         val profile = requireNotNull(BackupFormat.parse(text).profile)
         assertEquals(1.2, profile.activityFactor, 0.0)
+    }
+
+    @Test fun `native idle thresholds including fifteen minutes survive canonical round trip`() {
+        listOf(15, 30, 60, 90, 120).forEach { minutes ->
+            val exported = BackupFormat.export(
+                actions = emptyList(), templates = emptyList(), templateActions = emptyList(),
+                days = emptyList(), dayTemplates = emptyList(), dayActions = emptyList(),
+                entries = emptyList(), stages = emptyList(), profile = null,
+                weights = emptyList(), anniversaries = emptyList(),
+                preferences = TrainingPreferencesEntity(idleMinutes = minutes)
+            )
+            assertEquals(minutes, BackupFormat.parse(exported).preferences?.idleMinutes)
+        }
+        val originalWithoutThreshold = BackupFormat.parse(
+            """{"version":"1.0","data":{"fitness_day_settings":{"autoFillData":true}}}"""
+        )
+        assertEquals(15, originalWithoutThreshold.preferences?.idleMinutes)
+        val originalWithInvalidThreshold = BackupFormat.parse(
+            """{"version":"1.0","data":{"fitness_day_settings":{"idleMinutes":45}}}"""
+        )
+        assertEquals(15, originalWithInvalidThreshold.preferences?.idleMinutes)
     }
 
     @Test fun `supported original documents become native facts and survive canonical round trip`() {

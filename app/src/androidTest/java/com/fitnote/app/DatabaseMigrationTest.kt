@@ -58,7 +58,10 @@ class DatabaseMigrationTest {
         }
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(FitNoteMigrations.MIGRATION_1_2)
+            .addMigrations(
+                FitNoteMigrations.MIGRATION_1_2,
+                FitNoteMigrations.MIGRATION_2_3
+            )
             .allowMainThreadQueries()
             .build()
         try {
@@ -66,6 +69,7 @@ class DatabaseMigrationTest {
             assertEquals("卧推", dao.actions().single().name)
             assertEquals("#378BFF", dao.dayTemplates().single().color)
             assertNull(dao.dayTemplates().single().aerobicMinutes)
+            assertTrue(dao.dayActions().single().included)
             assertEquals(50.0, dao.stages().single().weightKg, 0.0)
             assertEquals("", dao.days().single().restReason)
             val plan = dao.plan()!!

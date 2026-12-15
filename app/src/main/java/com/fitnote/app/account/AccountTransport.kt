@@ -14,8 +14,11 @@ data class AccountHttpRequest(
     val method: String,
     val url: String,
     val body: String? = null,
+    val bodyBytes: ByteArray? = null,
     val bearerToken: String? = null,
-    val timeoutMillis: Int = 5_000
+    val timeoutMillis: Int = 5_000,
+    val contentType: String? = null,
+    val onUploadProgress: (Int) -> Unit = {}
 )
 
 data class AccountHttpResponse(
@@ -40,7 +43,23 @@ data class AccountBinaryResponse(
 
 interface AccountTransport {
     suspend fun execute(request: AccountHttpRequest): AccountHttpResponse
-    suspend fun executeBinary(request: AccountBinaryRequest): AccountBinaryResponse
+    suspend fun executeBinary(request: AccountBinaryRequest): AccountBinaryResponse {
+        val response = execute(
+            AccountHttpRequest(
+                method = request.method,
+                url = request.url,
+                bodyBytes = request.body,
+                bearerToken = request.bearerToken,
+                timeoutMillis = request.timeoutMillis,
+                contentType = request.contentType
+            )
+        )
+        return AccountBinaryResponse(
+            status = response.status,
+            body = response.body.toByteArray(StandardCharsets.UTF_8),
+            contentType = null
+        )
+    }
 }
 
 class UrlConnectionAccountTransport : AccountTransport {
@@ -58,12 +77,35 @@ class UrlConnectionAccountTransport : AccountTransport {
                 request.bearerToken?.let {
                     connection.setRequestProperty("Authorization", "Bearer $it")
                 }
-                if (request.body != null) {
-                    val bytes = request.body.toByteArray(StandardCharsets.UTF_8)
+                val bytes = request.bodyBytes
+                    ?: request.body?.toByteArray(StandardCharsets.UTF_8)
+                if (bytes != null) {
                     connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    connection.setRequestProperty(
+                        "Content-Type",
+                        request.contentType ?: "application/json; charset=utf-8"
+                    )
                     connection.setFixedLengthStreamingMode(bytes.size)
-                    connection.outputStream.use { it.write(bytes) }
+                    connection.outputStream.use { output ->
+                        request.onUploadProgress(0)
+                        var sent = 0
+                        var lastPercent = 0
+                        while (sent < bytes.size) {
+                            coroutineContext.ensureActive()
+                            val count = minOf(UPLOAD_CHUNK_BYTES, bytes.size - sent)
+                            output.write(bytes, sent, count)
+                            sent += count
+                            val percent = ((sent.toLong() * 100L) / bytes.size.toLong())
+                                .toInt()
+                                .coerceIn(0, 100)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                request.onUploadProgress(percent)
+                            }
+                        }
+                        output.flush()
+                        if (lastPercent != 100) request.onUploadProgress(100)
+                    }
                 }
                 coroutineContext.ensureActive()
                 val status = connection.responseCode
@@ -122,6 +164,7 @@ class UrlConnectionAccountTransport : AccountTransport {
     }
 
     private companion object {
+        const val UPLOAD_CHUNK_BYTES = 16 * 1024
         const val MAX_BINARY_RESPONSE_BYTES = 6 * 1024 * 1024
     }
 }

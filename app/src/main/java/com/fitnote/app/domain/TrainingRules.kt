@@ -5,7 +5,12 @@ import java.time.ZoneId
 import kotlin.math.roundToLong
 
 object TrainingRules {
-    const val IDLE_TIMEOUT_MS = 15 * 60 * 1000L
+    const val DEFAULT_IDLE_MINUTES = 15
+    const val IDLE_TIMEOUT_MS = DEFAULT_IDLE_MINUTES * 60 * 1000L
+    val ALLOWED_IDLE_MINUTES = listOf(15, 30, 60, 90, 120)
+
+    fun normalizeIdleMinutes(minutes: Int): Int =
+        minutes.takeIf { it in ALLOWED_IDLE_MINUTES } ?: DEFAULT_IDLE_MINUTES
 
     fun stageTotal(reps: Int, weightKg: Double, mode: BodyweightMode, unilateral: Boolean): Double {
         if (reps <= 0) return 0.0
@@ -26,7 +31,12 @@ object TrainingRules {
 
     fun roundWeight(value: Double): Double = (value * 100).roundToLong() / 100.0
 
-    fun resolveSession(facts: SessionFacts, now: Long, zone: ZoneId = ZoneId.systemDefault()): SessionResolution {
+    fun resolveSession(
+        facts: SessionFacts,
+        now: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        idleMinutes: Int = DEFAULT_IDLE_MINUTES
+    ): SessionResolution {
         if (facts.isRestDay) return SessionResolution(SessionState.REST)
         if (facts.validSets == 0) return SessionResolution(SessionState.TODO)
         val active = facts.lastActiveAt
@@ -43,7 +53,8 @@ object TrainingRules {
             return SessionResolution(SessionState.COMPLETED, active, shouldPersistCompletion = facts.finishedAt == null)
         }
         val crossedDay = (sessionDate != null && sessionDate != currentDate) || activeDate != currentDate
-        if (crossedDay || now - active >= IDLE_TIMEOUT_MS) {
+        val idleTimeoutMs = normalizeIdleMinutes(idleMinutes) * 60_000L
+        if (crossedDay || now - active >= idleTimeoutMs) {
             return SessionResolution(SessionState.COMPLETED, active, shouldPersistCompletion = facts.finishedAt == null)
         }
         return SessionResolution(SessionState.ACTIVE)
