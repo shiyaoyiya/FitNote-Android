@@ -37,6 +37,7 @@ fun CloudBackupPanel(
     onNextPage: () -> Unit,
     onPreviousPage: () -> Unit,
     onUpload: (String) -> Unit,
+    onUploadIncremental: (String) -> Unit,
     onRetryUpload: () -> Unit,
     onDownload: (CloudBackupRecord) -> Unit,
     onConfirmRestore: (Boolean) -> Unit,
@@ -82,7 +83,7 @@ fun CloudBackupPanel(
         }
 
         Text(
-            "上传当前完整本地备份（明文 JSON，包含训练和身体资料）。上传只读取本地导出，不会修改本地数据库。",
+            "可上传完整备份，或仅上传上次成功备份后新增/变更的日期。文件为明文 JSON；上传只读取本地导出，不会修改本地数据库。",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         OutlinedTextField(
@@ -94,17 +95,29 @@ fun CloudBackupPanel(
             enabled = state.upload !is CloudUploadState.Uploading,
             singleLine = true
         )
-        Button(
-            onClick = { onUpload(note) },
-            enabled = state.upload !is CloudUploadState.Uploading,
-            modifier = Modifier.fillMaxWidth().testTag("cloud-backup-upload")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                when (val upload = state.upload) {
-                    is CloudUploadState.Uploading -> "正在上传 ${upload.progress}%"
-                    else -> "上传当前完整备份"
-                }
-            )
+            OutlinedButton(
+                onClick = { onUpload(note) },
+                enabled = state.upload !is CloudUploadState.Uploading,
+                modifier = Modifier.weight(1f).testTag("cloud-backup-upload")
+            ) {
+                Text("上传完整备份")
+            }
+            Button(
+                onClick = { onUploadIncremental(note) },
+                enabled = state.upload !is CloudUploadState.Uploading,
+                modifier = Modifier.weight(1f).testTag("cloud-backup-upload-incremental")
+            ) {
+                Text(
+                    when (val upload = state.upload) {
+                        is CloudUploadState.Uploading -> "上传中 ${upload.progress}%"
+                        else -> "上传增量备份"
+                    }
+                )
+            }
         }
 
         when (val upload = state.upload) {
@@ -115,7 +128,7 @@ fun CloudBackupPanel(
                     modifier = Modifier.fillMaxWidth().testTag("cloud-backup-progress")
                 )
                 Text(
-                    "上传进度 ${upload.progress}% · 正在只读导出并发送完整备份",
+                    "上传进度 ${upload.progress}% · 正在只读导出并发送备份",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("cloud-backup-progress-text")
                 )
@@ -437,18 +450,31 @@ private fun CloudDownloadSection(
                     Text("来源：${state.record.fileName}", style = MaterialTheme.typography.bodySmall)
                     CloudPreviewSummary(state.preview, Modifier.testTag("cloud-restore-preview-summary"))
                     Text(
-                        "覆盖恢复会替换本机兼容资料；合并恢复按日期采用备份中的同日事实，并保留文件外日期。" +
-                            "请明确选择恢复方式，取消不会修改本地数据。",
+                        if (state.preview.isFull) {
+                            "覆盖恢复会替换本机兼容资料；合并恢复按日期采用备份中的同日事实，并保留文件外日期。" +
+                                "请明确选择恢复方式，取消不会修改本地数据。"
+                        } else {
+                            "这是增量备份，只能按日期合并：同一天采用文件事实，文件外日期保持不变。取消不会修改本地数据。"
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(
-                        onClick = { onConfirmRestore(true) },
-                        modifier = Modifier.fillMaxWidth().testTag("cloud-restore-overwrite")
-                    ) { Text("覆盖恢复（替换本机兼容资料）") }
-                    OutlinedButton(
-                        onClick = { onConfirmRestore(false) },
-                        modifier = Modifier.fillMaxWidth().testTag("cloud-restore-merge")
-                    ) { Text("合并恢复（保留文件外日期）") }
+                    if (state.preview.isFull) {
+                        Button(
+                            onClick = { onConfirmRestore(true) },
+                            modifier = Modifier.fillMaxWidth().testTag("cloud-restore-overwrite")
+                        ) { Text("覆盖恢复（替换本机兼容资料）") }
+                    }
+                    val mergeModifier = Modifier.fillMaxWidth().testTag("cloud-restore-merge")
+                    val mergeAction = { onConfirmRestore(false) }
+                    if (state.preview.isFull) {
+                        OutlinedButton(onClick = mergeAction, modifier = mergeModifier) {
+                            Text("合并恢复（保留文件外日期）")
+                        }
+                    } else {
+                        Button(onClick = mergeAction, modifier = mergeModifier) {
+                            Text("合并增量（保留文件外日期）")
+                        }
+                    }
                     TextButton(
                         onClick = onCancelRestore,
                         modifier = Modifier.testTag("cloud-restore-cancel")

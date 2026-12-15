@@ -14,9 +14,13 @@ class BackupGateway(private val db: AppDatabase) {
         restoreWithFaultInjection(parsed, overwrite) {}
 
     internal suspend fun restoreWithFaultInjection(parsed: ParsedBackup, overwrite: Boolean, beforeCommit: suspend () -> Unit) {
+        // Incremental files are patches, never snapshots. Even when a caller
+        // chooses the overwrite action, their dates must merge with the dates
+        // outside the document and replace only the dates they contain.
+        val replaceAll = overwrite && parsed.summary.isFull
         db.withTransaction {
             val existingPreferences = dao.preferences()
-            if (overwrite) {
+            if (replaceAll) {
                 dao.clearStages(); dao.clearEntries(); dao.clearDayActions(); dao.clearDayTemplates(); dao.clearDays()
                 dao.clearTemplateActions(); dao.clearTemplates(); dao.clearActions()
                 dao.clearActionSubcategories(); dao.clearActionCategories(); dao.clearSubcategories(); dao.clearCategories()
@@ -33,19 +37,19 @@ class BackupGateway(private val db: AppDatabase) {
             }
             parsed.actions.forEach { incoming ->
                 val existing = dao.actions().firstOrNull { it.id == incoming.id }
-                if (existing == null || overwrite || incoming.archived || existing.archived) dao.putAction(incoming)
+                if (existing == null || replaceAll || incoming.archived || existing.archived) dao.putAction(incoming)
             }
             parsed.templates.forEach { incoming ->
                 val existing = dao.templates().firstOrNull { it.id == incoming.id }
-                if (existing == null || overwrite || existing.deletedAt == null) {
-                    dao.putTemplate(if (existing != null && !overwrite) incoming.copy(deletedAt = existing.deletedAt) else incoming)
-                    if (overwrite || existing == null) {
+                if (existing == null || replaceAll || existing.deletedAt == null) {
+                    dao.putTemplate(if (existing != null && !replaceAll) incoming.copy(deletedAt = existing.deletedAt) else incoming)
+                    if (replaceAll || existing == null) {
                         dao.deleteTemplateActions(incoming.id)
                         dao.putTemplateActions(parsed.templateActions.filter { it.templateId == incoming.id })
                     }
                 }
             }
-            val incomingPreferences = parsed.preferences ?: if (overwrite) TrainingPreferencesEntity() else null
+            val incomingPreferences = parsed.preferences ?: if (replaceAll) TrainingPreferencesEntity() else null
             incomingPreferences?.let { incoming ->
                 dao.putPreferences(
                     incoming.copy(
@@ -55,7 +59,7 @@ class BackupGateway(private val db: AppDatabase) {
                     )
                 )
             }
-            if (overwrite) {
+            if (replaceAll) {
                 dao.putCategories(parsed.categories)
                 dao.putSubcategories(parsed.subcategories)
                 dao.putActionCategories(parsed.actionCategories)
@@ -80,12 +84,12 @@ class BackupGateway(private val db: AppDatabase) {
                     dao.putActionSubcategories(listOf(it)); subcategoryRefs += Triple(it.actionId, it.categoryId, it.subcategoryId)
                 }
             }
-            if (overwrite || parsed.preferences != null) {
+            if (replaceAll || parsed.preferences != null) {
                 dao.clearPlanSlots(); dao.clearPlans()
                 parsed.plan?.let { dao.putPlan(it) }
                 dao.putPlanSlots(parsed.planSlots)
             }
-            if (overwrite || parsed.statConfig != null) {
+            if (replaceAll || parsed.statConfig != null) {
                 dao.clearStatBaselines(); dao.clearStatConfig()
                 parsed.statConfig?.let { dao.putStatConfig(it) }
                 dao.putStatBaselines(parsed.statBaselines)

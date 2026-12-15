@@ -6,6 +6,7 @@ import com.fitnote.app.account.ApiResult
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.backup.BackupFormat
 import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.PreparedBackup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,7 +25,11 @@ class CloudBackupController(
     private val onSessionExpired: suspend (AccountSession, String) -> Unit = { _, _ -> },
     private val previewBackup: suspend (String) -> ParsedBackup = BackupFormat::parse,
     private val restoreBackup: suspend (ParsedBackup, Boolean) -> Unit = { _, _ -> },
-    private val downloadTimeoutMillis: Int = 30_000
+    private val downloadTimeoutMillis: Int = 30_000,
+    private val exportIncrementalBackup: suspend () -> PreparedBackup = {
+        error("此环境未配置增量备份生成器")
+    },
+    private val onBackupSucceeded: suspend (String) -> Unit = {}
 ) {
     private data class Credential(
         val serverUrl: String,
@@ -37,7 +42,9 @@ class CloudBackupController(
         val startedAtMillis: Long,
         val fileName: String,
         val content: String,
-        val note: String
+        val note: String,
+        val snapshotToCommit: String,
+        val incremental: Boolean
     )
 
     private data class PendingRestore(
@@ -65,6 +72,8 @@ class CloudBackupController(
     @Volatile
     private var lastUploadNote = ""
     @Volatile
+    private var lastUploadIncremental = false
+    @Volatile
     private var pendingRestore: PendingRestore? = null
 
     /**
@@ -88,6 +97,7 @@ class CloudBackupController(
         credential = next
         pendingUpload = null
         lastUploadNote = ""
+        lastUploadIncremental = false
         pendingRestore = null
         _state.value = CloudBackupUiState(
             serverUrl = normalized,
@@ -548,7 +558,23 @@ class CloudBackupController(
     suspend fun upload(note: String) {
         if (!uploadMutex.tryLock()) return
         val refreshAfterSuccess = try {
-            performUpload(note.trim(), reuseFailedSnapshot = false)
+            lastUploadIncremental = false
+            performUpload(note.trim(), reuseFailedSnapshot = false, incremental = false)
+        } finally {
+            uploadMutex.unlock()
+        }
+        if (refreshAfterSuccess) loadPage(page = 1, query = _state.value.query)
+    }
+
+    /**
+     * Uploads a version 1.0 incremental document containing only dates added
+     * or changed since the last successful backup.
+     */
+    suspend fun uploadIncremental(note: String) {
+        if (!uploadMutex.tryLock()) return
+        val refreshAfterSuccess = try {
+            lastUploadIncremental = true
+            performUpload(note.trim(), reuseFailedSnapshot = false, incremental = true)
         } finally {
             uploadMutex.unlock()
         }
@@ -558,21 +584,21 @@ class CloudBackupController(
     suspend fun retryUpload() {
         if (!uploadMutex.tryLock()) return
         val refreshAfterSuccess = try {
-            performUpload(lastUploadNote, reuseFailedSnapshot = true)
+            performUpload(lastUploadNote, reuseFailedSnapshot = true, incremental = lastUploadIncremental)
         } finally {
             uploadMutex.unlock()
         }
         if (refreshAfterSuccess) loadPage(page = 1, query = _state.value.query)
     }
 
-    private suspend fun performUpload(note: String, reuseFailedSnapshot: Boolean): Boolean {
+    private suspend fun performUpload(note: String, reuseFailedSnapshot: Boolean, incremental: Boolean): Boolean {
         val cred = credential
         if (cred == null) {
             pendingUpload = null
             _state.update {
                 it.copy(
                     upload = CloudUploadState.Failure(
-                        message = "请先在页面上方登录账号，再显式上传完整本地备份。",
+                        message = "请先在页面上方登录账号，再显式上传本地备份。",
                         kind = ApiFailureKind.UNAUTHORIZED,
                         canRetry = false
                     )
@@ -587,8 +613,11 @@ class CloudBackupController(
         }
         if (snapshot == null) {
             _state.update { it.copy(upload = CloudUploadState.Uploading(0), message = null) }
-            val content = try {
-                exportBackup()
+            val prepared = try {
+                if (incremental) exportIncrementalBackup() else {
+                    val content = exportBackup()
+                    PreparedBackup(content, content, incremental = false)
+                }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 if (isCurrent(cred, expectedGeneration)) {
@@ -596,7 +625,7 @@ class CloudBackupController(
                     _state.update {
                         it.copy(
                             upload = CloudUploadState.Failure(
-                                message = "生成本地完整备份失败：${
+                                message = "生成本地${if (incremental) "增量" else "完整"}备份失败：${
                                     error.message?.takeIf { value -> value.isNotBlank() } ?: "未知错误"
                                 }；本地数据未改变。",
                                 kind = ApiFailureKind.SERVER,
@@ -613,9 +642,11 @@ class CloudBackupController(
                 credential = cred,
                 generation = expectedGeneration,
                 startedAtMillis = startedAt,
-                fileName = "fitnote_backup_$startedAt.json",
-                content = content,
-                note = note
+                fileName = "${if (incremental) "fitnote_incremental" else "fitnote_backup"}_$startedAt.json",
+                content = prepared.content,
+                note = note,
+                snapshotToCommit = prepared.snapshotToCommit,
+                incremental = incremental
             ).also { pendingUpload = it }
         } else {
             _state.update { it.copy(upload = CloudUploadState.Uploading(0), message = null) }
@@ -643,6 +674,15 @@ class CloudBackupController(
         return when (result) {
             is ApiResult.Success -> {
                 pendingUpload = null
+                try {
+                    onBackupSucceeded(active.snapshotToCommit)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Throwable) {
+                    // The server already owns the backup. A failed local
+                    // baseline update can only make the next incremental
+                    // export repeat dates, which is idempotent.
+                }
                 _state.update {
                     it.copy(
                         upload = CloudUploadState.Success(
