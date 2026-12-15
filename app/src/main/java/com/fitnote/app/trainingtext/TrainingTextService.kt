@@ -214,49 +214,81 @@ class TrainingTextService(private val db: AppDatabase) {
             .filter { it.date == preview.date && it.templateId == chosenSnapshot.id }
             .maxOfOrNull { it.position }
             ?.plus(1) ?: 0
-        val linkedActions = existingDayActions
-            .filter { it.date == preview.date && it.templateId == chosenSnapshot.id }
-            .mapTo(mutableSetOf()) { it.actionId }
-
-        var insertedEntries = 0
-        resolutions.forEach { resolution ->
-            val action = preview.actions[resolution.previewIndex]
-            val actionId = resolvedActions[resolution.previewIndex]
-            if (linkedActions.add(actionId)) {
-                val previousTarget = existingDayActions
-                    .filter { it.date == preview.date && it.templateId == chosenSnapshot.id && it.actionId == actionId }
-                    .maxOfOrNull { it.targetSets } ?: 0
-                val link = DayActionEntity(
+        val importedSetCounts = resolutions.groupingBy { resolvedActions[it.previewIndex] }
+            .fold(0) { total, resolution ->
+                total + preview.actions[resolution.previewIndex].sets.size
+            }
+        importedSetCounts.forEach { (actionId, importedSets) ->
+            val existingIndex = existingDayActions.indexOfFirst {
+                it.date == preview.date &&
+                    it.templateId == chosenSnapshot.id &&
+                    it.actionId == actionId
+            }
+            val existing = existingDayActions.getOrNull(existingIndex)
+            val link = if (existing == null) {
+                DayActionEntity(
                     date = preview.date,
                     templateId = chosenSnapshot.id,
                     actionId = actionId,
                     position = dayActionPosition++,
-                    targetSets = maxOf(previousTarget, action.sets.size)
+                    targetSets = importedSets
                 )
-                existingDayActions += link
+            } else {
+                existing.copy(
+                    position = if (existing.included) existing.position else dayActionPosition++,
+                    targetSets = maxOf(existing.targetSets, importedSets),
+                    included = true
+                )
+            }
+            if (link != existing) {
+                if (existingIndex >= 0) {
+                    existingDayActions[existingIndex] = link
+                } else {
+                    existingDayActions += link
+                }
                 dao.putDayActions(listOf(link))
             }
-            var position = existingEntries
-                .filter { it.date == preview.date && it.actionId == actionId }
-                .maxOfOrNull { it.position }
-                ?.plus(1) ?: 0
+        }
+
+        val workingEntries = dao.entries().toMutableList()
+        var insertedEntries = 0
+        resolutions.forEach { resolution ->
+            val action = preview.actions[resolution.previewIndex]
+            val actionId = resolvedActions[resolution.previewIndex]
             action.sets.forEachIndexed { setIndex, set ->
                 val id = entryIdsByResolution[resolution.previewIndex][setIndex]
-                if (existingEntries.any { it.id == id }) return@forEachIndexed
-                val now = System.currentTimeMillis()
-                dao.putEntry(
-                    EntryEntity(
-                        id = id,
-                        date = preview.date,
-                        templateId = chosenSnapshot.id,
-                        actionId = actionId,
-                        position = position++,
-                        type = set.type.name,
-                        isPlaceholder = false,
-                        createdAt = now,
-                        updatedAt = now
+                if (workingEntries.any { it.id == id }) return@forEachIndexed
+                val placeholderIndex = workingEntries.indexOfFirst {
+                    it.date == preview.date &&
+                        it.templateId == chosenSnapshot.id &&
+                        it.actionId == actionId &&
+                        it.isPlaceholder
+                }
+                val placeholder = workingEntries.getOrNull(placeholderIndex)
+                val position = placeholder?.position ?: (
+                    workingEntries
+                        .filter { it.date == preview.date && it.actionId == actionId }
+                        .maxOfOrNull { it.position }
+                        ?.plus(1) ?: 0
                     )
+                val now = System.currentTimeMillis()
+                val entry = EntryEntity(
+                    id = id,
+                    date = preview.date,
+                    templateId = chosenSnapshot.id,
+                    actionId = actionId,
+                    position = position,
+                    type = set.type.name,
+                    isPlaceholder = false,
+                    createdAt = now,
+                    updatedAt = now
                 )
+                if (placeholder != null) {
+                    dao.deleteStagesForEntry(placeholder.id)
+                    dao.deleteEntry(placeholder.id)
+                    workingEntries.removeAt(placeholderIndex)
+                }
+                dao.putEntry(entry)
                 dao.putStages(
                     set.stages.mapIndexed { stageIndex, stage ->
                         StageEntity(
@@ -268,6 +300,7 @@ class TrainingTextService(private val db: AppDatabase) {
                         )
                     }
                 )
+                workingEntries += entry
                 insertedEntries++
             }
         }

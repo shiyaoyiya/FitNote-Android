@@ -6,6 +6,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.CategoryEntity
+import com.fitnote.app.data.DayActionEntity
+import com.fitnote.app.data.DayTemplateEntity
+import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.domain.BodyweightMode
 import com.fitnote.app.domain.Entry
 import com.fitnote.app.domain.Stage
@@ -119,6 +122,67 @@ class DeviceTrainingTextImportTest {
             }.exceptionOrNull()
             assertTrue(oversized is IllegalArgumentException)
             assertEquals(before, snapshot(dao))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun repeatedSectionsAndRemovedOrPlaceholderDayStateAreReconciledAtomicallyAndIdempotently() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = db.dao()
+            dao.putCategories(listOf(CategoryEntity("chest", "胸部", isDefault = true)))
+            dao.putAction(ActionEntity("a:bench", "卧推", categories = "chest", categoryName = "胸部"))
+            dao.putDayTemplates(listOf(DayTemplateEntity("s:day", "2026-12-15", "当天训练", "#378BFF")))
+            dao.putDayActions(
+                listOf(
+                    DayActionEntity(
+                        date = "2026-12-15",
+                        templateId = "s:day",
+                        actionId = "a:bench",
+                        position = 0,
+                        targetSets = 2,
+                        included = false
+                    )
+                )
+            )
+            dao.putEntry(
+                EntryEntity(
+                    id = "p:day",
+                    date = "2026-12-15",
+                    templateId = "s:day",
+                    actionId = "a:bench",
+                    position = 0,
+                    type = "NORMAL",
+                    isPlaceholder = true
+                )
+            )
+            val service = TrainingTextService(db)
+            val preview = service.preview(
+                "2026-12-15",
+                "1. 卧推\n10×50\n8×55\n2. 卧推：12×60"
+            )
+            val request = TrainingTextImportRequest(
+                mapOf("action:0" to TrainingTextActionDecision.Existing("a:bench"))
+            )
+
+            val first = service.confirm(preview, request)
+            assertTrue(first is TrainingTextImportResult.Imported && !first.repeatedConfirmation)
+            val link = dao.dayActions().single()
+            assertTrue(link.included)
+            assertEquals(3, link.targetSets)
+            assertTrue(dao.entries().none { it.isPlaceholder })
+            val entries = dao.entries().sortedBy { it.position }
+            assertEquals(3, entries.size)
+            assertEquals(listOf(0, 1, 2), entries.map { it.position })
+            assertEquals(3, dao.stages().size)
+            assertTrue(entries.all { it.actionId == "a:bench" && !it.isPlaceholder })
+
+            val afterFirst = snapshot(dao)
+            val second = service.confirm(preview, request)
+            assertTrue(second is TrainingTextImportResult.Imported && second.repeatedConfirmation)
+            assertEquals(afterFirst, snapshot(dao))
         } finally {
             db.close()
         }

@@ -95,8 +95,18 @@ internal object TrainingTextParser {
 
     private fun parseActionHeader(line: String): Pair<String, String>? {
         numberedAction.matchEntire(line)?.let { match ->
-            val name = match.groupValues[1].trim()
-            if (name.isNotEmpty()) return name to ""
+            val content = match.groupValues[1].trim()
+            if (content.isNotEmpty()) {
+                colonAction.matchEntire(content)?.let { nested ->
+                    val name = nested.groupValues[1].trim()
+                    if (name.isNotEmpty()) return name to nested.groupValues[2].trim()
+                }
+                actionWithData.matchEntire(content)?.let { nested ->
+                    val name = nested.groupValues[1].trim()
+                    if (name.isNotEmpty()) return name to nested.groupValues[2].trim()
+                }
+                return content to ""
+            }
         }
         colonAction.matchEntire(line)?.let { match ->
             val possibleName = match.groupValues[1].trim()
@@ -168,7 +178,9 @@ internal object TrainingTextParser {
             }.toList()
         if (grouped.isNotEmpty()) return grouped.flatten()
 
-        val repsThenWeight = Regex("""(\d+)\s*次\s*(\d+(?:\.\d+)?)\s*(?:kg|公斤)""")
+        val repsThenWeight = Regex(
+            """(\d+)\s*次\s*(?:[×xX*✖]\uFE0F?\s*)?(\d+(?:\.\d+)?)\s*(?:kg|公斤)"""
+        )
             .findAll(line).mapNotNull { match ->
                 val reps = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 }
                     ?: return@mapNotNull null
