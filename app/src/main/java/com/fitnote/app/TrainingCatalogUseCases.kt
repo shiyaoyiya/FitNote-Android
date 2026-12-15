@@ -21,6 +21,8 @@ class TrainingCatalogUseCases(
     private val categories = CategoryService(db)
     private val templates = TemplateRepository(db)
 
+    suspend fun ensureDefaultCategories() = categories.ensureDefaults()
+
     suspend fun addCategory(name: String): CategoryCommandResult =
         categories.addCategory(name).also { notify(it.message) }
 
