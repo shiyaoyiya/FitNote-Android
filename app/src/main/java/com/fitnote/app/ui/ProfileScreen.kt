@@ -70,6 +70,17 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
             OutlinedButton(onClick = { nav.navigate("guide") }) { Text("查看新手指引") }
         }
         Panel(Modifier.fillMaxWidth()) {
+            Text("模板广场", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "登录前后都可按名称、动作或标签发现公开模板并查看详情；浏览失败不会改动本地模板。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = { nav.navigate("template-square") { launchSingleTop = true } },
+                modifier = Modifier.testTag("template-square-entry")
+            ) { Text("浏览模板广场") }
+        }
+        Panel(Modifier.fillMaxWidth()) {
             Text("兼容备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("版本 1.0 明文 JSON。导入先预览，覆盖或合并都只在一个事务中提交。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
