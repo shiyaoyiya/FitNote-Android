@@ -55,6 +55,8 @@ fun TemplateSharingRoute(
     accountState: AccountUiState,
     onBack: () -> Unit,
     onLogin: () -> Unit,
+    initialFocusId: Long? = null,
+    initialFocusLabel: String = "",
     vm: TemplateSharingViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -63,6 +65,12 @@ fun TemplateSharingRoute(
         vm.bindAccount(accountState.serverUrl, accountState.session)
     }
     LaunchedEffect(vm) { vm.start() }
+    LaunchedEffect(initialFocusId, initialFocusLabel, accountState.serverUrl, accountState.session) {
+        if (initialFocusId != null) {
+            vm.start()
+            if (initialFocusLabel.isNotBlank()) vm.search(initialFocusLabel)
+        }
+    }
     TemplateSharingScreen(
         state = state,
         onBack = onBack,

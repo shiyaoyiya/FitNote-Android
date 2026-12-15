@@ -28,6 +28,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,9 +45,13 @@ import java.util.Date
 @Composable
 fun AnnouncementScreen(
     onBack: () -> Unit,
+    initialDetailId: Long? = null,
     vm: AnnouncementViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(initialDetailId) {
+        if (initialDetailId != null && initialDetailId > 0L) vm.openDetail(initialDetailId)
+    }
     AnnouncementScreenContent(
         state = state,
         sourceServer = vm.sourceServer,
