@@ -28,6 +28,46 @@ data class BackupDirectoryListing(
     val files: List<BackupDirectoryFile>
 )
 
+internal object BackupTextSize {
+    const val MAX_CHARS = 30_000_000
+    const val MAX_BYTES = 30_000_000
+    const val TOO_LARGE = "备份文件超过 30 MB 限制"
+
+    fun requireWithinLimit(
+        text: String,
+        maxChars: Int = MAX_CHARS,
+        maxBytes: Int = MAX_BYTES
+    ) {
+        if (text.length > maxChars || utf8LengthExceeds(text, maxBytes)) error(TOO_LARGE)
+    }
+
+    private fun utf8LengthExceeds(text: String, maxBytes: Int): Boolean {
+        var total = 0L
+        var index = 0
+        while (index < text.length) {
+            val char = text[index]
+            val bytes = when {
+                char.code <= 0x7f -> 1
+                char.code <= 0x7ff -> 2
+                Character.isHighSurrogate(char) &&
+                    index + 1 < text.length &&
+                    Character.isLowSurrogate(text[index + 1]) -> {
+                    index++
+                    4
+                }
+                else -> 3
+            }
+            total += bytes
+            if (total > maxBytes) return true
+            index++
+        }
+        return false
+    }
+}
+
+const val BACKUP_CLIPBOARD_CACHE_PATH = "shared_backups/clipboard"
+const val BACKUP_SHARE_CACHE_PATH = "shared_backups/exports"
+
 interface BackupFileAccess {
     /** Persists read access and returns whether the directory also grants write access. */
     fun persistTreePermission(treeUri: String): Boolean
@@ -98,8 +138,8 @@ class BackupDirectoryManager(private val access: BackupFileAccess) {
         access.readDocument(documentUri).decodeToString(throwOnInvalidSequence = true)
 
     companion object {
-        const val MAX_BACKUP_BYTES = 30_000_000
-        const val TOO_LARGE = "备份文件超过 30 MB 限制"
+        const val MAX_BACKUP_BYTES = BackupTextSize.MAX_BYTES
+        const val TOO_LARGE = BackupTextSize.TOO_LARGE
     }
 }
 

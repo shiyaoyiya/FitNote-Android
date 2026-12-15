@@ -42,7 +42,7 @@ object BackupFormat {
     private val legacyActionCategories = mapOf("core" to "abs", "cardio" to "abs", "other" to "abs")
 
     fun parse(text: String): ParsedBackup {
-        if (text.length > 30_000_000) error("备份文件超过 30 MB 限制")
+        BackupTextSize.requireWithinLimit(text)
         val root = try { JsonParser.parseString(text).asJsonObject } catch (_: Exception) { error("文件不是有效的 JSON") }
         require(root.str("version") == "1.0") { "仅支持版本 1.0 的 FitNote 备份" }
         val data = root.obj("data") ?: error("备份缺少 data")
@@ -721,7 +721,7 @@ object BackupFormat {
             })
         }
         root.add("data", data)
-        return gson.toJson(root)
+        return gson.toJson(root).also { BackupTextSize.requireWithinLimit(it) }
     }
 
     private fun normalizeType(raw: String): String = when (raw.lowercase()) {

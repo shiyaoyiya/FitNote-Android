@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -101,6 +102,35 @@ class BackupDirectoryTest {
         assertTrue(runCatching { writeBackupShareFile(directory, "{}", 1) }.isFailure)
 
         assertFalse(directory.exists())
+    }
+
+    @Test
+    fun `share cleanup stays isolated from the clipboard cache`() {
+        val clipboardDirectory = File(temporaryFolder.root, BACKUP_CLIPBOARD_CACHE_PATH)
+        val shareDirectory = File(temporaryFolder.root, BACKUP_SHARE_CACHE_PATH)
+        val json = syntheticBackup()
+        val copied = writeBackupShareFile(clipboardDirectory, json, 1_800_000_000_000, maxFiles = 1)
+
+        repeat(3) { index ->
+            writeBackupShareFile(shareDirectory, json, 1_800_000_001_000 + index)
+        }
+
+        assertTrue(copied.exists())
+        assertEquals(json, copied.readText())
+    }
+
+    @Test
+    fun `backup text limit counts both characters and utf8 bytes`() {
+        BackupTextSize.requireWithinLimit("中文", maxChars = 2, maxBytes = 6)
+
+        val byCharacters = assertThrows(IllegalStateException::class.java) {
+            BackupTextSize.requireWithinLimit("中文", maxChars = 1, maxBytes = 6)
+        }
+        val byBytes = assertThrows(IllegalStateException::class.java) {
+            BackupTextSize.requireWithinLimit("中文", maxChars = 2, maxBytes = 5)
+        }
+        assertEquals(BackupDirectoryManager.TOO_LARGE, byCharacters.message)
+        assertEquals(BackupDirectoryManager.TOO_LARGE, byBytes.message)
     }
 
     private class FakeAccess : BackupFileAccess {

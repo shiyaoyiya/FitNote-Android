@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.fitnote.app.backup.AndroidBackupFileAccess
+import com.fitnote.app.backup.BACKUP_SHARE_CACHE_PATH
 import com.fitnote.app.backup.BackupDirectoryFile
 import com.fitnote.app.backup.BackupDirectoryManager
 import com.fitnote.app.backup.BackupDirectoryStore
@@ -19,6 +20,8 @@ import com.fitnote.app.backup.TemplateImportRequest
 import com.fitnote.app.backup.writeBackupShareFile
 import com.fitnote.app.data.*
 import com.fitnote.app.domain.*
+import com.fitnote.app.platform.copyBackupText
+import com.fitnote.app.platform.readClipboardText
 import com.fitnote.app.platform.TimerScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -324,9 +327,17 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
-    fun exportText(onReady: (Result<String>) -> Unit) = viewModelScope.launch {
-        val result = withContext(Dispatchers.IO) { backupOperation { gateway.export() } }
-        result.exceptionOrNull()?.let { notify("生成备份文本失败：${it.message ?: "导出错误"}") }
+    fun copyBackupToClipboard(onDone: (Result<Unit>) -> Unit = {}) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation { copyBackupText(getApplication(), gateway.export()) }
+        }
+        result.exceptionOrNull()?.let { notify("复制失败：${it.message ?: "剪贴板不可用"}") }
+        onDone(result)
+    }
+
+    fun pasteBackupFromClipboard(onReady: (Result<String?>) -> Unit = {}) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { backupOperation { readClipboardText(getApplication()) } }
+        result.exceptionOrNull()?.let { notify("无法读取剪贴板：${it.message ?: "没有访问权限"}") }
         onReady(result)
     }
 
@@ -334,7 +345,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         val result = withContext(Dispatchers.IO) {
             backupOperation {
                 val app = getApplication<Application>()
-                val directory = File(app.cacheDir, "shared_backups")
+                val directory = File(app.cacheDir, BACKUP_SHARE_CACHE_PATH)
                 val file = writeBackupShareFile(directory, gateway.export(), System.currentTimeMillis())
                 FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
             }

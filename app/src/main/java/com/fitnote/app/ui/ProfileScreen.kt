@@ -23,9 +23,7 @@ import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.domain.ThemeSettings
 import com.fitnote.app.domain.TrainingRules
-import com.fitnote.app.platform.copyBackupText
 import com.fitnote.app.platform.createBackupShareIntent
-import com.fitnote.app.platform.readClipboardText
 import java.time.LocalDate
 
 private enum class BackupExportAction { FILE, COPY, SHARE, DIRECTORY }
@@ -50,13 +48,8 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
     fun performExportAction(action: BackupExportAction) {
         when (action) {
             BackupExportAction.FILE -> exportLauncher.launch("fitnote-backup-${LocalDate.now()}.json")
-            BackupExportAction.COPY -> vm.exportText { result ->
-                result.onSuccess { json ->
-                    runCatching { copyBackupText(context, json) }.fold(
-                        onSuccess = { vm.reportMessage("完整备份 JSON 已复制到剪贴板") },
-                        onFailure = { vm.reportMessage("复制失败：${it.message ?: "剪贴板不可用"}") }
-                    )
-                }
+            BackupExportAction.COPY -> vm.copyBackupToClipboard { result ->
+                result.onSuccess { vm.reportMessage("完整备份 JSON 已复制到剪贴板") }
             }
             BackupExportAction.SHARE -> vm.prepareShareBackup { result ->
                 result.onSuccess { uri ->
@@ -101,13 +94,12 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
             onCopy = { exportAction = BackupExportAction.COPY },
             onShare = { exportAction = BackupExportAction.SHARE },
             onPaste = {
-                runCatching { readClipboardText(context) }.fold(
-                    onSuccess = { pasted ->
+                vm.pasteBackupFromClipboard { result ->
+                    result.onSuccess { pasted ->
                         if (pasted == null) vm.reportMessage("剪贴板中没有可用文本")
                         else backupText = pasted
-                    },
-                    onFailure = { vm.reportMessage("无法读取剪贴板：${it.message ?: "没有访问权限"}") }
-                )
+                    }
+                }
             },
             onPreview = { vm.previewBackupText(backupText) }
         )

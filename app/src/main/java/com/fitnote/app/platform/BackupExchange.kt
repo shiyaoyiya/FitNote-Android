@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.TransactionTooLargeException
 import androidx.core.content.FileProvider
+import com.fitnote.app.backup.BACKUP_CLIPBOARD_CACHE_PATH
 import com.fitnote.app.backup.BackupDirectoryManager
 import com.fitnote.app.backup.writeBackupShareFile
 import java.io.ByteArrayOutputStream
@@ -24,7 +25,7 @@ fun copyBackupText(context: Context, json: String) {
     }
 
     val appContext = context.applicationContext
-    val directory = File(appContext.cacheDir, "shared_backups")
+    val directory = File(appContext.cacheDir, BACKUP_CLIPBOARD_CACHE_PATH)
     val file = writeBackupShareFile(directory, json, System.currentTimeMillis(), maxFiles = 7)
     val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
     try {
