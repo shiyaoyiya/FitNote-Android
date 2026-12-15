@@ -34,14 +34,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.cloudbackup.CloudBackupPanel
+import com.fitnote.app.cloudbackup.CloudBackupViewModel
 import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
 
 @Composable
 fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val cloudVm: CloudBackupViewModel = viewModel()
+    val cloudState by cloudVm.state.collectAsStateWithLifecycle()
     var serverInput by remember { mutableStateOf(state.serverUrl) }
     LaunchedEffect(state.serverUrl) { serverInput = state.serverUrl }
+    LaunchedEffect(state.serverUrl, state.session) {
+        cloudVm.syncAccount(state.serverUrl, state.session) { expected, reason ->
+            vm.invalidateCloudSession(expected, reason)
+        }
+    }
     var registerMode by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -196,6 +206,18 @@ fun AccountConnectionScreen(vm: AccountViewModel, onBack: () -> Unit) {
                     modifier = Modifier.testTag("account-message")
                 )
             }
+        }
+
+        Panel(Modifier.fillMaxWidth()) {
+            CloudBackupPanel(
+                state = cloudState,
+                onRefresh = cloudVm::refresh,
+                onSearch = cloudVm::search,
+                onNextPage = cloudVm::nextPage,
+                onPreviousPage = cloudVm::previousPage,
+                onUpload = cloudVm::upload,
+                onRetryUpload = cloudVm::retryUpload
+            )
         }
 
         Panel(Modifier.fillMaxWidth()) {
