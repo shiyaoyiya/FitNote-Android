@@ -18,7 +18,7 @@ interface FitNoteDao {
     fun observeDays(): Flow<List<DayEntity>>
     @Query("SELECT * FROM days WHERE date BETWEEN :start AND :end ORDER BY date")
     fun observeDaysInRange(start: String, end: String): Flow<List<DayEntity>>
-    @Query("SELECT * FROM day_templates ORDER BY date, position")
+    @Query("SELECT * FROM day_templates ORDER BY date, position, id")
     fun observeDayTemplates(): Flow<List<DayTemplateEntity>>
     @Query("SELECT * FROM day_actions ORDER BY date, position")
     fun observeDayActions(): Flow<List<DayActionEntity>>
@@ -81,7 +81,7 @@ interface FitNoteDao {
     suspend fun templateActions(): List<TemplateActionEntity>
     @Query("SELECT * FROM days ORDER BY date")
     suspend fun days(): List<DayEntity>
-    @Query("SELECT * FROM day_templates ORDER BY date, position")
+    @Query("SELECT * FROM day_templates ORDER BY date, position, id")
     suspend fun dayTemplates(): List<DayTemplateEntity>
     @Query("SELECT * FROM day_actions ORDER BY date, position")
     suspend fun dayActions(): List<DayActionEntity>

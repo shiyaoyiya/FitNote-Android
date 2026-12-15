@@ -19,11 +19,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -683,6 +685,8 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+    var showTextImport by remember(date) { mutableStateOf(false) }
     val day = days.firstOrNull { it.date == date }
     val snaps = snapshots.filter { it.date == date }
     val aerobic = snaps.firstOrNull { it.isAerobic }
@@ -693,15 +697,34 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
         aerobic != null -> "有氧训练"
         else -> day?.let { stateLabel(vm.resolve(date, it).state) } ?: "无记录"
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle(
-            date,
-            detailSubtitle,
-            action = {
-                TextButton(onClick = { nav.navigate("workout/$date") }) { Text("录入 / 编辑") }
-            }
-        )
+    val hasCopyableFacts = entries.any { entry ->
+        entry.date == date && !entry.isPlaceholder &&
+            stages.any { it.entryId == entry.id && it.reps > 0 && it.weightKg.isFinite() }
+    }
+    if (showTextImport) {
+        TrainingTextImportDialog(vm = vm, date = date, onDismiss = { showTextImport = false })
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("day-detail")) {
+        ScreenTitle(date, detailSubtitle, action = { TextButton(onClick = { nav.navigate("workout/$date") }) { Text("录入 / 编辑") } })
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        vm.copyTrainingText(date) { text ->
+                            if (text != null) clipboard.setText(AnnotatedString(text))
+                        }
+                    },
+                    enabled = hasCopyableFacts,
+                    modifier = Modifier.weight(1f).testTag("training-text-copy")
+                ) { Text("复制训练文本") }
+                Button(
+                    onClick = { showTextImport = true },
+                    modifier = Modifier.weight(1f).testTag("training-text-open-import")
+                ) { Text("导入文本") }
+            }
             if (day?.isRestDay == true) Panel {
                 Text(
                     "主动休息日",
@@ -731,22 +754,58 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                         modifier = Modifier.testTag("day-type-aerobic-detail"),
                         color = MaterialTheme.colorScheme.primary
                     )
-                    val planned = dayActions.filter { it.date == date && it.templateId == snap.id }.sortedBy { it.position }
-                    if (!snap.isAerobic && planned.isEmpty()) Text("没有记录动作", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val allPlans = dayActions
+                        .filter { it.date == date && it.templateId == snap.id }
+                        .sortedBy { it.position }
+                    val planned = allPlans.filter { it.included }
+                    if (!snap.isAerobic && planned.isEmpty()) {
+                        Text("当天当前没有计划动作", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     planned.forEach { plan ->
                         val action = actions.firstOrNull { it.id == plan.actionId }
                         val actionEntries = entries.filter { it.date == date && it.actionId == plan.actionId && !it.isPlaceholder }
-                        Text(action?.name ?: "已归档动作", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            action?.name ?: "已归档动作",
+                            modifier = Modifier.testTag("day-plan-${plan.actionId}"),
+                            fontWeight = FontWeight.SemiBold
+                        )
                         if (actionEntries.isEmpty()) Text("尚未完成有效组（计划 ${plan.targetSets} 组）", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        actionEntries.forEachIndexed { i, entry ->
-                            val ss = stages.filter { it.entryId == entry.id }
-                            val type = runCatching { com.fitnote.app.domain.SetType.valueOf(entry.type) }.getOrDefault(com.fitnote.app.domain.SetType.NORMAL)
-                            Text("第 ${i + 1} 组 · ${type.label} · " + ss.joinToString(" / ") { "${it.reps}次 × ${formatNumber(it.weightKg)}kg" })
+                        DayRecordLines(actionEntries, stages)
+                    }
+                    val removedHistory = allPlans.filterNot { it.included }.mapNotNull { plan ->
+                        val actionEntries = entries.filter {
+                            it.date == date && it.actionId == plan.actionId && !it.isPlaceholder
+                        }
+                        actionEntries.takeIf { it.isNotEmpty() }?.let { plan.actionId to actionEntries }
+                    }
+                    if (removedHistory.isNotEmpty()) {
+                        Text("已移除动作的历史记录", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        removedHistory.forEach { (actionId, actionEntries) ->
+                            val action = actions.firstOrNull { it.id == actionId }
+                            Text(
+                                "${action?.name ?: "已归档动作"}（已移除，仅保留历史）",
+                                modifier = Modifier.testTag("day-removed-history-$actionId"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            DayRecordLines(actionEntries, stages)
                         }
                     }
                 }
             }
             Spacer(Modifier.height(26.dp))
         }
+    }
+}
+
+@Composable
+private fun DayRecordLines(entries: List<EntryEntity>, stages: List<StageEntity>) {
+    entries.forEachIndexed { index, entry ->
+        val entryStages = stages.filter { it.entryId == entry.id }
+        val type = runCatching { com.fitnote.app.domain.SetType.valueOf(entry.type) }
+            .getOrDefault(com.fitnote.app.domain.SetType.NORMAL)
+        Text(
+            "第 ${index + 1} 组 · ${type.label} · " +
+                entryStages.joinToString(" / ") { "${it.reps}次 × ${formatNumber(it.weightKg)}kg" }
+        )
     }
 }

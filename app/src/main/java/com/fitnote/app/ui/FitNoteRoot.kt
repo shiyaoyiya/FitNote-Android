@@ -192,7 +192,7 @@ fun FitNoteRoot(
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (immersive) 16.dp else 86.dp))
     }
     }
-    if (pending != null) ImportDialog(vm)
+    if (pending != null) ImportDialog(vm, busy)
 }
 
 @Composable
@@ -209,10 +209,10 @@ private fun AmbientBackground(dark: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ImportDialog(vm: FitNoteViewModel) {
+private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
     val p by vm.pendingImport.collectAsStateWithLifecycle()
     val value = p ?: return
-    AlertDialog(onDismissRequest = vm::cancelImport, title = { Text("确认导入这份备份？") }, text = {
+    AlertDialog(onDismissRequest = { if (!busy) vm.cancelImport() }, title = { Text("确认导入这份备份？") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("文件日期键 ${value.summary.rawDayKeys} · 有效日 ${value.summary.days}")
             Text("当前动作 ${value.summary.actions} · 模板 ${value.summary.templates}")
@@ -225,8 +225,8 @@ private fun ImportDialog(vm: FitNoteViewModel) {
         }
     }, confirmButton = {
         Row {
-            TextButton(onClick = { vm.confirmImport(false) }) { Text("合并") }
-            Button(onClick = { vm.confirmImport(true) }) { Text("覆盖恢复") }
+            TextButton(onClick = { vm.confirmImport(false) }, enabled = !busy) { Text("合并") }
+            Button(onClick = { vm.confirmImport(true) }, enabled = !busy) { Text("覆盖恢复") }
         }
-    }, dismissButton = { TextButton(onClick = vm::cancelImport) { Text("取消") } })
+    }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
