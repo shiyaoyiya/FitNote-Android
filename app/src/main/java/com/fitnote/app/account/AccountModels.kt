@@ -36,8 +36,24 @@ data class AccountUiState(
     val session: SessionState = SessionState.SignedOut(),
     val profile: AccountProfileSnapshot? = null,
     val busy: Boolean = false,
-    val message: String? = null
+    val message: String? = null,
+    val passwordRecoveryHint: PasswordRecoveryHint? = null,
+    val lastSecurityCompletion: AccountSecurityOperation? = null,
+    val securityCompletionSerial: Long = 0
 )
+
+data class PasswordRecoveryHint(
+    val username: String,
+    val maskedEmail: String,
+    val emailBound: Boolean
+)
+
+enum class AccountSecurityOperation {
+    UPDATE_EMAIL,
+    UPDATE_USERNAME,
+    UPDATE_PASSWORD,
+    RESET_PASSWORD
+}
 
 enum class ApiFailureKind {
     INVALID_ADDRESS,
@@ -81,6 +97,48 @@ interface AccountApi {
     ): ApiResult<Pair<String, Long>>
 
     suspend fun logout(serverUrl: String, accessToken: String, timeoutMillis: Int): ApiResult<Unit>
+}
+
+interface AccountSecurityApi {
+    suspend fun bindEmail(
+        serverUrl: String,
+        accessToken: String,
+        email: String,
+        oldEmail: String,
+        timeoutMillis: Int
+    ): ApiResult<AccountProfile>
+
+    suspend fun changeUsername(
+        serverUrl: String,
+        accessToken: String,
+        newUsername: String,
+        email: String,
+        timeoutMillis: Int
+    ): ApiResult<AccountProfile>
+
+    suspend fun changePassword(
+        serverUrl: String,
+        accessToken: String,
+        email: String,
+        newPassword: String,
+        confirmPassword: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit>
+
+    suspend fun precheckPasswordRecovery(
+        serverUrl: String,
+        username: String,
+        timeoutMillis: Int
+    ): ApiResult<PasswordRecoveryHint>
+
+    suspend fun resetPassword(
+        serverUrl: String,
+        username: String,
+        email: String,
+        newPassword: String,
+        confirmPassword: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit>
 }
 
 interface AccountSettingsStore {

@@ -14,6 +14,7 @@ class AccountRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     private val latencyClock: () -> Long = System::nanoTime,
     private val profileApi: AccountProfileApi? = api as? AccountProfileApi,
+    private val securityApi: AccountSecurityApi? = api as? AccountSecurityApi,
     private val profileCache: AccountProfileCacheStore = NoOpAccountProfileCache
 ) {
     private val mutex = Mutex()
@@ -32,7 +33,13 @@ class AccountRepository(
         val current = _state.value
         val stored = sessionStore.read()
         if (stored == null) {
-            _state.value = current.copy(session = SessionState.SignedOut(), profile = null, busy = false)
+            _state.value = current.copy(
+                session = SessionState.SignedOut(),
+                profile = null,
+                busy = false,
+                passwordRecoveryHint = null,
+                lastSecurityCompletion = null
+            )
             return@withLock
         }
         if (stored.serverUrl != current.serverUrl) {
@@ -42,7 +49,9 @@ class AccountRepository(
                 connection = ConnectionState.Idle,
                 session = SessionState.SignedOut("服务器地址已更改，请重新登录"),
                 profile = null,
-                busy = false
+                busy = false,
+                passwordRecoveryHint = null,
+                lastSecurityCompletion = null
             )
             return@withLock
         }
@@ -79,7 +88,9 @@ class AccountRepository(
                     _state.value = current.copy(
                         session = SessionState.SignedOut("会话已失效，请重新登录"),
                         profile = null,
-                        busy = false
+                        busy = false,
+                        passwordRecoveryHint = null,
+                        lastSecurityCompletion = null
                     )
                 } else {
                     // Keep the encrypted credential for a later retry, but do not expose a realtime session.
@@ -115,7 +126,9 @@ class AccountRepository(
                 session = SessionState.SignedOut("服务器地址已切换，请重新登录；本地数据库未改变"),
                 profile = null,
                 busy = false,
-                message = "服务器地址已保存"
+                message = "服务器地址已保存",
+                passwordRecoveryHint = null,
+                lastSecurityCompletion = null
             )
         }
         true
@@ -187,7 +200,9 @@ class AccountRepository(
                 session = SessionState.SignedOut("已退出账号；本地训练与备份保持不变"),
                 profile = null,
                 busy = false,
-                message = "已清除本机实时会话"
+                message = "已清除本机实时会话",
+                passwordRecoveryHint = null,
+                lastSecurityCompletion = null
             )
         }
         if (session != null) {
@@ -320,6 +335,343 @@ class AccountRepository(
             is ApiResult.Failure -> handleProfileFailure(session, result, "上传头像")
         }
     }
+
+    suspend fun bindEmail(
+        email: String,
+        oldEmail: String = "",
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val newEmail = email.trim()
+        AccountSecurityValidation.emailError(newEmail, "新邮箱")?.let { inputError ->
+            _state.update { it.copy(message = inputError, busy = false) }
+            return@withLock
+        }
+        val session = (_state.value.session as? SessionState.Authenticated)?.session
+        if (session == null) {
+            _state.update { it.copy(message = "请先登录后再绑定邮箱", busy = false) }
+            return@withLock
+        }
+        val api = securityApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持修改邮箱", busy = false) }
+            return@withLock
+        }
+        val changing = session.user.emailBound || _state.value.profile?.profile?.emailBound == true
+        val previousEmail = oldEmail.trim()
+        if (changing) {
+            AccountSecurityValidation.emailError(previousEmail, "原绑定邮箱")?.let { inputError ->
+                _state.update {
+                    it.copy(
+                        message = "更换邮箱需要验证原邮箱：$inputError",
+                        busy = false
+                    )
+                }
+                return@withLock
+            }
+            if (previousEmail.equals(newEmail, ignoreCase = true)) {
+                _state.update {
+                    it.copy(
+                        message = "新邮箱不能与当前绑定邮箱相同",
+                        busy = false
+                    )
+                }
+                return@withLock
+            }
+        }
+        _state.update { it.copy(busy = true, message = if (changing) "正在更换邮箱…" else "正在绑定邮箱…") }
+        when (
+            val result = api.bindEmail(
+                session.serverUrl,
+                session.accessToken,
+                newEmail,
+                if (changing) previousEmail else "",
+                timeoutMillis
+            )
+        ) {
+            is ApiResult.Success -> {
+                val confirmed = result.value
+                if (!sameIdentity(confirmed, session) ||
+                    confirmed.username.trim() != session.user.username ||
+                    !confirmed.emailBound ||
+                    !confirmed.emailMasked.trim().equals(
+                        AccountSecurityValidation.maskEmail(newEmail),
+                        ignoreCase = true
+                    )
+                ) {
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            message = "服务器未确认邮箱变更，本机登录态和资料保持不变"
+                        )
+                    }
+                    return@withLock
+                }
+                val previous = _state.value.profile
+                val avatar = previous
+                    ?.takeIf { it.profile.avatarUrl == confirmed.avatarUrl }
+                    ?.avatarBytes
+                persistFreshProfile(
+                    session,
+                    confirmed,
+                    avatar,
+                    if (changing) "邮箱已更换" else "邮箱已绑定"
+                )
+                markSecurityCompleted(AccountSecurityOperation.UPDATE_EMAIL)
+            }
+            is ApiResult.Failure -> handleSecurityFailure(session, result, if (changing) "更换邮箱" else "绑定邮箱")
+        }
+    }
+
+    suspend fun changeUsername(
+        newUsername: String,
+        email: String,
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val wanted = newUsername.trim()
+        AccountSecurityValidation.newUsernameError(wanted)?.let { inputError ->
+            _state.update { it.copy(message = inputError, busy = false) }
+            return@withLock
+        }
+        val session = (_state.value.session as? SessionState.Authenticated)?.session
+        if (session == null) {
+            _state.update { it.copy(message = "请先登录后再修改用户名", busy = false) }
+            return@withLock
+        }
+        if (!session.user.emailBound) {
+            _state.update { it.copy(message = "请先绑定邮箱后再修改用户名", busy = false) }
+            return@withLock
+        }
+        val confirmation = email.trim()
+        AccountSecurityValidation.emailError(confirmation, "绑定邮箱")?.let { inputError ->
+            _state.update { it.copy(message = "修改用户名需要验证邮箱：$inputError", busy = false) }
+            return@withLock
+        }
+        if (wanted == session.user.username) {
+            _state.update { it.copy(message = "新用户名不能与当前用户名相同", busy = false) }
+            return@withLock
+        }
+        val api = securityApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持修改用户名", busy = false) }
+            return@withLock
+        }
+        _state.update { it.copy(busy = true, message = "正在修改用户名…") }
+        when (
+            val result = api.changeUsername(
+                session.serverUrl,
+                session.accessToken,
+                wanted,
+                confirmation,
+                timeoutMillis
+            )
+        ) {
+            is ApiResult.Success -> {
+                val confirmed = result.value
+                if (!sameIdentity(confirmed, session) ||
+                    confirmed.username.trim() != wanted ||
+                    !confirmed.emailBound ||
+                    !confirmed.emailMasked.trim().equals(
+                        session.user.emailMasked,
+                        ignoreCase = true
+                    )
+                ) {
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            message = "服务器未确认用户名变更，本机登录态和资料保持不变"
+                        )
+                    }
+                    return@withLock
+                }
+                val previous = _state.value.profile
+                val avatar = previous
+                    ?.takeIf { it.profile.avatarUrl == confirmed.avatarUrl }
+                    ?.avatarBytes
+                persistFreshProfile(session, confirmed, avatar, "用户名已修改")
+                markSecurityCompleted(AccountSecurityOperation.UPDATE_USERNAME)
+            }
+            is ApiResult.Failure -> handleSecurityFailure(session, result, "修改用户名")
+        }
+    }
+
+    suspend fun changePassword(
+        email: String,
+        newPassword: String,
+        confirmPassword: String,
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val session = (_state.value.session as? SessionState.Authenticated)?.session
+        if (session == null) {
+            _state.update { it.copy(message = "请先登录后再修改密码", busy = false) }
+            return@withLock
+        }
+        if (!session.user.emailBound) {
+            _state.update { it.copy(message = "请先绑定邮箱后再修改密码", busy = false) }
+            return@withLock
+        }
+        val confirmation = email.trim()
+        val inputError = AccountSecurityValidation.emailError(confirmation, "绑定邮箱")
+            ?: AccountSecurityValidation.passwordError(newPassword, confirmPassword)
+        if (inputError != null) {
+            _state.update {
+                it.copy(
+                    message = if (confirmation.isEmpty()) "修改密码需要验证绑定邮箱：$inputError"
+                    else inputError,
+                    busy = false
+                )
+            }
+            return@withLock
+        }
+        val api = securityApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持修改密码", busy = false) }
+            return@withLock
+        }
+        _state.update { it.copy(busy = true, message = "正在修改密码…") }
+        when (
+            val result = api.changePassword(
+                session.serverUrl,
+                session.accessToken,
+                confirmation,
+                newPassword,
+                confirmPassword,
+                timeoutMillis
+            )
+        ) {
+            is ApiResult.Success -> {
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        message = "密码已更新；当前登录会话仍然有效"
+                    )
+                }
+                markSecurityCompleted(AccountSecurityOperation.UPDATE_PASSWORD)
+            }
+            is ApiResult.Failure -> handleSecurityFailure(session, result, "修改密码")
+        }
+    }
+
+    suspend fun precheckPasswordRecovery(
+        username: String,
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val wanted = username.trim()
+        if (wanted.isEmpty()) {
+            _state.update {
+                it.copy(message = "请输入要找回密码的用户名", busy = false)
+            }
+            return@withLock
+        }
+        val api = securityApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持找回密码", busy = false) }
+            return@withLock
+        }
+        _state.update { it.copy(busy = true, message = "正在查询账号…") }
+        when (val result = api.precheckPasswordRecovery(_state.value.serverUrl, wanted, timeoutMillis)) {
+            is ApiResult.Success -> {
+                val hint = result.value
+                if (hint.username.trim() != wanted) {
+                    _state.update {
+                        it.copy(
+                            passwordRecoveryHint = null,
+                            busy = false,
+                            message = "服务器返回的账号与查询不一致，已拒绝显示找回信息"
+                        )
+                    }
+                    return@withLock
+                }
+                _state.update {
+                    it.copy(
+                        passwordRecoveryHint = hint.copy(username = wanted),
+                        busy = false,
+                        message = if (hint.emailBound) {
+                            "已找到账号；请输入完整绑定邮箱以验证身份"
+                        } else {
+                            "该账号未绑定邮箱，无法自助找回密码"
+                        }
+                    )
+                }
+            }
+            is ApiResult.Failure -> {
+                _state.update {
+                    it.copy(
+                        passwordRecoveryHint = null,
+                        busy = false,
+                        message = "查询账号失败：${result.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun resetPassword(
+        username: String,
+        email: String,
+        newPassword: String,
+        confirmPassword: String,
+        timeoutMillis: Int = PROFILE_TIMEOUT_MILLIS
+    ) = mutex.withLock {
+        val wanted = username.trim()
+        val hint = _state.value.passwordRecoveryHint
+        if (wanted.isEmpty() || hint == null || hint.username != wanted) {
+            _state.update {
+                it.copy(message = "请先查询要找回的账号，再验证绑定邮箱", busy = false)
+            }
+            return@withLock
+        }
+        if (!hint.emailBound) {
+            _state.update {
+                it.copy(message = "该账号未绑定邮箱，无法自助找回密码", busy = false)
+            }
+            return@withLock
+        }
+        val confirmation = email.trim()
+        val inputError = AccountSecurityValidation.emailError(confirmation, "绑定邮箱")
+            ?: AccountSecurityValidation.passwordError(newPassword, confirmPassword)
+        if (inputError != null) {
+            _state.update { it.copy(message = inputError, busy = false) }
+            return@withLock
+        }
+        val api = securityApi
+        if (api == null) {
+            _state.update { it.copy(message = "当前账号客户端不支持找回密码", busy = false) }
+            return@withLock
+        }
+        _state.update { it.copy(busy = true, message = "正在验证邮箱并重置密码…") }
+        when (
+            val result = api.resetPassword(
+                _state.value.serverUrl,
+                wanted,
+                confirmation,
+                newPassword,
+                confirmPassword,
+                timeoutMillis
+            )
+        ) {
+            is ApiResult.Success -> {
+                sessionStore.clear()
+                profileCache.clear()
+                _state.update {
+                    it.copy(
+                        session = SessionState.SignedOut("密码已重置，请使用新密码登录"),
+                        profile = null,
+                        passwordRecoveryHint = null,
+                        busy = false,
+                        message = "密码已重置，请使用新密码登录"
+                    )
+                }
+                markSecurityCompleted(AccountSecurityOperation.RESET_PASSWORD)
+            }
+            is ApiResult.Failure -> _state.update {
+                it.copy(
+                    busy = false,
+                    message = "重置密码失败：${result.message}"
+                )
+            }
+        }
+    }
+
     /**
      * A cloud request can discover that its bearer credential is no longer accepted.
      * Clear the Keystore-backed session only when it is still the exact session that
@@ -341,7 +693,9 @@ class AccountRepository(
                 it.copy(
                     session = SessionState.SignedOut(reason),
                     busy = false,
-                    message = reason
+                    message = reason,
+                    passwordRecoveryHint = null,
+                    lastSecurityCompletion = null
                 )
             }
             true
@@ -373,7 +727,9 @@ class AccountRepository(
                     session = SessionState.Authenticated(session),
                     profile = if (clearProfile) null else it.profile,
                     busy = false,
-                    message = "账号已登录；本地数据不会自动上传或覆盖"
+                    message = "账号已登录；本地数据不会自动上传或覆盖",
+                    passwordRecoveryHint = null,
+                    lastSecurityCompletion = null
                 )
             }
         } catch (_: Exception) {
@@ -384,7 +740,9 @@ class AccountRepository(
                     session = SessionState.SignedOut("无法安全保存登录状态，会话未建立"),
                     profile = null,
                     busy = false,
-                    message = "无法安全保存登录状态，会话未建立"
+                    message = "无法安全保存登录状态，会话未建立",
+                    passwordRecoveryHint = null,
+                    lastSecurityCompletion = null
                 )
             }
         }
@@ -512,6 +870,45 @@ class AccountRepository(
         }
         // Keep the current in-memory and on-disk copy untouched. Network/server failure is not a write.
         if (previous == null) Unit
+    }
+
+    private fun markSecurityCompleted(operation: AccountSecurityOperation) {
+        _state.update {
+            it.copy(
+                lastSecurityCompletion = operation,
+                securityCompletionSerial = it.securityCompletionSerial + 1
+            )
+        }
+    }
+
+    private fun handleSecurityFailure(
+        session: AccountSession,
+        failure: ApiResult.Failure,
+        action: String
+    ) {
+        if (failure.kind == ApiFailureKind.UNAUTHORIZED) {
+            sessionStore.clear()
+            profileCache.clear()
+            _state.update {
+                it.copy(
+                    session = SessionState.SignedOut("会话已失效，请重新登录"),
+                    profile = null,
+                    busy = false,
+                    message = "会话已失效；已清除令牌与资料缓存，请重新登录",
+                    passwordRecoveryHint = null,
+                    lastSecurityCompletion = null
+                )
+            }
+        } else {
+            // A rejected security write is not a local update; keep the encrypted session and
+            // the last confirmed profile/cache byte-for-byte unchanged.
+            _state.update {
+                it.copy(
+                    busy = false,
+                    message = "${action}失败：${failure.message}"
+                )
+            }
+        }
     }
 
     private fun sameIdentity(profile: AccountProfile, session: AccountSession): Boolean =
