@@ -1,5 +1,7 @@
 package com.fitnote.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -21,7 +23,12 @@ import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.domain.ThemeSettings
 import com.fitnote.app.domain.TrainingRules
+import com.fitnote.app.platform.copyBackupText
+import com.fitnote.app.platform.createBackupShareIntent
+import com.fitnote.app.platform.readClipboardText
 import java.time.LocalDate
+
+private enum class BackupExportAction { FILE, COPY, SHARE, DIRECTORY }
 
 @Composable
 fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
@@ -31,10 +38,37 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
     val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
     val records by vm.backupRecords.collectAsStateWithLifecycle()
+    val directory by vm.backupDirectory.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var exportWarning by remember { mutableStateOf(false) }
+    var exportAction by remember { mutableStateOf<BackupExportAction?>(null) }
+    var backupText by remember { mutableStateOf("") }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importPreview) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { vm.exportTo(it) } }
+    val directoryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::selectBackupDirectory) }
+
+    fun performExportAction(action: BackupExportAction) {
+        when (action) {
+            BackupExportAction.FILE -> exportLauncher.launch("fitnote-backup-${LocalDate.now()}.json")
+            BackupExportAction.COPY -> vm.exportText { result ->
+                result.onSuccess { json ->
+                    runCatching { copyBackupText(context, json) }.fold(
+                        onSuccess = { vm.reportMessage("完整备份 JSON 已复制到剪贴板") },
+                        onFailure = { vm.reportMessage("复制失败：${it.message ?: "剪贴板不可用"}") }
+                    )
+                }
+            }
+            BackupExportAction.SHARE -> vm.prepareShareBackup { result ->
+                result.onSuccess { uri ->
+                    runCatching {
+                        context.startActivity(Intent.createChooser(createBackupShareIntent(uri), "分享 FitNote 完整备份"))
+                    }.onFailure { vm.reportMessage("无法打开系统分享：${it.message ?: "没有可用应用"}") }
+                }
+            }
+            BackupExportAction.DIRECTORY -> vm.saveBackupToDirectory()
+        }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ScreenTitle("我的", "备份、身体数据与训练偏好")
         Panel(Modifier.fillMaxWidth()) {
@@ -47,20 +81,74 @@ fun ProfileScreen(vm: FitNoteViewModel, nav: NavController) {
             Text("版本 1.0 明文 JSON。导入先预览，覆盖或合并都只在一个事务中提交。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }, Modifier.weight(1f)) { Text("导入备份") }
-                OutlinedButton(onClick = { exportWarning = true }, Modifier.weight(1f)) { Text("导出明文 JSON") }
+                OutlinedButton(onClick = { exportAction = BackupExportAction.FILE }, Modifier.weight(1f)) { Text("导出明文 JSON") }
             }
             Text("自动恢复点 ${records.count { it.success }} / 7 · 最近：${records.firstOrNull()?.let { java.text.DateFormat.getDateTimeInstance().format(it.generatedAt) } ?: "尚无"}", style = MaterialTheme.typography.bodySmall)
             if (records.any { !it.success }) TextButton(onClick = { vm.retryBackup(records.first { !it.success }.sessionKey) }) { Text("重试失败的自动备份") }
         }
+        BackupDirectoryPanel(
+            state = directory,
+            busy = busy,
+            onChooseDirectory = { directoryLauncher.launch(directory.treeUri?.let(Uri::parse)) },
+            onRescan = vm::scanBackupDirectory,
+            onSaveToDirectory = { exportAction = BackupExportAction.DIRECTORY },
+            onPreview = vm::previewDirectoryBackup
+        )
+        BackupTextExchangePanel(
+            text = backupText,
+            busy = busy,
+            onTextChange = { backupText = it },
+            onCopy = { exportAction = BackupExportAction.COPY },
+            onShare = { exportAction = BackupExportAction.SHARE },
+            onPaste = {
+                runCatching { readClipboardText(context) }.fold(
+                    onSuccess = { pasted ->
+                        if (pasted == null) vm.reportMessage("剪贴板中没有可用文本")
+                        else backupText = pasted
+                    },
+                    onFailure = { vm.reportMessage("无法读取剪贴板：${it.message ?: "没有访问权限"}") }
+                )
+            },
+            onPreview = { vm.previewBackupText(backupText) }
+        )
         SettingsPanel(settings, vm)
         BodyDataPanel(vm, profile, weights)
         PlanPanel(vm, templates, nav)
         AnniversaryPanel(vm, anniversaries)
         Spacer(Modifier.height(28.dp))
     }
-    if (exportWarning) AlertDialog(onDismissRequest = { exportWarning = false }, title = { Text("导出包含个人数据的明文文件") }, text = { Text("兼容备份包含训练、身体资料与体重记录，不加密。请只保存到你信任的位置，并在分享前谨慎检查。") },
-        confirmButton = { Button(onClick = { exportWarning = false; exportLauncher.launch("fitnote-backup-${LocalDate.now()}.json") }) { Text("继续导出") } },
-        dismissButton = { TextButton(onClick = { exportWarning = false }) { Text("取消") } })
+    exportAction?.let { action ->
+        val title = when (action) {
+            BackupExportAction.FILE -> "导出包含个人数据的明文文件"
+            BackupExportAction.COPY -> "复制包含个人数据的明文备份"
+            BackupExportAction.SHARE -> "分享包含个人数据的明文备份"
+            BackupExportAction.DIRECTORY -> "把明文备份保存到所选目录"
+        }
+        val detail = when (action) {
+            BackupExportAction.FILE -> "兼容备份包含训练、身体资料与体重记录，不加密。请只保存到你信任的位置，并在分享前谨慎检查。"
+            BackupExportAction.COPY -> "完整备份 JSON 将明文写入系统剪贴板；较大备份会暂存为应用缓存文件并以内容 URI 提供读取。其他应用可能读取，请只粘贴到可信位置。"
+            BackupExportAction.SHARE -> "应用会生成与文件导出相同的完整备份 JSON，并交给 Android 系统分享；文件不加密，请在发送前确认接收方。"
+            BackupExportAction.DIRECTORY -> "完整备份 JSON 将明文写入当前所选目录。请确认该目录的访问权限和同步范围符合你的隐私要求。"
+        }
+        val confirm = when (action) {
+            BackupExportAction.FILE -> "继续导出"
+            BackupExportAction.COPY -> "复制明文 JSON"
+            BackupExportAction.SHARE -> "继续分享"
+            BackupExportAction.DIRECTORY -> "保存到目录"
+        }
+        AlertDialog(
+            onDismissRequest = { exportAction = null },
+            title = { Text(title) },
+            text = { Text(detail) },
+            confirmButton = {
+                Button(onClick = {
+                    exportAction = null
+                    performExportAction(action)
+                }) { Text(confirm) }
+            },
+            dismissButton = { TextButton(onClick = { exportAction = null }) { Text("取消") } }
+        )
+    }
 }
 
 @Composable
