@@ -30,6 +30,7 @@ import com.fitnote.app.account.AccountConnectionScreen
 import com.fitnote.app.account.AccountViewModel
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.announcements.AnnouncementScreen
+import com.fitnote.app.community.TemplateSquareRoute
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
 import com.fitnote.app.reminders.ReminderViewModel
@@ -127,6 +128,12 @@ fun FitNoteRoot(
                     composable("profile") { ProfileScreen(vm, nav) }
                     composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
                     composable("announcements") { AnnouncementScreen(onBack = { nav.popBackStack() }) }
+                    composable("template-square") {
+                        TemplateSquareRoute(
+                            accountState = accountState,
+                            onBack = { nav.popBackStack() }
+                        )
+                    }
                     composable("feedback") {
                         FeedbackRoute(
                             accountState = accountState.session,
