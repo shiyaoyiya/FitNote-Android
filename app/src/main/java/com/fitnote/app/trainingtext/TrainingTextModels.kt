@@ -2,6 +2,8 @@ package com.fitnote.app.trainingtext
 
 import com.fitnote.app.domain.SetType
 
+const val MAX_TRAINING_TEXT_CHARS = 200_000
+
 data class TrainingTextStage(
     val reps: Int,
     val weightKg: Double

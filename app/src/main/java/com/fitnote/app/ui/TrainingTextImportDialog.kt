@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.trainingtext.MAX_TRAINING_TEXT_CHARS
 import com.fitnote.app.trainingtext.TrainingTextActionDecision
 import com.fitnote.app.trainingtext.TrainingTextActionPreview
 import com.fitnote.app.trainingtext.TrainingTextImportRequest
@@ -117,6 +118,14 @@ fun TrainingTextImportDialog(
                     maxLines = 10,
                     enabled = !busy
                 )
+                if (input.length > MAX_TRAINING_TEXT_CHARS) {
+                    Text(
+                        "训练文本超过 $MAX_TRAINING_TEXT_CHARS 字符限制，请缩短后再解析。",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("training-text-too-large")
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(
                         onClick = {
@@ -133,7 +142,7 @@ fun TrainingTextImportDialog(
                             submitted = false
                             vm.previewTrainingText(date, input)
                         },
-                        enabled = input.isNotBlank() && !busy,
+                        enabled = input.isNotBlank() && input.length <= MAX_TRAINING_TEXT_CHARS && !busy,
                         modifier = Modifier.testTag("training-text-preview-action")
                     ) { Text("解析预览") }
                 }

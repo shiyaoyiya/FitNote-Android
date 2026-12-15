@@ -11,6 +11,7 @@ import com.fitnote.app.domain.Entry
 import com.fitnote.app.domain.Stage
 import com.fitnote.app.domain.TrainingRules
 import com.fitnote.app.trainingtext.TrainingTextActionDecision
+import com.fitnote.app.trainingtext.MAX_TRAINING_TEXT_CHARS
 import com.fitnote.app.trainingtext.TrainingTextImportRequest
 import com.fitnote.app.trainingtext.TrainingTextImportResult
 import com.fitnote.app.trainingtext.TrainingTextMatch
@@ -92,6 +93,32 @@ class DeviceTrainingTextImportTest {
             assertEquals(listOf(15 to 20.0), preview.actions[3].sets.map { it.reps to it.weightKg })
             assertEquals(listOf(10 to 25.0), preview.actions[4].sets.map { it.reps to it.weightKg })
             assertEquals(0, db.dao().entries().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun previewIgnoresFreeTextTitleLinesAndRejectsOversizedInputWithoutWrites() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = db.dao()
+            dao.putAction(ActionEntity("a:bench", "卧推", categories = "chest", categoryName = "胸部"))
+            val service = TrainingTextService(db)
+
+            val preview = service.preview(
+                "2026-12-15",
+                "胸日\n卧推：10次 × 50kg\n训练状态不错"
+            )
+            assertTrue(preview.issues.isEmpty())
+            assertEquals(listOf("卧推"), preview.actions.map { it.sourceName })
+
+            val before = snapshot(dao)
+            val oversized = runCatching {
+                service.preview("2026-12-15", "x".repeat(MAX_TRAINING_TEXT_CHARS + 1))
+            }.exceptionOrNull()
+            assertTrue(oversized is IllegalArgumentException)
+            assertEquals(before, snapshot(dao))
         } finally {
             db.close()
         }

@@ -33,6 +33,9 @@ internal object TrainingTextParser {
     )
 
     fun parse(text: String): ParsedTrainingText {
+        require(text.length <= MAX_TRAINING_TEXT_CHARS) {
+            "训练文本超过 $MAX_TRAINING_TEXT_CHARS 字符限制"
+        }
         val actions = mutableListOf<ParsedTrainingAction>()
         val issues = mutableListOf<TrainingTextIssue>()
         var currentName: String? = null
@@ -41,9 +44,7 @@ internal object TrainingTextParser {
 
         fun finishCurrent() {
             val name = currentName ?: return
-            if (currentSets.isEmpty()) {
-                issues += TrainingTextIssue(currentLine, "动作“$name”没有可识别的组")
-            } else {
+            if (currentSets.isNotEmpty()) {
                 actions += ParsedTrainingAction(name, currentLine, currentSets.toList())
             }
             currentSets.clear()
