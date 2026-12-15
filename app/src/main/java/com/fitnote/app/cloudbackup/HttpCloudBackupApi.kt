@@ -1,6 +1,8 @@
 package com.fitnote.app.cloudbackup
 
 import com.fitnote.app.account.ApiFailureKind
+import com.fitnote.app.account.AccountBinaryRequest
+import com.fitnote.app.account.AccountBinaryResponse
 import com.fitnote.app.account.AccountHttpRequest
 import com.fitnote.app.account.AccountHttpResponse
 import com.fitnote.app.account.AccountTransport
@@ -18,6 +20,7 @@ import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
+import java.nio.charset.CharacterCodingException
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -43,12 +46,29 @@ interface CloudBackupApi {
         keyword: String,
         timeoutMillis: Int
     ): ApiResult<CloudBackupPage>
+
+    suspend fun download(
+        serverUrl: String,
+        accessToken: String,
+        id: Long,
+        timeoutMillis: Int,
+        onProgress: (Int) -> Unit = {}
+    ): ApiResult<String>
+
+    suspend fun delete(
+        serverUrl: String,
+        accessToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<Unit>
 }
 
 /**
  * Implements the original Spring Boot UserBackupController contract:
  * POST /api/backup/upload (multipart file + optional note)
  * GET  /api/backup/list?page=&size=&keyword=
+ * GET  /api/backup/download/{id} (authenticated raw backup JSON)
+ * DELETE /api/backup/{id}
  */
 class HttpCloudBackupApi(
     private val transport: AccountTransport = UrlConnectionAccountTransport(),
@@ -145,6 +165,77 @@ class HttpCloudBackupApi(
         }
     }
 
+    override suspend fun download(
+        serverUrl: String,
+        accessToken: String,
+        id: Long,
+        timeoutMillis: Int,
+        onProgress: (Int) -> Unit
+    ): ApiResult<String> {
+        val response = try {
+            transport.executeBinary(
+                AccountBinaryRequest(
+                    method = "GET",
+                    url = "${serverUrl.trimEnd('/')}/api/backup/download/$id",
+                    bearerToken = accessToken,
+                    timeoutMillis = timeoutMillis,
+                    onDownloadProgress = onProgress,
+                    maxResponseBytes = MAX_CLOUD_BACKUP_BYTES
+                )
+            )
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            return failureFor(error)
+        }
+        if (response.status == 401 || response.status == 403) {
+            return failure(ApiFailureKind.UNAUTHORIZED, "登录状态无效或已过期，请重新登录账号", response.status)
+        }
+        val text = try {
+            response.body.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: CharacterCodingException) {
+            return failure(ApiFailureKind.INVALID_RESPONSE, "下载的备份不是有效的 UTF-8 文本", response.status)
+        }
+        if (response.status !in 200..299) {
+            return failureFromDownloadResponse(response, text)
+        }
+        if (looksLikeResultEnvelope(text)) {
+            return when (val envelope = parseEnvelope(AccountHttpResponse(response.status, text))) {
+                is ApiResult.Failure -> envelope
+                is ApiResult.Success ->
+                    failure(ApiFailureKind.INVALID_RESPONSE, "下载接口返回了结果包装而不是备份文件", response.status)
+            }
+        }
+        if (text.isBlank()) {
+            return failure(ApiFailureKind.INVALID_RESPONSE, "下载的备份文件为空", response.status)
+        }
+        return ApiResult.Success(text)
+    }
+
+    override suspend fun delete(
+        serverUrl: String,
+        accessToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<Unit> {
+        val response = try {
+            transport.execute(
+                AccountHttpRequest(
+                    method = "DELETE",
+                    url = "${serverUrl.trimEnd('/')}/api/backup/$id",
+                    bearerToken = accessToken,
+                    timeoutMillis = timeoutMillis
+                )
+            )
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            return failureFor(error)
+        }
+        return when (val envelope = parseEnvelope(response)) {
+            is ApiResult.Failure -> envelope
+            is ApiResult.Success -> ApiResult.Success(Unit)
+        }
+    }
+
     private data class Envelope(
         val code: Int?,
         val message: String?,
@@ -174,7 +265,11 @@ class HttpCloudBackupApi(
         val message = root.string("message")
         if (code != 200) {
             val kind = if (code == 401 || code == 403) ApiFailureKind.UNAUTHORIZED else ApiFailureKind.SERVER
-            return ApiResult.Failure(kind, message?.takeIf { it.isNotBlank() } ?: "服务器拒绝了备份请求")
+            return ApiResult.Failure(
+                kind,
+                message?.takeIf { it.isNotBlank() } ?: "服务器拒绝了备份请求",
+                code
+            )
         }
         return ApiResult.Success(Envelope(code, message, root.get("data")))
     }
@@ -251,6 +346,21 @@ class HttpCloudBackupApi(
         return output.toByteArray()
     }
 
+    private fun failureFromDownloadResponse(response: AccountBinaryResponse, text: String): ApiResult.Failure {
+        val root = runCatching { JsonParser.parseString(text) as? JsonObject }.getOrNull()
+        val code = root?.int("code")
+        val reason = root?.string("message")?.takeIf { it.isNotBlank() }
+            ?: "服务器返回 HTTP ${response.status}"
+        val status = if (code in 400..599) code else response.status
+        val kind = if (status == 401 || status == 403) ApiFailureKind.UNAUTHORIZED else ApiFailureKind.SERVER
+        return failure(kind, reason, status)
+    }
+
+    private fun looksLikeResultEnvelope(text: String): Boolean {
+        val prefix = text.trimStart().take(128)
+        return RESULT_CODE_PREFIX.containsMatchIn(prefix)
+    }
+
     private fun failureFor(error: Throwable): ApiResult.Failure {
         val causes = generateSequence(error) { it.cause }.toList()
         return when {
@@ -264,6 +374,8 @@ class HttpCloudBackupApi(
                 failure(ApiFailureKind.NETWORK, "无法连接服务器，请检查地址、端口和服务状态")
             causes.any { it is java.net.MalformedURLException || it is IllegalArgumentException } ->
                 failure(ApiFailureKind.INVALID_ADDRESS, "服务器地址无效")
+            causes.any { it.message?.contains("安全大小限制") == true } ->
+                failure(ApiFailureKind.INVALID_RESPONSE, "云端备份超过安全下载大小限制")
             else ->
                 failure(ApiFailureKind.NETWORK, error.message?.takeIf { it.isNotBlank() } ?: "网络请求失败")
         }
@@ -271,6 +383,11 @@ class HttpCloudBackupApi(
 
     private fun failure(kind: ApiFailureKind, message: String, status: Int? = null) =
         ApiResult.Failure(kind, message, status)
+
+    private companion object {
+        const val MAX_CLOUD_BACKUP_BYTES = 30_000_000
+        val RESULT_CODE_PREFIX = Regex("""^\{\s*"code"\s*:""")
+    }
 }
 
 private fun JsonObject.string(name: String): String? {
