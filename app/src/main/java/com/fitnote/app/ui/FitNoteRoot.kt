@@ -131,7 +131,10 @@ fun FitNoteRoot(
                     composable("template-square") {
                         TemplateSquareRoute(
                             accountState = accountState,
-                            onBack = { nav.popBackStack() }
+                            onBack = { nav.popBackStack() },
+                            onLogin = {
+                                nav.navigate("account") { launchSingleTop = true }
+                            }
                         )
                     }
                     composable("feedback") {

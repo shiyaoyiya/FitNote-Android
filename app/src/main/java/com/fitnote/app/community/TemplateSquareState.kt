@@ -34,6 +34,8 @@ data class TemplateSquareDetailState(
     val summary: SquareTemplate,
     val actions: List<TemplateActionPreview> = emptyList(),
     val totalSets: Int = summary.totalSets,
+    val templateData: String = "",
+    val collected: Boolean = false,
     val loading: Boolean,
     val fromCache: Boolean,
     val error: String?
@@ -56,6 +58,13 @@ data class TemplateSquareUiState(
     val tagsFromCache: Boolean = false,
     val tagsCachedAtMillis: Long? = null,
     val detail: TemplateSquareDetailState? = null,
+    val favorites: List<CommunityFavorite> = emptyList(),
+    val importPreview: CommunityImportPreview? = null,
+    val importing: Boolean = false,
+    val importError: String? = null,
+    val importMessage: String? = null,
+    val collectionBusy: Boolean = false,
+    val collectionError: String? = null,
     val endReached: Boolean = false
 ) {
     val hasMore: Boolean
