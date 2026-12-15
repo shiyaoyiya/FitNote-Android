@@ -32,13 +32,13 @@ import java.time.YearMonth
 import kotlin.math.abs
 
 @Composable
-fun StatsScreen(vm: FitNoteViewModel, nav: NavController) {
+fun StatsScreen(vm: FitNoteViewModel, nav: NavController, initialTab: Int = 0) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
     val days by vm.days.collectAsStateWithLifecycle()
     val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("训练统计", "所有指标由已保存的训练事实重新计算")
         PrimaryTabRow(selectedTabIndex = tab) {

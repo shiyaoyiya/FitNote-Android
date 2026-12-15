@@ -54,7 +54,8 @@ import kotlin.math.abs
 internal fun BodyDataPanel(
     vm: FitNoteViewModel,
     stored: BodyProfileEntity?,
-    weights: List<WeightRecordEntity>
+    weights: List<WeightRecordEntity>,
+    modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
     var gender by remember(stored?.updatedAt) {
@@ -86,7 +87,7 @@ internal fun BodyDataPanel(
     val factorNumber = factor.toDoubleOrNull()?.takeIf { it.isFinite() }
     val selectedStandard = factorNumber?.let(BodyProfileRules::standardOption)
 
-    Panel(Modifier.fillMaxWidth()) {
+    Panel(modifier.fillMaxWidth()) {
         Text("身体档案与体重", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
             "档案与体重只保存在本地，并随备份导出。公式采用 Mifflin-St Jeor 与活动系数。",

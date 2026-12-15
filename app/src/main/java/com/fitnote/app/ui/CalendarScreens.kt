@@ -51,53 +51,118 @@ import kotlin.math.abs
 fun HomeScreen(vm: FitNoteViewModel, nav: NavController) {
     val days by vm.days.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
+    val stages by vm.stages.collectAsStateWithLifecycle()
+    val actions by vm.actions.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
     val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val backup by vm.backupRecords.collectAsStateWithLifecycle()
     val weights by vm.weights.collectAsStateWithLifecycle()
-    val today = LocalDate.now().toString()
+    val todayDate = LocalDate.now()
+    val today = todayDate.toString()
     val day = days.firstOrNull { it.date == today }
     val resolution = vm.resolve(today, day)
     val suggestedIndex = vm.suggestedTemplateIndex()
     val suggested = suggestedIndex?.let { templates.getOrNull(it) }
+    val recommendation = rememberTrainingRecommendation(vm, entries, stages, actions, todayDate)
+    val suggestionTemplate = suggested
+        ?: recommendation.recommendedTemplateId?.let { id -> templates.firstOrNull { it.id == id && it.deletedAt == null } }
+    val suggestionTitle = suggestionTemplate?.name ?: "暂无推荐"
+    val suggestionReason = if (suggested != null) {
+        "分化计划安排了今天的训练，可按该模板开始。"
+    } else {
+        recommendation.reason
+    }
     val todayEntries = entries.count { it.date == today && !it.isPlaceholder }
+    val startToday = {
+        if (day == null && suggested != null) vm.applyTemplate(today, suggested.id)
+        nav.navigate("workout/$today")
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("今天", LocalDate.now().toString())
+        ScreenTitle("今天", today)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Panel(Modifier.fillMaxWidth().clickable { nav.navigate("workout/$today") }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("今日训练", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                        Text(day?.let { d ->
-                            if (d.isRestDay) listOf("休息日", d.restReason).filter { it.isNotBlank() }.joinToString(" · ")
-                            else vm.dayTemplates.value.firstOrNull { it.date == d.date }?.let { snap ->
-                                if (snap.isAerobic) "${snap.name} · ${formatNumber(snap.aerobicMinutes ?: 0.0)} 分钟" else snap.name
-                            } ?: "自由训练"
-                        } ?: suggested?.name ?: "选择一个模板开始",
-                            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("${stateLabel(resolution.state)} · 已记录 $todayEntries 组", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (settings.showTodayEntry) {
+                Panel(Modifier.fillMaxWidth().testTag("home-today-training").clickable { startToday() }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("今日训练", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        TextButton(
+                            onClick = { vm.updateSettings { it.copy(showTodayEntry = false) } },
+                            modifier = Modifier.testTag("home-hide-today")
+                        ) { Text("关闭显示") }
                     }
-                    FilledTonalButton(onClick = { nav.navigate(if (suggestedIndex != null && day == null) "workout/$today" else "training") }) { Text(if (day == null) "开始" else "继续") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(day?.let { d ->
+                                if (d.isRestDay) listOf("休息日", d.restReason).filter { it.isNotBlank() }.joinToString(" · ")
+                                else vm.dayTemplates.value.firstOrNull { it.date == d.date }?.let { snap ->
+                                    if (snap.isAerobic) "${snap.name} · ${formatNumber(snap.aerobicMinutes ?: 0.0)} 分钟" else snap.name
+                                } ?: "自由训练"
+                            } ?: suggested?.name ?: "选择一个模板开始",
+                                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Text("${stateLabel(resolution.state)} · 已记录 $todayEntries 组", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        FilledTonalButton(onClick = startToday) { Text(if (day == null) "开始" else "继续") }
+                    }
                 }
             }
-            HomeQuickWeightCard(vm, weights, LocalDate.now())
-            if (settings.showTodayEntry && suggested != null) {
-                Panel(Modifier.fillMaxWidth().clickable { vm.applyTemplate(today, suggested.id) }) {
-                    Text("分化建议", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                    Text(suggested.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("根据已有训练历史推断。点此应用到今天。")
+            HomeQuickWeightCard(
+                vm,
+                weights,
+                todayDate,
+                onOpenBody = { nav.navigate("profile-body") }
+            )
+            Panel(Modifier.fillMaxWidth().testTag("home-today-suggestion").clickable { nav.navigate("stats-suggestions") }) {
+                Text("今日建议", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                Text(suggestionTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(suggestionReason, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("由本机训练事实计算，不需要网络。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (suggestionTemplate != null) {
+                    OutlinedButton(
+                        onClick = { nav.navigate("template-preview/${suggestionTemplate.id}") },
+                        modifier = Modifier.testTag("home-suggestion-template")
+                    ) { Text("查看推荐模板") }
+                } else {
+                    OutlinedButton(
+                        onClick = { nav.navigate("training-templates") },
+                        modifier = Modifier.testTag("home-suggestion-manage-templates")
+                    ) { Text("管理训练模板") }
                 }
             }
-            val upcoming = anniversaries.filter { it.showOnHome }.sortedBy { kotlin.math.abs(ChronoUnit.DAYS.between(LocalDate.now(), runCatching { LocalDate.parse(it.date) }.getOrNull() ?: LocalDate.now())) }
-            if (upcoming.isNotEmpty()) {
-                Text("纪念日", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            val upcoming = anniversaries.filter { it.showOnHome }.sortedBy { kotlin.math.abs(ChronoUnit.DAYS.between(todayDate, runCatching { LocalDate.parse(it.date) }.getOrNull() ?: todayDate)) }
+            Text("纪念日", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (upcoming.isEmpty()) {
+                Panel(Modifier.fillMaxWidth().clickable { nav.navigate("profile") }) {
+                    Text("还没有显示在首页的纪念日", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("到“我的”添加或显示纪念日。", color = MaterialTheme.colorScheme.primary)
+                }
+            } else {
                 upcoming.forEach { a ->
-                    val d = runCatching { ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(a.date)).toInt() }.getOrDefault(0)
-                    Panel(Modifier.fillMaxWidth()) {
+                    val d = runCatching { ChronoUnit.DAYS.between(todayDate, LocalDate.parse(a.date)).toInt() }.getOrDefault(0)
+                    Panel(Modifier.fillMaxWidth().testTag("home-anniversary-${a.id}").clickable { nav.navigate("profile-anniversaries") }) {
                         Row { Text(a.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold); Text(if (d > 0) "还有 $d 天" else if (d < 0) "已过 ${-d} 天" else "就是今天") }
                     }
                 }
+            }
+            Text("常用入口", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = { nav.navigate("training-templates") },
+                    modifier = Modifier.weight(1f).testTag("home-shortcut-templates")
+                ) { Text("模板管理") }
+                FilledTonalButton(
+                    onClick = { nav.navigate("profile-backup") },
+                    modifier = Modifier.weight(1f).testTag("home-shortcut-backup")
+                ) { Text("备份恢复") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = { nav.navigate("stats") },
+                    modifier = Modifier.weight(1f).testTag("home-shortcut-stats")
+                ) { Text("统计概览") }
+                FilledTonalButton(
+                    onClick = { nav.navigate("actions") },
+                    modifier = Modifier.weight(1f).testTag("home-shortcut-actions")
+                ) { Text("动作管理") }
             }
             val failed = backup.firstOrNull { !it.success }
             if (failed != null) {

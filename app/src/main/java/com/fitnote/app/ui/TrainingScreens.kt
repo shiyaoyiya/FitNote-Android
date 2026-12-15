@@ -45,11 +45,11 @@ import kotlinx.coroutines.delay
 import java.time.LocalDate
 
 @Composable
-fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController) {
+fun TrainingHubScreen(vm: FitNoteViewModel, nav: NavController, initialTab: Int = 0) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val templateActions by vm.templateActions.collectAsStateWithLifecycle()
     val days by vm.days.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var pendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
     val selectedForExport = remember { mutableStateListOf<String>() }
     val today = LocalDate.now().toString()

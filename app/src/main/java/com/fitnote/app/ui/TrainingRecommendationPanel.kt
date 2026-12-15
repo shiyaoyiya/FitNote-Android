@@ -29,19 +29,19 @@ import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import com.fitnote.app.data.StatBaselineRepository
 import com.fitnote.app.domain.StatTrainingStatus
+import com.fitnote.app.domain.TrainingRecommendation
 import com.fitnote.app.domain.TrainingRecommendationCalculator
 import com.fitnote.app.domain.TrainingVolumeDirection
 import java.time.LocalDate
 
 @Composable
-fun TrainingRecommendationPanel(
+internal fun rememberTrainingRecommendation(
     vm: FitNoteViewModel,
-    nav: NavController,
     entries: List<EntryEntity>,
     stages: List<StageEntity>,
     actions: List<ActionEntity>,
     referenceDate: LocalDate = LocalDate.now()
-) {
+): TrainingRecommendation {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val templateActions by vm.templateActions.collectAsStateWithLifecycle()
     val days by vm.days.collectAsStateWithLifecycle()
@@ -55,7 +55,7 @@ fun TrainingRecommendationPanel(
     val config = remember(savedConfig, baselines) {
         StatBaselineRepository.configFrom(savedConfig, baselines)
     }
-    val recommendation = remember(
+    return remember(
         entries, stages, actions, templates, templateActions, days, dayTemplates,
         categories, subcategories, actionCategories, actionSubcategories, config, referenceDate
     ) {
@@ -75,6 +75,24 @@ fun TrainingRecommendationPanel(
             referenceDate = referenceDate
         )
     }
+}
+
+@Composable
+fun TrainingRecommendationPanel(
+    vm: FitNoteViewModel,
+    nav: NavController,
+    entries: List<EntryEntity>,
+    stages: List<StageEntity>,
+    actions: List<ActionEntity>,
+    referenceDate: LocalDate = LocalDate.now()
+) {
+    val recommendation = rememberTrainingRecommendation(
+        vm = vm,
+        entries = entries,
+        stages = stages,
+        actions = actions,
+        referenceDate = referenceDate
+    )
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),

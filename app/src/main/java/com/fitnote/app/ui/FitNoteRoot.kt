@@ -123,9 +123,14 @@ fun FitNoteRoot(
                     composable("home") { HomeScreen(vm, nav) }
                     composable("calendar") { CalendarScreen(vm, nav) }
                     composable("training") { TrainingHubScreen(vm, nav) }
+                    composable("training-templates") { TrainingHubScreen(vm, nav, initialTab = 1) }
                     composable("actions") { ActionsScreen(vm, nav) }
                     composable("stats") { StatsScreen(vm, nav) }
+                    composable("stats-suggestions") { StatsScreen(vm, nav, initialTab = 3) }
                     composable("profile") { ProfileScreen(vm, nav) }
+                    composable("profile-backup") { ProfileScreen(vm, nav, initialSection = ProfileSection.BACKUP) }
+                    composable("profile-body") { ProfileScreen(vm, nav, initialSection = ProfileSection.BODY) }
+                    composable("profile-anniversaries") { ProfileScreen(vm, nav, initialSection = ProfileSection.ANNIVERSARIES) }
                     composable("account") { AccountConnectionScreen(accountVm, onBack = { nav.popBackStack() }) }
                     composable("announcements") { AnnouncementScreen(onBack = { nav.popBackStack() }) }
                     composable("template-square") {
@@ -168,7 +173,12 @@ fun FitNoteRoot(
                     fallbackTint = colors.surface) {
                     Row(Modifier.fillMaxSize().padding(horizontal = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         tabs.forEach { (target, label) ->
-                            val selected = route == target
+                            val selected = when (target) {
+                                "training" -> route == "training" || route == "training-templates"
+                                "stats" -> route == "stats" || route == "stats-suggestions"
+                                "profile" -> route == "profile" || route.startsWith("profile-")
+                                else -> route == target
+                            }
                             val tabShape = RoundedCornerShape(24.dp)
                             val indicator = if (selected && visualPlan.useBubbleFill) {
                                 Modifier.background(colors.primary.copy(alpha = .15f), tabShape)
