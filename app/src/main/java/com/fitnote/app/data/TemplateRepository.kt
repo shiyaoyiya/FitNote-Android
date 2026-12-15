@@ -110,7 +110,7 @@ class TemplateRepository(private val db: AppDatabase) {
         }
         val day = dao.days().firstOrNull { it.date == date }
         dao.putDay(
-            day?.copy(isRestDay = false, color = template.color)
+            day?.copy(isRestDay = false, color = template.color, restReason = "")
                 ?: DayEntity(date, color = template.color)
         )
         dao.deleteDayActionsForDay(date)

@@ -29,6 +29,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val templateExchange = TemplateExchangeService(db)
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
+    private val dayTypeService = DayTypeService(db)
     private val settingsStore = SettingsStore(app)
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -302,6 +303,46 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         dao.putDay((existing ?: DayEntity(date)).copy(isRestDay = rest, color = if (rest) existing?.color.orEmpty() else existing?.color.orEmpty()))
     }
 
+    fun saveRestDay(
+        date: String,
+        reason: String,
+        color: String,
+        onResult: (DayTypeResult) -> Unit = {}
+    ) = dayTypeCommand(onResult, "已保存休息日", "已清除日期类型") {
+        dayTypeService.saveRest(date, reason, color)
+    }
+
+    fun saveAerobicDay(
+        date: String,
+        name: String,
+        minutes: Double,
+        color: String,
+        onResult: (DayTypeResult) -> Unit = {}
+    ) = dayTypeCommand(onResult, "已保存有氧记录", "已清除日期类型") {
+        dayTypeService.saveAerobic(date, name, minutes, color)
+    }
+
+    fun clearDayType(date: String, onResult: (DayTypeResult) -> Unit = {}) =
+        dayTypeCommand(onResult, "已清除日期类型", "已清除日期类型") {
+            dayTypeService.clearType(date)
+        }
+
+    private fun dayTypeCommand(
+        onResult: (DayTypeResult) -> Unit,
+        successMessage: String,
+        clearedMessage: String,
+        command: suspend () -> DayTypeResult
+    ) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { command() }
+        when (result) {
+            is DayTypeResult.Saved -> notify(
+                if (result.aerobic == null && result.day == null) clearedMessage else successMessage
+            )
+            is DayTypeResult.Rejected -> notify(result.message)
+        }
+        onResult(result)
+    }
+
     fun finishTraining(date: String = today()) = viewModelScope.launch(Dispatchers.IO) {
         if (date != today()) {
             notify("只能结束今天的训练")
@@ -368,7 +409,10 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                         idleMinutes = configuredIdleMinutes()
                     ).state == SessionState.COMPLETED && oldFacts.validSets > 0
                     val finalDay = day.copy(
-                        isRestDay = false, startedAt = day.startedAt ?: now, lastActiveAt = now,
+                        isRestDay = false,
+                        color = if (day.isRestDay) "" else day.color,
+                        restReason = "",
+                        startedAt = day.startedAt ?: now, lastActiveAt = now,
                         finishedAt = null, reopenedAt = if (wasCompleted) now else day.reopenedAt
                     )
                     dao.putDay(finalDay)

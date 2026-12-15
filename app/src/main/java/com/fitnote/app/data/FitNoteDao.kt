@@ -179,6 +179,18 @@ interface FitNoteDao {
     @Query("DELETE FROM stages") suspend fun clearStages()
     @Query("DELETE FROM day_templates WHERE date=:date") suspend fun deleteDayTemplatesForDay(date: String)
     @Query("DELETE FROM day_actions WHERE date=:date") suspend fun deleteDayActionsForDay(date: String)
+    @Query("DELETE FROM day_actions WHERE date=:date AND templateId IN " +
+        "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1)")
+    suspend fun deleteDayActionsForAerobicTemplates(date: String)
+    @Query("DELETE FROM day_templates WHERE date=:date AND isAerobic=1")
+    suspend fun deleteAerobicDayTemplatesForDay(date: String)
+    @Query("DELETE FROM stages WHERE entryId IN " +
+        "(SELECT id FROM entries WHERE date=:date AND templateId IN " +
+        "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1))")
+    suspend fun deleteStagesForAerobicTemplates(date: String)
+    @Query("DELETE FROM entries WHERE date=:date AND templateId IN " +
+        "(SELECT id FROM day_templates WHERE date=:date AND isAerobic=1)")
+    suspend fun deleteEntriesForAerobicTemplates(date: String)
     @Query("DELETE FROM days WHERE date=:date") suspend fun deleteDay(date: String)
     @Query("DELETE FROM template_actions WHERE templateId=:templateId") suspend fun deleteTemplateActions(templateId: String)
     @Query("DELETE FROM body_profile") suspend fun clearProfile()
