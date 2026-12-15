@@ -2,25 +2,48 @@ package com.fitnote.app
 
 import android.app.Application
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import com.fitnote.app.backup.AndroidBackupFileAccess
+import com.fitnote.app.backup.BACKUP_SHARE_CACHE_PATH
+import com.fitnote.app.backup.BackupDirectoryFile
+import com.fitnote.app.backup.BackupDirectoryManager
+import com.fitnote.app.backup.BackupDirectoryStore
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.ParsedBackup
+import com.fitnote.app.backup.SharedPreferencesBackupDirectoryStore
 import com.fitnote.app.backup.TemplateExchangeService
 import com.fitnote.app.backup.TemplateImportPreview
 import com.fitnote.app.backup.TemplateImportRequest
+import com.fitnote.app.backup.writeBackupShareFile
 import com.fitnote.app.data.*
 import com.fitnote.app.domain.*
+import com.fitnote.app.platform.copyBackupText
+import com.fitnote.app.platform.readClipboardText
 import com.fitnote.app.platform.TimerScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+
+data class BackupDirectoryState(
+    val treeUri: String? = null,
+    val displayName: String? = null,
+    val files: List<BackupDirectoryFile> = emptyList(),
+    val loading: Boolean = false,
+    val writable: Boolean = false,
+    val error: String? = null
+)
 
 class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
@@ -30,6 +53,10 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
     private val settingsStore = SettingsStore(app)
+    private val backupFileAccess = AndroidBackupFileAccess(app)
+    private val backupDirectoryManager = BackupDirectoryManager(backupFileAccess)
+    private val backupDirectoryStore: BackupDirectoryStore = SharedPreferencesBackupDirectoryStore(app)
+    private val backupMutex = Mutex()
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
     val actions = dao.observeActions().cached(emptyList())
@@ -58,6 +85,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val statBaselines = dao.observeStatBaselines().cached(emptyList())
 
     val pendingImport = MutableStateFlow<ParsedBackup?>(null)
+    val backupDirectory = MutableStateFlow(BackupDirectoryState())
     val pendingTemplateExchange = MutableStateFlow<TemplateImportPreview?>(null)
     val busy = MutableStateFlow(false)
     val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -71,50 +99,259 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             categoryService.ensureDefaults()
             reconcileSessions()
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            backupOperation {
+                backupDirectoryStore.readTreeUri()?.let(::scanBackupDirectoryNow)
+            }
+        }
     }
 
     private fun notify(text: String) { message.tryEmit(text) }
+    fun reportMessage(text: String) = notify(text)
     private fun today() = LocalDate.now().toString()
 
-    fun importPreview(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+    private suspend fun <T> backupOperation(block: suspend () -> T): Result<T> = backupMutex.withLock {
         busy.value = true
         try {
-            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("无法读取所选文件")
-            pendingImport.value = gateway.preview(bytes.decodeToString())
-        } catch (e: Exception) {
-            notify(e.message ?: "导入文件解析失败")
-        } finally { busy.value = false }
+            Result.success(block())
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
+        } finally {
+            busy.value = false
+        }
+    }
+
+    fun importPreview(uri: Uri) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                pendingImport.value = null
+                val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?: error("无法读取所选文件")
+                val bytes = input.use { stream ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > BackupDirectoryManager.MAX_BACKUP_BYTES) {
+                            error(BackupDirectoryManager.TOO_LARGE)
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                }
+                val parsed = gateway.preview(bytes.decodeToString(throwOnInvalidSequence = true))
+                pendingImport.value = parsed
+            }
+        }
+        result.exceptionOrNull()?.let { notify("备份文件校验失败，本地数据未改变：${it.message ?: "格式无效"}") }
+    }
+
+    fun previewBackupText(text: String) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                pendingImport.value = null
+                if (text.isBlank()) error("请先粘贴或输入完整备份 JSON")
+                val parsed = gateway.preview(text)
+                pendingImport.value = parsed
+            }
+        }
+        result.exceptionOrNull()?.let { notify("备份文本校验失败，本地数据未改变：${it.message ?: "格式无效"}") }
+    }
+
+    fun previewDirectoryBackup(documentUri: String) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                pendingImport.value = null
+                val listed = backupDirectory.value.files.firstOrNull {
+                    it.valid && it.documentUri == documentUri
+                } ?: error("该文件不在当前有效备份列表中，请重新扫描")
+                val parsed = gateway.preview(backupDirectoryManager.readSnapshot(listed.documentUri))
+                pendingImport.value = parsed
+            }
+        }
+        result.exceptionOrNull()?.let { notify("无法预览该备份，本地数据未改变：${it.message ?: "读取或校验失败"}") }
+    }
+
+    fun selectBackupDirectory(uri: Uri) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                val treeUri = uri.toString()
+                val writable = backupDirectoryManager.persistTreePermission(treeUri)
+                val listing = backupDirectoryManager.scan(treeUri)
+                backupDirectoryStore.writeTreeUri(treeUri)
+                BackupDirectoryState(
+                    treeUri = treeUri,
+                    displayName = listing.displayName,
+                    files = listing.files,
+                    writable = writable,
+                    error = null
+                ).also { backupDirectory.value = it }
+            }
+        }
+        result.fold(
+            onSuccess = { state ->
+                notify("已选择备份目录：${state.displayName ?: "已选目录"}，识别 ${state.files.count { it.valid }} 份有效备份")
+            },
+            onFailure = { notify("无法使用所选备份目录：${it.message ?: "权限或存储错误"}") }
+        )
+    }
+
+    fun scanBackupDirectory() {
+        val treeUri = backupDirectory.value.treeUri
+        if (treeUri == null) {
+            notify("请先选择备份目录")
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { backupOperation { scanBackupDirectoryNow(treeUri) } }
+            result.fold(
+                onSuccess = {
+                    val state = backupDirectory.value
+                    state.error?.let { notify("扫描备份目录失败：$it") }
+                        ?: notify("已重新扫描：识别 ${state.files.count { it.valid }} 份有效备份")
+                },
+                onFailure = { notify("扫描备份目录失败：${it.message ?: "无法读取目录"}") }
+            )
+        }
+    }
+
+    private fun scanBackupDirectoryNow(treeUri: String) {
+        backupDirectory.value = backupDirectory.value.copy(treeUri = treeUri, loading = true, error = null)
+        runCatching { backupDirectoryManager.scan(treeUri) }.fold(
+            onSuccess = { listing ->
+                backupDirectory.value = BackupDirectoryState(
+                    treeUri = treeUri,
+                    displayName = listing.displayName,
+                    files = listing.files,
+                    writable = backupDirectoryManager.hasWritePermission(treeUri)
+                )
+            },
+            onFailure = { error ->
+                backupDirectory.value = backupDirectory.value.copy(
+                    treeUri = treeUri,
+                    loading = false,
+                    writable = backupDirectoryManager.hasWritePermission(treeUri),
+                    error = error.message ?: "无法读取目录"
+                )
+            }
+        )
+    }
+
+    fun saveBackupToDirectory() = viewModelScope.launch {
+        val treeUri = backupDirectory.value.treeUri
+        if (treeUri == null) {
+            notify("请先选择备份目录")
+            return@launch
+        }
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                if (!backupDirectoryManager.hasWritePermission(treeUri)) {
+                    error("所选目录只授予读取权限，请重新选择并允许保存")
+                }
+                val document = backupDirectoryManager.writeSnapshot(
+                    treeUri,
+                    gateway.export(),
+                    System.currentTimeMillis()
+                )
+                val refresh = runCatching { backupDirectoryManager.scan(treeUri) }
+                refresh.onSuccess { listing ->
+                    backupDirectory.value = BackupDirectoryState(
+                        treeUri = treeUri,
+                        displayName = listing.displayName,
+                        files = listing.files,
+                        writable = true
+                    )
+                }.onFailure { error ->
+                    backupDirectory.value = backupDirectory.value.copy(
+                        loading = false,
+                        error = error.message ?: "无法重新读取目录"
+                    )
+                }
+                document.name to refresh.isFailure
+            }
+        }
+        result.fold(
+            onSuccess = { (name, refreshFailed) ->
+                notify(
+                    if (refreshFailed) "完整备份已保存到目录：$name；目录刷新失败，请重新扫描"
+                    else "完整备份已保存到目录：$name"
+                )
+            },
+            onFailure = { notify("保存备份失败，本地训练数据未改变：${it.message ?: "写入错误"}") }
+        )
     }
 
     fun cancelImport() { pendingImport.value = null }
-    fun confirmImport(overwrite: Boolean) = viewModelScope.launch(Dispatchers.IO) {
-        val parsed = pendingImport.value ?: return@launch
-        busy.value = true
-        try {
-            gateway.restore(parsed, overwrite)
-            pendingImport.value = null
-            notify("已${if (overwrite) "覆盖恢复" else "合并"}：${parsed.summary.days} 个有效日（文件共 ${parsed.summary.rawDayKeys} 个日期键）、${parsed.summary.entries} 条组记录")
-            reconcileSessions()
-        } catch (e: Exception) { notify("导入失败，原有数据未改变：${e.message ?: "写入错误"}") }
-        finally { busy.value = false }
+    fun confirmImport(overwrite: Boolean) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                val parsed = pendingImport.value ?: error("没有等待确认的备份")
+                gateway.restore(parsed, overwrite)
+                pendingImport.value = null
+                parsed
+            }
+        }
+        result.fold(
+            onSuccess = { parsed ->
+                notify("已${if (overwrite) "覆盖恢复" else "合并"}：${parsed.summary.days} 个有效日（文件共 ${parsed.summary.rawDayKeys} 个日期键）、${parsed.summary.entries} 条组记录")
+                reconcileSessions()
+            },
+            onFailure = { notify("导入失败，原有数据未改变：${it.message ?: "写入错误"}") }
+        )
     }
 
     fun exportTo(uri: Uri, backupType: String = "full", onDone: (Boolean, String?) -> Unit = { _, _ -> }) =
-        viewModelScope.launch(Dispatchers.IO) {
-            busy.value = true
-            var ok = false; var err: String? = null
-            try {
-                val json = gateway.export(backupType)
-                getApplication<Application>().contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
-                    ?: error("无法打开导出位置")
-                ok = true; notify("兼容备份已导出")
-            } catch (e: Exception) { err = e.message ?: "导出失败"; notify("导出失败：$err") }
-            finally { busy.value = false; onDone(ok, err) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                backupOperation {
+                    val json = gateway.export(backupType)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)
+                        ?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
+                        ?: error("无法打开导出位置")
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    notify("兼容备份已导出")
+                    onDone(true, null)
+                },
+                onFailure = {
+                    notify("导出失败：${it.message ?: "写入错误"}")
+                    onDone(false, it.message ?: "导出失败")
+                }
+            )
         }
 
-    fun exportText(onReady: (String) -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        onReady(gateway.export())
+    fun copyBackupToClipboard(onDone: (Result<Unit>) -> Unit = {}) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation { copyBackupText(getApplication(), gateway.export()) }
+        }
+        result.exceptionOrNull()?.let { notify("复制失败：${it.message ?: "剪贴板不可用"}") }
+        onDone(result)
+    }
+
+    fun pasteBackupFromClipboard(onReady: (Result<String?>) -> Unit = {}) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { backupOperation { readClipboardText(getApplication()) } }
+        result.exceptionOrNull()?.let { notify("无法读取剪贴板：${it.message ?: "没有访问权限"}") }
+        onReady(result)
+    }
+
+    fun prepareShareBackup(onReady: (Result<Uri>) -> Unit) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                val app = getApplication<Application>()
+                val directory = File(app.cacheDir, BACKUP_SHARE_CACHE_PATH)
+                val file = writeBackupShareFile(directory, gateway.export(), System.currentTimeMillis())
+                FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+            }
+        }
+        result.exceptionOrNull()?.let { notify("生成分享文件失败：${it.message ?: "导出错误"}") }
+        onReady(result)
     }
 
     fun previewTemplateExchange(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
