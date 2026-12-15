@@ -52,6 +52,18 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
     fun updateNickname(value: String) = viewModelScope.launch { repository.updateNickname(value) }
     fun uploadAvatar(bytes: ByteArray, contentType: String, filename: String) =
         viewModelScope.launch { repository.uploadAvatar(AvatarUpload(bytes, contentType, filename)) }
+    fun bindEmail(email: String, oldEmail: String) =
+        viewModelScope.launch { repository.bindEmail(email, oldEmail) }
+    fun changeUsername(newUsername: String, email: String) =
+        viewModelScope.launch { repository.changeUsername(newUsername, email) }
+    fun changePassword(email: String, newPassword: String, confirmPassword: String) =
+        viewModelScope.launch { repository.changePassword(email, newPassword, confirmPassword) }
+    fun precheckPasswordRecovery(username: String) =
+        viewModelScope.launch { repository.precheckPasswordRecovery(username) }
+    fun resetPassword(username: String, email: String, newPassword: String, confirmPassword: String) =
+        viewModelScope.launch {
+            repository.resetPassword(username, email, newPassword, confirmPassword)
+        }
 
     suspend fun invalidateCloudSession(expected: AccountSession, reason: String) {
         repository.invalidateSessionIfCurrent(expected, reason)

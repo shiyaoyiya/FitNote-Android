@@ -17,7 +17,7 @@ class HttpAccountApi(
     private val transport: AccountTransport = UrlConnectionAccountTransport(),
     private val gson: Gson = Gson(),
     private val now: () -> Long = System::currentTimeMillis
-) : AccountApi, AccountProfileApi {
+) : AccountApi, AccountProfileApi, AccountSecurityApi {
     private data class Envelope(
         val code: Int? = null,
         val message: String? = null,
@@ -43,6 +43,12 @@ class HttpAccountApi(
         val emailMasked: String? = null,
         val emailBound: Boolean? = null,
         val registerTime: String? = null
+    )
+
+    private data class PasswordRecoveryHintData(
+        val username: String? = null,
+        val maskedEmail: String? = null,
+        val emailBound: Boolean? = null
     )
 
     override suspend fun check(serverUrl: String, timeoutMillis: Int): ApiResult<Unit> =
@@ -223,6 +229,124 @@ class HttpAccountApi(
         requireConfirmedNickname = true
     )
 
+    override suspend fun bindEmail(
+        serverUrl: String,
+        accessToken: String,
+        email: String,
+        oldEmail: String,
+        timeoutMillis: Int
+    ): ApiResult<AccountProfile> {
+        val payload = mutableMapOf<String, String>("email" to email.trim())
+        oldEmail.trim().takeIf { it.isNotEmpty() }?.let { payload["oldEmail"] = it }
+        return profileRequest(
+            method = "POST",
+            url = "$serverUrl/api/user/email",
+            accessToken = accessToken,
+            timeoutMillis = timeoutMillis,
+            serverUrl = serverUrl,
+            body = gson.toJson(payload),
+            requireConfirmedNickname = false
+        )
+    }
+
+    override suspend fun changeUsername(
+        serverUrl: String,
+        accessToken: String,
+        newUsername: String,
+        email: String,
+        timeoutMillis: Int
+    ): ApiResult<AccountProfile> = profileRequest(
+        method = "PUT",
+        url = "$serverUrl/api/user/username",
+        accessToken = accessToken,
+        timeoutMillis = timeoutMillis,
+        serverUrl = serverUrl,
+        body = gson.toJson(
+            mapOf(
+                "newUsername" to newUsername.trim(),
+                "email" to email.trim()
+            )
+        ),
+        requireConfirmedNickname = false
+    )
+
+    override suspend fun changePassword(
+        serverUrl: String,
+        accessToken: String,
+        email: String,
+        newPassword: String,
+        confirmPassword: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = emptyMutation(
+        method = "PUT",
+        url = "$serverUrl/api/user/password",
+        timeoutMillis = timeoutMillis,
+        payload = mapOf(
+            "email" to email.trim(),
+            "newPassword" to newPassword,
+            "confirmPassword" to confirmPassword
+        ),
+        bearerToken = accessToken
+    )
+
+    override suspend fun precheckPasswordRecovery(
+        serverUrl: String,
+        username: String,
+        timeoutMillis: Int
+    ): ApiResult<PasswordRecoveryHint> {
+        val response = envelope(
+            method = "POST",
+            url = "$serverUrl/api/auth/user/forgot-password/precheck",
+            timeoutMillis = timeoutMillis,
+            body = gson.toJson(mapOf("username" to username.trim()))
+        )
+        return when (response) {
+            is ApiResult.Failure -> response
+            is ApiResult.Success -> {
+                val value = response.value
+                if (value.code != 200) return envelopeFailure(value)
+                val data = runCatching {
+                    gson.fromJson(value.data, PasswordRecoveryHintData::class.java)
+                }.getOrNull()
+                val confirmedUsername = data?.username?.trim().orEmpty()
+                val emailBound = data?.emailBound
+                val maskedEmail = data?.maskedEmail?.trim().orEmpty()
+                if (confirmedUsername.isBlank() || emailBound == null ||
+                    (emailBound && maskedEmail.isBlank())
+                ) {
+                    failure(ApiFailureKind.INVALID_RESPONSE, "找回密码响应缺少账号或绑定邮箱信息")
+                } else {
+                    ApiResult.Success(
+                        PasswordRecoveryHint(
+                            username = confirmedUsername,
+                            maskedEmail = maskedEmail,
+                            emailBound = emailBound
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun resetPassword(
+        serverUrl: String,
+        username: String,
+        email: String,
+        newPassword: String,
+        confirmPassword: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = emptyMutation(
+        method = "POST",
+        url = "$serverUrl/api/auth/user/reset-password",
+        timeoutMillis = timeoutMillis,
+        payload = mapOf(
+            "username" to username.trim(),
+            "email" to email.trim(),
+            "newPassword" to newPassword,
+            "confirmPassword" to confirmPassword
+        )
+    )
+
     override suspend fun uploadAvatar(
         serverUrl: String,
         accessToken: String,
@@ -352,6 +476,30 @@ class HttpAccountApi(
                         refreshedAtMillis = now()
                     )
                 )
+            }
+        }
+    }
+
+    private suspend fun emptyMutation(
+        method: String,
+        url: String,
+        timeoutMillis: Int,
+        payload: Any,
+        bearerToken: String? = null
+    ): ApiResult<Unit> {
+        val response = envelope(
+            method = method,
+            url = url,
+            timeoutMillis = timeoutMillis,
+            body = gson.toJson(payload),
+            bearerToken = bearerToken
+        )
+        return when (response) {
+            is ApiResult.Failure -> response
+            is ApiResult.Success -> if (response.value.code == 200) {
+                ApiResult.Success(Unit)
+            } else {
+                envelopeFailure(response.value)
             }
         }
     }
