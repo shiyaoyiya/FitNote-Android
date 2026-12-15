@@ -442,6 +442,8 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     var complexActionId by remember { mutableStateOf<String?>(null) }
     var editingEntryId by remember { mutableStateOf<String?>(null) }
     var confirmFinish by remember(date) { mutableStateOf(false) }
+    var dayActionEditorOpen by remember(date) { mutableStateOf(false) }
+    var pendingDayActionRemoval by remember(date) { mutableStateOf<Pair<String, Int>?>(null) }
     LaunchedEffect(draft?.scrollOffset) { draft?.scrollOffset?.let { if (it > 0) scroll.scrollTo(it) } }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -449,6 +451,12 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             Column(Modifier.weight(1f)) {
                 Text(snapshot?.name ?: "安排训练", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("$date · ${stateLabel(resolution.state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (snapshot != null) {
+                TextButton(
+                    onClick = { dayActionEditorOpen = true },
+                    modifier = Modifier.testTag("adjust-day-actions")
+                ) { Text("调整动作") }
             }
         }
         if (snapshot == null) {
@@ -483,8 +491,12 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                 }
             }
             RestTimerPanel(vm)
-            val planned = dayActions.filter { it.date == date && it.templateId == snapshot.id }.sortedBy { it.position }
-            val extra = entries.filter { it.date == date && planned.none { p -> p.actionId == it.actionId } }.map { it.actionId }.distinct()
+            val snapshotActions = dayActions.filter { it.date == date && it.templateId == snapshot.id }
+            val controlledActionIds = snapshotActions.mapTo(mutableSetOf()) { it.actionId }
+            val planned = snapshotActions.filter { it.included }.sortedBy { it.position }
+            val extra = entries.filter {
+                it.date == date && it.actionId !in controlledActionIds
+            }.map { it.actionId }.distinct()
             (planned.map { it.actionId to it.targetSets } + extra.map { it to 0 }).forEach { (actionId, target) ->
                 val action = actions.firstOrNull { it.id == actionId }
                 val actionEntries = entries.filter { it.date == date && it.actionId == actionId && !it.isPlaceholder }
@@ -523,6 +535,58 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             Spacer(Modifier.height(80.dp))
         }
     }
+    if (dayActionEditorOpen && snapshot != null) {
+        DayActionEditorSheet(
+            date = date,
+            snapshotId = snapshot.id,
+            dayActions = dayActions,
+            entries = entries,
+            actions = actions,
+            onDismiss = {
+                if (pendingDayActionRemoval == null) dayActionEditorOpen = false
+            },
+            onAdd = { actionId -> vm.addDayAction(date, actionId) },
+            onReorder = { orderedIds, onResult ->
+                vm.reorderDayActions(date, orderedIds, onResult)
+            },
+            onRemove = { actionId ->
+                vm.removeDayAction(date, actionId) { result ->
+                    if (result is DayActionChangeResult.NeedsConfirmation) {
+                        pendingDayActionRemoval = actionId to result.validSetCount
+                    }
+                }
+            }
+        )
+    }
+    pendingDayActionRemoval?.let { (actionId, validSetCount) ->
+        val actionName = actions.firstOrNull { it.id == actionId }?.name ?: "该动作"
+        AlertDialog(
+            onDismissRequest = { pendingDayActionRemoval = null },
+            modifier = Modifier.testTag("day-action-remove-dialog"),
+            title = { Text("从当天移除“$actionName”？") },
+            text = {
+                Text(
+                    "该动作已有 $validSetCount 组有效记录。移除只会调整当天动作顺序，已记录的组仍会保留在历史、比较和统计中；以后重新加入时会继续使用同一动作。"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.removeDayAction(date, actionId, confirmed = true) {
+                            pendingDayActionRemoval = null
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm-remove-day-action")
+                ) { Text("移除动作，保留记录") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDayActionRemoval = null },
+                    modifier = Modifier.testTag("cancel-remove-day-action")
+                ) { Text("取消") }
+            }
+        )
+    }
     if (confirmFinish) {
         AlertDialog(
             onDismissRequest = { confirmFinish = false },
@@ -556,6 +620,197 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             },
             onDelete = editing?.let { { vm.deleteEntry(it.id); complexActionId = null; editingEntryId = null } }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DayActionEditorSheet(
+    date: String,
+    snapshotId: String,
+    dayActions: List<DayActionEntity>,
+    entries: List<EntryEntity>,
+    actions: List<ActionEntity>,
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Unit,
+    onReorder: (List<String>, (DayActionChangeResult) -> Unit) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    val rows = dayActions.filter { it.date == date && it.templateId == snapshotId }
+    val controlledIds = rows.mapTo(mutableSetOf()) { it.actionId }
+    val activeIds = rows.filter { it.included }.sortedBy { it.position }.map { it.actionId } +
+        entries.asSequence()
+            .filter { it.date == date && it.actionId !in controlledIds }
+            .map { it.actionId }
+            .distinct()
+            .toList()
+    val orderState = remember(date, snapshotId) { mutableStateOf(activeIds) }
+    var draggedActionId by remember(date, snapshotId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeIds) {
+        if (orderState.value.toSet() != activeIds.toSet() || orderState.value.size != activeIds.size) {
+            orderState.value = activeIds
+        }
+    }
+    val density = LocalDensity.current
+    val moveThreshold = with(density) { 48.dp.toPx() }
+    val byId = actions.associateBy { it.id }
+    val addable = actions.filter {
+        it.deletedAt == null && !it.archived && it.id !in activeIds
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .testTag("day-action-editor"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("调整当天动作", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("只改变 $date；模板定义和其他日期不变。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("day-action-close")
+                ) { Text("完成") }
+            }
+            Text("长按拖动手柄排序，也可用每项的上移、下移按钮。移除动作不会删除已记录的组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (orderState.value.isEmpty()) {
+                Text("当天当前没有动作，请从下方动作库加入。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            orderState.value.forEachIndexed { index, actionId ->
+                val actionName = byId[actionId]?.name ?: "已删除动作（历史保留）"
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(
+                        alpha = if (draggedActionId == actionId) .95f else .58f
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("day-action-row-$actionId")
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .size(44.dp)
+                                    .testTag("day-action-drag-$actionId")
+                                    .semantics { contentDescription = "长按拖动排序 $actionName" }
+                                    .pointerInput(actionId) {
+                                        var dragDistance = 0f
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                dragDistance = 0f
+                                                draggedActionId = actionId
+                                            },
+                                            onDragEnd = {
+                                                dragDistance = 0f
+                                                draggedActionId = null
+                                                val finalOrder = orderState.value
+                                                if (finalOrder != activeIds) {
+                                                    onReorder(finalOrder) { result ->
+                                                        if (result is DayActionChangeResult.Rejected) {
+                                                            orderState.value = activeIds
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                dragDistance = 0f
+                                                draggedActionId = null
+                                                orderState.value = activeIds
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragDistance += dragAmount.y
+                                                while (dragDistance >= moveThreshold) {
+                                                    val current = orderState.value
+                                                    val from = current.indexOf(actionId)
+                                                    if (from < 0 || from >= current.lastIndex) {
+                                                        dragDistance = 0f
+                                                        break
+                                                    }
+                                                    orderState.value = current.toMutableList().apply {
+                                                        val moved = removeAt(from)
+                                                        add(from + 1, moved)
+                                                    }
+                                                    dragDistance -= moveThreshold
+                                                }
+                                                while (dragDistance <= -moveThreshold) {
+                                                    val current = orderState.value
+                                                    val from = current.indexOf(actionId)
+                                                    if (from <= 0) {
+                                                        dragDistance = 0f
+                                                        break
+                                                    }
+                                                    orderState.value = current.toMutableList().apply {
+                                                        val moved = removeAt(from)
+                                                        add(from - 1, moved)
+                                                    }
+                                                    dragDistance += moveThreshold
+                                                }
+                                            }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) { Text("⋮⋮", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            Text("${index + 1}", Modifier.padding(horizontal = 6.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text(actionName, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            fun moveBy(offset: Int) {
+                                val current = orderState.value
+                                val from = current.indexOf(actionId)
+                                val to = from + offset
+                                if (from >= 0 && to in current.indices) {
+                                    val next = current.toMutableList().apply {
+                                        val moved = removeAt(from)
+                                        add(to, moved)
+                                    }
+                                    orderState.value = next
+                                    onReorder(next) { result ->
+                                        if (result is DayActionChangeResult.Rejected) {
+                                            orderState.value = activeIds
+                                        }
+                                    }
+                                }
+                            }
+                            TextButton(
+                                onClick = { moveBy(-1) },
+                                enabled = index > 0,
+                                modifier = Modifier.testTag("day-action-up-$actionId")
+                            ) { Text("上移") }
+                            TextButton(
+                                onClick = { moveBy(1) },
+                                enabled = index < orderState.value.lastIndex,
+                                modifier = Modifier.testTag("day-action-down-$actionId")
+                            ) { Text("下移") }
+                            TextButton(
+                                onClick = { onRemove(actionId) },
+                                modifier = Modifier.testTag("day-action-remove-$actionId")
+                            ) { Text("移除", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            Text("加入动作库中的其他动作", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (addable.isEmpty()) {
+                Text("动作库中的可用动作都已加入当天。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            addable.forEach { action ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(action.name, Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { onAdd(action.id) },
+                        modifier = Modifier.testTag("day-action-add-${action.id}")
+                    ) { Text("加入当天") }
+                }
+            }
+        }
     }
 }
 

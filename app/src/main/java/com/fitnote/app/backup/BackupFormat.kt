@@ -111,13 +111,33 @@ object BackupFormat {
                     .ifEmpty { tpl.obj("actionWeights")?.keySet()?.toList().orEmpty() }
                     .ifEmpty { tpl.arr("actions").mapNotNull { it.stringOrNull() }.orEmpty() }
                 val targetMap = tpl.obj("actionSets")
-                order.forEachIndexed { index, actionName ->
+                val removed = tpl.arr("fitnoteRemovedActions").mapNotNull { value ->
+                    value.takeIf { it.isJsonObject }?.asJsonObject?.let { item ->
+                        val name = item.str("name")
+                        if (name.isBlank()) null else name to (item.int("targetSets") ?: 0)
+                    }
+                }
+                val removedNames = removed.mapTo(mutableSetOf()) { it.first }
+                val activeOrder = order.filter { it !in removedNames }
+                activeOrder.forEachIndexed { index, actionName ->
                     val action = ensureAction(actionName, byName, actions)
                     if (action.archived) archived++
                     val targets = targetMap?.get(actionName)?.numberOrNull()?.toInt()
                         ?: dayEntries?.get(actionName)?.takeIf { it.isJsonArray }?.asJsonArray?.size()
                         ?: 0
                     dayActions += DayActionEntity(date, snapshotId, action.id, index, targets.coerceAtLeast(0))
+                }
+                removed.filter { it.first !in activeOrder }.forEachIndexed { index, (actionName, targetSets) ->
+                    val action = ensureAction(actionName, byName, actions)
+                    if (action.archived) archived++
+                    dayActions += DayActionEntity(
+                        date = date,
+                        templateId = snapshotId,
+                        actionId = action.id,
+                        position = activeOrder.size + index,
+                        targetSets = targetSets.coerceAtLeast(0),
+                        included = false
+                    )
                 }
             }
             val primaryTemplate = snapshots.lastOrNull { it.date == date }
@@ -643,7 +663,10 @@ object BackupFormat {
             if (day.isRestDay) o.addProperty("isRestDay", true)
             val tplObj = JsonObject()
             snapshots.forEach { snapshot ->
-                val links = dayActions.filter { it.date == day.date && it.templateId == snapshot.id }.sortedBy { it.position }
+                val allLinks = dayActions
+                    .filter { it.date == day.date && it.templateId == snapshot.id }
+                    .sortedBy { it.position }
+                val links = allLinks.filter { it.included }
                 val weightsMap = JsonObject()
                 links.forEach { link ->
                     val action = actionMap[link.actionId] ?: return@forEach
@@ -662,6 +685,19 @@ object BackupFormat {
                     add("actionOrder", JsonArray().apply { links.forEach { actionMap[it.actionId]?.name?.let { name -> add(name) } } })
                     if (snapshot.isAerobic) add("actionWeights", JsonObject()) else add("actionWeights", weightsMap)
                     add("actionSets", JsonObject().apply { links.forEach { link -> actionMap[link.actionId]?.name?.let { addProperty(it, link.targetSets) } } })
+                    val removed = allLinks.filterNot { it.included }
+                    if (removed.isNotEmpty()) {
+                        add("fitnoteRemovedActions", JsonArray().apply {
+                            removed.forEach { link ->
+                                actionMap[link.actionId]?.name?.let { name ->
+                                    add(JsonObject().apply {
+                                        addProperty("name", name)
+                                        addProperty("targetSets", link.targetSets)
+                                    })
+                                }
+                            }
+                        })
+                    }
                     addProperty("totalWeight", if (snapshot.isAerobic) snapshot.aerobicMinutes ?: 0.0 else weightsMap.entrySet().sumOf { it.value.asDouble })
                 })
             }

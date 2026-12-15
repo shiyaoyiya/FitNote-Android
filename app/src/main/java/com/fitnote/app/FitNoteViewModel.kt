@@ -29,6 +29,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val templateExchange = TemplateExchangeService(db)
     private val categoryService = CategoryService(db)
     private val templateStore = TemplateRepository(db)
+    private val dayActionStore = DayActionService(db)
     private val settingsStore = SettingsStore(app)
 
     private fun <T> Flow<T>.cached(initial: T) = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -296,6 +297,62 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun addDayAction(
+        date: String,
+        actionId: String,
+        onResult: (DayActionChangeResult) -> Unit = {}
+    ) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) { dayActionStore.add(date, actionId) }
+        when (result) {
+            DayActionChangeResult.Applied -> {
+                reconcileSessions()
+                notify("已加入当天动作，模板和其他日期不变")
+            }
+            DayActionChangeResult.AlreadyPresent -> notify("该动作已在当天训练中")
+            is DayActionChangeResult.Rejected -> notify(result.reason)
+            is DayActionChangeResult.NeedsConfirmation -> Unit
+        }
+        onResult(result)
+    }
+
+    fun removeDayAction(
+        date: String,
+        actionId: String,
+        confirmed: Boolean = false,
+        onResult: (DayActionChangeResult) -> Unit = {}
+    ) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            dayActionStore.remove(date, actionId, confirmed)
+        }
+        when (result) {
+            DayActionChangeResult.Applied -> {
+                reconcileSessions()
+                notify("已从当天移除，已记录的组仍保留在历史和统计中")
+            }
+            DayActionChangeResult.AlreadyPresent -> Unit
+            is DayActionChangeResult.Rejected -> notify(result.reason)
+            is DayActionChangeResult.NeedsConfirmation -> Unit
+        }
+        onResult(result)
+    }
+
+    fun reorderDayActions(
+        date: String,
+        orderedActionIds: List<String>,
+        onResult: (DayActionChangeResult) -> Unit = {}
+    ) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            dayActionStore.reorder(date, orderedActionIds)
+        }
+        when (result) {
+            DayActionChangeResult.Applied -> reconcileSessions()
+            DayActionChangeResult.AlreadyPresent -> Unit
+            is DayActionChangeResult.Rejected -> notify(result.reason)
+            is DayActionChangeResult.NeedsConfirmation -> Unit
+        }
+        onResult(result)
+    }
+
     fun setRestDay(date: String, rest: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         val existing = days.value.firstOrNull { it.date == date }
         if (!rest && entries.value.any { it.date == date && !it.isPlaceholder }) { notify("已有训练记录，不能设为休息日"); return@launch }
@@ -504,14 +561,18 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun sessionFacts(day: DayEntity): SessionFacts {
         val stageByEntry = stages.value.groupBy { it.entryId }
         val valid = entries.value.count { it.date == day.date && !it.isPlaceholder && stageByEntry[it.id].orEmpty().isNotEmpty() }
-        val planned = dayActions.value.filter { it.date == day.date }.sumOf { it.targetSets }
+        val planned = dayActions.value.filter {
+            it.date == day.date && it.included
+        }.sumOf { it.targetSets }
         return SessionFacts(day.date, day.isRestDay, planned, valid, day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt)
     }
 
     private suspend fun databaseSessionFacts(day: DayEntity): SessionFacts {
         val stageEntryIds = dao.stages().mapTo(mutableSetOf()) { it.entryId }
         val valid = dao.entries().count { it.date == day.date && !it.isPlaceholder && it.id in stageEntryIds }
-        val planned = dao.dayActions().filter { it.date == day.date }.sumOf { it.targetSets }
+        val planned = dao.dayActions().filter {
+            it.date == day.date && it.included
+        }.sumOf { it.targetSets }
         return SessionFacts(day.date, day.isRestDay, planned, valid, day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt)
     }
 
@@ -526,7 +587,9 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         val idleMinutes = configuredIdleMinutes()
         allDays.forEach { day ->
             val facts = SessionFacts(
-                day.date, day.isRestDay, allPlanned.filter { it.date == day.date }.sumOf { it.targetSets },
+                day.date, day.isRestDay, allPlanned.filter {
+                    it.date == day.date && it.included
+                }.sumOf { it.targetSets },
                 allEntries.count { it.date == day.date && !it.isPlaceholder && allStages[it.id].orEmpty().isNotEmpty() },
                 day.startedAt, day.lastActiveAt, day.finishedAt, day.reopenedAt
             )
