@@ -492,10 +492,10 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun deleteEntryInternal(id: String): Boolean? {
-        val wasPlaceholder = dao.entries().firstOrNull { it.id == id }?.isPlaceholder ?: return null
         val now = System.currentTimeMillis()
-        db.withTransaction {
-            val current = dao.entries().firstOrNull { it.id == id } ?: return@withTransaction
+        return db.withTransaction {
+            val current = dao.entries().firstOrNull { it.id == id } ?: return@withTransaction null
+            val wasPlaceholder = current.isPlaceholder
             val wasValid = !current.isPlaceholder && dao.stages().any { it.entryId == id }
             val day = dao.days().firstOrNull { it.date == current.date }
             val oldFacts = if (current.date == today() && wasValid && day != null) databaseSessionFacts(day) else null
@@ -518,8 +518,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 )
             }
+            wasPlaceholder
         }
-        return wasPlaceholder
     }
 
     fun deleteEntry(id: String) = viewModelScope.launch(Dispatchers.IO) {
