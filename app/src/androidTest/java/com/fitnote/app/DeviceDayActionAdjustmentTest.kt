@@ -16,6 +16,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.DayActionEntity
+import com.fitnote.app.data.DayActionChangeResult
+import com.fitnote.app.data.DayActionService
 import com.fitnote.app.data.DayEntity
 import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
@@ -23,6 +25,7 @@ import com.fitnote.app.data.StageEntity
 import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.ui.WorkoutScreen
+import com.fitnote.app.ui.DayDetailScreen
 import com.fitnote.app.ui.theme.FitNoteTheme
 import java.time.LocalDate
 import kotlin.math.absoluteValue
@@ -119,6 +122,32 @@ class DeviceDayActionAdjustmentTest {
         })
     }
 
+    @Test
+    fun dayDetailShowsOnlyIncludedActionsAsPlanAndKeepsRemovedRecordsAsHistory() {
+        val fixture = seed("detail")
+        runBlocking {
+            val service = DayActionService(fixture.db)
+            assertEquals(DayActionChangeResult.Applied, service.remove(fixture.date, fixture.row))
+            assertEquals(
+                DayActionChangeResult.Applied,
+                service.remove(fixture.date, fixture.bench, confirmed = true)
+            )
+        }
+
+        showDayDetail(fixture)
+
+        assertFalse(runCatching {
+            compose.onNodeWithTag("day-plan-${fixture.row}").fetchSemanticsNode()
+        }.isSuccess)
+        assertFalse(runCatching {
+            compose.onNodeWithTag("day-plan-${fixture.bench}").fetchSemanticsNode()
+        }.isSuccess)
+        waitForTag("day-removed-history-${fixture.bench}")
+        assertFalse(runCatching {
+            compose.onNodeWithTag("day-removed-history-${fixture.row}").fetchSemanticsNode()
+        }.isSuccess)
+    }
+
     private fun seed(label: String): Fixture {
         val suffix = "${label}-${System.nanoTime().absoluteValue}"
         val date = LocalDate.of(2200, 1, 1)
@@ -200,6 +229,19 @@ class DeviceDayActionAdjustmentTest {
             }
         }
         waitForTag("adjust-day-actions")
+    }
+
+    private fun showDayDetail(fixture: Fixture) {
+        lateinit var vm: FitNoteViewModel
+        compose.activityRule.scenario.onActivity { activity ->
+            vm = ViewModelProvider(activity)[FitNoteViewModel::class.java]
+            activity.setContent {
+                FitNoteTheme(darkTheme = false) {
+                    DayDetailScreen(vm, rememberNavController(), fixture.date)
+                }
+            }
+        }
+        waitForTag("day-detail")
     }
 
     private fun activeIds(fixture: Fixture): List<String> = runBlocking {
