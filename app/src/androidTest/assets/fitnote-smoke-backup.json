@@ -1,0 +1,87 @@
+{
+  "version": "1.0",
+  "backupType": "full",
+  "backupTime": 1797240000000,
+  "data": {
+    "fitness_actions": [
+      {
+        "id": "smoke-bench",
+        "name": "合成卧推",
+        "categories": ["chest", "arms"],
+        "subcategories": ["中胸"],
+        "categoryName": "chest",
+        "createdAt": 1700000000000,
+        "isUnilateral": false,
+        "bodyweightMode": "external"
+      },
+      {
+        "id": "smoke-pullup",
+        "name": "合成辅助引体",
+        "categories": ["back"],
+        "subcategories": ["宽度"],
+        "categoryName": "back",
+        "createdAt": 1700000000000,
+        "isUnilateral": true,
+        "bodyweightMode": "assisted"
+      }
+    ],
+    "fitness_templates": [
+      {
+        "id": "smoke-template",
+        "name": "合成上肢日",
+        "color": "#378BFF",
+        "actions": ["合成卧推", "合成辅助引体"],
+        "actionOrder": ["合成卧推", "合成辅助引体"],
+        "actionSets": {"合成卧推": 2, "合成辅助引体": 2}
+      }
+    ],
+    "fitness_annivs": [
+      {"id": "smoke-anniv", "title": "合成测试日", "date": "2026-12-24", "showOnHome": true}
+    ],
+    "fitness_daydata": {
+      "2026-12-13": {
+        "color": "#378BFF",
+        "templates": {
+          "合成上肢日": {
+            "color": "#378BFF",
+            "actionOrder": ["合成卧推", "合成辅助引体"],
+            "actionSets": {"合成卧推": 2, "合成辅助引体": 2},
+            "totalWeight": 1040
+          }
+        },
+        "entries": {
+          "合成卧推": [
+            {"type": "normal", "stages": [{"reps": 8, "weight": 50}], "total": 400},
+            {
+              "type": "drop",
+              "stages": [{"reps": 10, "weight": 30}, {"reps": 8, "weight": 20}],
+              "total": 460
+            }
+          ],
+          "合成辅助引体": [
+            {"type": "normal", "stages": [{"reps": 8, "weight": 10}], "total": -160}
+          ]
+        }
+      },
+      "2026-12-12": {
+        "color": "#18B68C",
+        "isRestDay": true,
+        "templates": {},
+        "entries": {}
+      },
+      "2026-12-11": {
+        "heartRate": [118, 121],
+        "durationSec": 1800,
+        "legacyAnalysis": {"score": 88}
+      }
+    },
+    "fitness_user_profile": {
+      "gender": "male",
+      "birthDate": "1995-06",
+      "height": 175,
+      "weight": 70,
+      "activityFactor": 1.375,
+      "weightHistory": [{"date": "2026-12-01", "weight": 70.5}, {"date": "2026-12-13", "weight": 70}]
+    }
+  }
+}

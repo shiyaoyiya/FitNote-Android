@@ -1,212 +1,133 @@
 package com.fitnote.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.os.Bundle
+import android.provider.Settings
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.fitnote.app.ui.components.GlassSurface
-import com.fitnote.app.ui.theme.DarkAmbientBlue
-import com.fitnote.app.ui.theme.DarkAmbientCyan
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.domain.SystemVisualState
+import com.fitnote.app.platform.TimerScheduler
+import com.fitnote.app.reminders.TrainingReminderContract
+import com.fitnote.app.ui.FitNoteRoot
 import com.fitnote.app.ui.theme.FitNoteTheme
-import com.fitnote.app.ui.theme.LightAmbientBlue
-import com.fitnote.app.ui.theme.LightAmbientCyan
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
+    private val pendingWorkoutDate = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingWorkoutDate.value = reminderWorkoutDate(intent)
+        TimerScheduler.createChannels(this)
         setContent {
-            val darkTheme = isSystemInDarkTheme()
-            FitNoteTheme(darkTheme = darkTheme) {
-                FitNoteRoot(darkTheme = darkTheme)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FitNoteRoot(darkTheme: Boolean) {
-    val backdrop = rememberLayerBackdrop()
-    val colors = MaterialTheme.colorScheme
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        AmbientBackground(
-            darkTheme = darkTheme,
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(backdrop)
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp)
-        ) {
-            Text(
-                text = "FitNote",
-                color = colors.onBackground,
-                style = MaterialTheme.typography.displaySmall
-            )
-            Text(
-                text = "原生 Android · 训练记录",
-                color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyLarge
-            )
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            GlassSurface(
-                backdrop = backdrop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp),
-                tint = colors.surface.copy(alpha = if (darkTheme) 0.34f else 0.48f)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "M0 · 工程骨架",
-                        color = colors.primary,
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "原生工程已就绪",
-                            color = colors.onSurface,
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "下一步将接入旧版备份、Room 数据层与 400 天训练日历。",
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
+            val vm: FitNoteViewModel = viewModel()
+            val settings by vm.settings.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val dark = when (settings.themeMode) { "light" -> false; "dark" -> true; else -> systemDark }
+            val systemVisualState = rememberSystemVisualState()
+            FitNoteTheme(darkTheme = dark) {
+                FitNoteRoot(
+                    vm,
+                    dark,
+                    systemVisualState.reduceMotion,
+                    systemVisualState.reduceTransparency,
+                    systemVisualState.highContrast,
+                    pendingWorkoutDate.value,
+                    onWorkoutNavigated = {
+                        pendingWorkoutDate.value = null
+                        intent?.removeExtra(TrainingReminderContract.WORKOUT_DATE_EXTRA)
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            GlassSurface(
-                backdrop = backdrop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp),
-                shape = RoundedCornerShape(34.dp),
-                tint = colors.surface.copy(alpha = if (darkTheme) 0.30f else 0.52f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DockItem(label = "日历", selected = true)
-                    DockItem(label = "训练")
-                    DockItem(label = "动作")
-                    DockItem(label = "统计")
-                    DockItem(label = "我的")
-                }
+                )
             }
         }
     }
-}
 
-@Composable
-private fun DockItem(label: String, selected: Boolean = false) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .background(
-                color = if (selected) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
-                shape = RoundedCornerShape(22.dp)
-            )
-            .padding(horizontal = 13.dp, vertical = 10.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (selected) colors.primary else colors.onSurfaceVariant,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-        )
+    public override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingWorkoutDate.value = reminderWorkoutDate(intent)
+    }
+
+    private fun reminderWorkoutDate(intent: Intent?): String? {
+        if (intent?.action != TrainingReminderContract.ACTION_OPEN_TRAINING) return null
+        val raw = intent.getStringExtra(TrainingReminderContract.WORKOUT_DATE_EXTRA) ?: return null
+        return runCatching { LocalDate.parse(raw).toString() }.getOrNull()
     }
 }
 
-@Composable
-private fun AmbientBackground(
-    darkTheme: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val background = MaterialTheme.colorScheme.background
-    val primaryGlow = if (darkTheme) DarkAmbientBlue else LightAmbientBlue
-    val secondaryGlow = if (darkTheme) DarkAmbientCyan else LightAmbientCyan
-
-    Canvas(modifier = modifier.background(background)) {
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(background, background.copy(alpha = 0.88f), background)
-            )
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(primaryGlow.copy(alpha = if (darkTheme) 0.68f else 0.72f), Color.Transparent),
-                center = Offset(size.width * 0.14f, size.height * 0.18f),
-                radius = size.width * 0.72f
-            ),
-            radius = size.width * 0.72f,
-            center = Offset(size.width * 0.14f, size.height * 0.18f)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = if (darkTheme) 0.55f else 0.62f), Color.Transparent),
-                center = Offset(size.width * 0.94f, size.height * 0.72f),
-                radius = size.width * 0.78f
-            ),
-            radius = size.width * 0.78f,
-            center = Offset(size.width * 0.94f, size.height * 0.72f)
+@androidx.compose.runtime.Composable
+private fun rememberSystemVisualState(): SystemVisualState {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val power = remember(context) {
+        context.getSystemService(PowerManager::class.java)
+    }
+    var reduceMotion by remember {
+        mutableStateOf(
+            Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         )
     }
-}
+    var systemRevision by remember { mutableIntStateOf(0) }
 
-@Preview(showBackground = true, widthDp = 390, heightDp = 844)
-@Composable
-private fun FitNotePreview() {
-    FitNoteTheme(darkTheme = false) {
-        FitNoteRoot(darkTheme = false)
+    DisposableEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduceMotion =
+                    Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+            }
+        }
+        resolver.registerContentObserver(
+            Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+            false,
+            observer
+        )
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                systemRevision++
+            }
+        }
+        context.registerReceiver(
+            receiver,
+            IntentFilter().apply {
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+            },
+            Context.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            resolver.unregisterContentObserver(observer)
+            context.unregisterReceiver(receiver)
+        }
     }
+
+    // Reading the revision makes configuration and power-save broadcasts recompute the signals.
+    val revision = systemRevision
+    val highContrast = revision >= 0 && runCatching {
+        Settings.Secure.getInt(resolver, "high_text_contrast_enabled", 0) == 1
+    }.getOrDefault(false)
+    val reduceTransparency = highContrast || power?.isPowerSaveMode == true
+    return SystemVisualState(
+        reduceMotion = reduceMotion,
+        reduceTransparency = reduceTransparency,
+        highContrast = highContrast
+    )
 }

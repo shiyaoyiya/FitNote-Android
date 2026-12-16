@@ -1,0 +1,226 @@
+package com.fitnote.app.data
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+import com.fitnote.app.domain.TrainingRules
+
+@Entity(tableName = "actions")
+data class ActionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val categories: String = "",
+    val subcategories: String = "",
+    val categoryName: String = "",
+    val createdAt: Long = 0,
+    val isUnilateral: Boolean = false,
+    val bodyweightMode: String = "EXTERNAL",
+    val deletedAt: Long? = null,
+    val archived: Boolean = false
+)
+
+@Entity(tableName = "templates")
+data class TemplateEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val color: String,
+    val position: Int = 0,
+    val deletedAt: Long? = null
+)
+
+@Entity(tableName = "template_actions", primaryKeys = ["templateId", "actionId"])
+data class TemplateActionEntity(
+    val templateId: String,
+    val actionId: String,
+    val position: Int,
+    val targetSets: Int
+)
+
+@Entity(tableName = "days")
+data class DayEntity(
+    @PrimaryKey val date: String,
+    val isRestDay: Boolean = false,
+    val color: String = "",
+    @ColumnInfo(defaultValue = "''") val restReason: String = "",
+    val startedAt: Long? = null,
+    val lastActiveAt: Long? = null,
+    val finishedAt: Long? = null,
+    val reopenedAt: Long? = null
+)
+
+@Entity(tableName = "day_templates")
+data class DayTemplateEntity(
+    @PrimaryKey val id: String,
+    val date: String,
+    val name: String,
+    val color: String,
+    val position: Int = 0,
+    val isAerobic: Boolean = false,
+    val aerobicMinutes: Double? = null
+)
+
+@Entity(tableName = "day_actions", primaryKeys = ["date", "templateId", "actionId"])
+data class DayActionEntity(
+    val date: String,
+    val templateId: String,
+    val actionId: String,
+    val position: Int,
+    val targetSets: Int,
+    @ColumnInfo(defaultValue = "1") val included: Boolean = true
+)
+
+@Entity(tableName = "entries")
+data class EntryEntity(
+    @PrimaryKey val id: String,
+    val date: String,
+    val templateId: String? = null,
+    val actionId: String,
+    val position: Int,
+    val type: String,
+    val isPlaceholder: Boolean = false,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0
+)
+
+@Entity(tableName = "stages")
+data class StageEntity(
+    @PrimaryKey val id: String,
+    val entryId: String,
+    val position: Int,
+    val reps: Int,
+    val weightKg: Double
+)
+
+@Entity(tableName = "body_profile")
+data class BodyProfileEntity(
+    @PrimaryKey val id: Int = 1,
+    val gender: String,
+    val birthYearMonth: String,
+    val heightCm: Double,
+    val weightKg: Double,
+    val activityFactor: Double,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "weight_records")
+data class WeightRecordEntity(
+    @PrimaryKey val date: String,
+    val weightKg: Double,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "anniversaries")
+data class AnniversaryEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val date: String,
+    val showOnHome: Boolean = true
+)
+
+@Entity(tableName = "plans")
+data class PlanEntity(
+    @PrimaryKey val id: Int = 1,
+    @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
+    val mode: String = "cycle",
+    val cycleLength: Int = 3,
+    @ColumnInfo(defaultValue = "0") val startOffset: Int = 0,
+    @ColumnInfo(defaultValue = "''") val lastActiveDate: String = ""
+)
+
+@Entity(tableName = "plan_slots", primaryKeys = ["mode", "dayIndex"])
+data class PlanSlotEntity(
+    val mode: String,
+    val dayIndex: Int,
+    val position: Int = dayIndex,
+    val enabled: Boolean = true,
+    val templateId: String? = null,
+    val templateName: String = ""
+)
+
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val isDefault: Boolean = false,
+    val position: Int = 0
+)
+
+@Entity(tableName = "subcategories", primaryKeys = ["categoryId", "id"])
+data class SubcategoryEntity(
+    val categoryId: String,
+    val id: String,
+    val name: String,
+    val position: Int = 0
+)
+
+@Entity(tableName = "action_categories", primaryKeys = ["actionId", "categoryId"])
+data class ActionCategoryEntity(
+    val actionId: String,
+    val categoryId: String
+)
+
+@Entity(tableName = "action_subcategories", primaryKeys = ["actionId", "categoryId", "subcategoryId"])
+data class ActionSubcategoryEntity(
+    val actionId: String,
+    val categoryId: String,
+    val subcategoryId: String
+)
+
+@Entity(tableName = "training_preferences")
+data class TrainingPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val themeMode: String = "system",
+    @ColumnInfo(defaultValue = "90") val defaultRestSeconds: Int = 90,
+    @ColumnInfo(defaultValue = "1") val autoFill: Boolean = true,
+    val entryOrder: String = "weightFirst",
+    @ColumnInfo(defaultValue = "1") val showTodayEntry: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val glassAutoDegrade: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val bubbleFill: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val liquidGlassEnabled: Boolean = false,
+    // 已有表的列默认值保持不变；应用内未配置时统一回退到十五分钟。
+    @ColumnInfo(defaultValue = "90") val idleMinutes: Int = TrainingRules.DEFAULT_IDLE_MINUTES,
+    @ColumnInfo(defaultValue = "''") val partBaselines: String = ""
+)
+
+@Entity(tableName = "stat_config")
+data class StatConfigEntity(
+    @PrimaryKey val id: Int = 1,
+    val adaptive: Boolean = false,
+    val sourceVersion: Int = 2
+)
+
+@Entity(tableName = "stat_baselines")
+data class StatBaselineEntity(
+    @PrimaryKey val bodyPartId: String,
+    val low: Double,
+    val high: Double
+)
+
+@Entity(tableName = "backup_records")
+data class BackupRecordEntity(
+    @PrimaryKey val sessionKey: String,
+    val generatedAt: Long,
+    val path: String,
+    val success: Boolean,
+    val error: String? = null
+)
+
+@Entity(tableName = "training_drafts")
+data class TrainingDraftEntity(
+    @PrimaryKey val date: String,
+    val templateId: String?,
+    val scrollOffset: Int,
+    val weightInput: String,
+    val repsInput: String,
+    val selectedActionId: String?,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "rest_timer")
+data class RestTimerEntity(
+    @PrimaryKey val id: Int = 1,
+    val endAt: Long? = null,
+    val durationSeconds: Int = 90,
+    val label: String = "",
+    val running: Boolean = false
+)

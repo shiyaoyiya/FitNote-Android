@@ -1,0 +1,165 @@
+package com.fitnote.app.domain
+
+import com.fitnote.app.data.ActionEntity
+import com.fitnote.app.data.DayEntity
+import com.fitnote.app.data.DayTemplateEntity
+import com.fitnote.app.data.EntryEntity
+import com.fitnote.app.data.StageEntity
+import java.time.LocalDate
+import java.time.YearMonth
+
+enum class AnnualDayKind(val label: String) {
+    EMPTY("没有记录"),
+    STRENGTH("力量训练"),
+    AEROBIC("有氧训练"),
+    STRENGTH_AND_AEROBIC("力量和有氧训练"),
+    REST("休息日");
+
+    val countsAsTraining: Boolean
+        get() = this == STRENGTH || this == AEROBIC || this == STRENGTH_AND_AEROBIC
+}
+
+data class AnnualDay(
+    val date: LocalDate,
+    val kind: AnnualDayKind,
+    val templateName: String = "",
+    val colorHex: String = "",
+    /** Aerobic template color for a day that also contains strength training. */
+    val secondaryColorHex: String = ""
+) {
+    val countsAsTraining: Boolean get() = kind.countsAsTraining
+}
+
+data class AnnualMonth(
+    val month: Int,
+    /** Sunday-first cells. Nulls align the first day and complete the final week. */
+    val cells: List<AnnualDay?>
+)
+
+data class AnnualOverview(
+    val year: Int,
+    val months: List<AnnualMonth>,
+    val totalTrainingDays: Int,
+    val strengthDays: Int,
+    val aerobicDays: Int,
+    val daysWithBoth: Int,
+    val restDays: Int
+) {
+    fun day(date: LocalDate): AnnualDay? {
+        if (date.year != year) return null
+        return months.getOrNull(date.monthValue - 1)?.cells?.firstOrNull { it?.date == date }
+    }
+}
+
+/**
+ * Builds the yearly calendar from saved facts rather than from its visual output.
+ *
+ * Strength days use the same valid-stage boundary as training summaries: placeholders,
+ * malformed stages, rest days and aerobic templates cannot create strength facts.
+ * Aerobic days come from saved aerobic day templates. A day with both remains one
+ * training day in the yearly total and is also reported in each contributing count.
+ */
+object AnnualOverviewCalculator {
+    fun calculate(
+        year: Int,
+        days: List<DayEntity>,
+        dayTemplates: List<DayTemplateEntity>,
+        entries: List<EntryEntity>,
+        stages: List<StageEntity>,
+        actions: List<ActionEntity>
+    ): AnnualOverview {
+        require(year in 1..9998) { "Unsupported overview year: $year" }
+
+        val dayByDate = days.filter { it.date.startsWith("$year-") }.associateBy { it.date }
+        val templatesByDate = dayTemplates
+            .filter { it.date.startsWith("$year-") }
+            .groupBy { it.date }
+        val strengthDates = TrainingSummaryCalculator.strengthFacts(
+            entries = entries,
+            stages = stages,
+            actions = actions,
+            days = days,
+            dayTemplates = dayTemplates
+        )
+            .asSequence()
+            .map { it.date }
+            .filter { it.year == year }
+            .toSet()
+        val aerobicDates = templatesByDate
+            .filterValues { templates -> templates.any { it.isAerobic } }
+            .keys
+            .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+            .filter { it.year == year && dayByDate[it.toString()]?.isRestDay != true }
+            .toSet()
+        val restDates = dayByDate.values
+            .asSequence()
+            .filter { it.isRestDay }
+            .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+            .toSet()
+
+        val months = (1..12).map { month ->
+            val yearMonth = YearMonth.of(year, month)
+            val firstOffset = yearMonth.atDay(1).dayOfWeek.value % 7
+            val totalCells = ((firstOffset + yearMonth.lengthOfMonth() + 6) / 7) * 7
+            val cells = ArrayList<AnnualDay?>(totalCells)
+            repeat(firstOffset) { cells += null }
+            for (day in 1..yearMonth.lengthOfMonth()) {
+                val date = yearMonth.atDay(day)
+                val dateKey = date.toString()
+                val dayFact = dayByDate[dateKey]
+                val dateTemplates = templatesByDate[dateKey].orEmpty()
+                val isRest = dayFact?.isRestDay == true
+                val hasStrength = !isRest && date in strengthDates
+                val hasAerobic = !isRest && date in aerobicDates
+                val kind = when {
+                    isRest -> AnnualDayKind.REST
+                    hasStrength && hasAerobic -> AnnualDayKind.STRENGTH_AND_AEROBIC
+                    hasStrength -> AnnualDayKind.STRENGTH
+                    hasAerobic -> AnnualDayKind.AEROBIC
+                    else -> AnnualDayKind.EMPTY
+                }
+                val strengthTemplate = dateTemplates
+                    .filterNot { it.isAerobic }
+                    .maxWithOrNull(compareBy<DayTemplateEntity> { it.position }.thenBy { it.id })
+                val aerobicTemplate = dateTemplates
+                    .filter { it.isAerobic }
+                    .maxWithOrNull(compareBy<DayTemplateEntity> { it.position }.thenBy { it.id })
+                val template = when (kind) {
+                    AnnualDayKind.STRENGTH -> strengthTemplate
+                    AnnualDayKind.AEROBIC -> aerobicTemplate
+                    AnnualDayKind.STRENGTH_AND_AEROBIC -> strengthTemplate ?: aerobicTemplate
+                    else -> null
+                }
+                val templateName = when (kind) {
+                    AnnualDayKind.STRENGTH_AND_AEROBIC -> listOfNotNull(
+                        strengthTemplate?.name?.takeIf { it.isNotBlank() },
+                        aerobicTemplate?.name?.takeIf { it.isNotBlank() }
+                    ).distinct().joinToString(" + ")
+                    else -> template?.name.orEmpty()
+                }
+                val color = when (kind) {
+                    AnnualDayKind.REST -> dayFact?.color.orEmpty()
+                    else -> template?.color.orEmpty()
+                }
+                val secondaryColor = if (kind == AnnualDayKind.STRENGTH_AND_AEROBIC) {
+                    aerobicTemplate?.color.orEmpty()
+                } else {
+                    ""
+                }
+                cells += AnnualDay(date, kind, templateName, color, secondaryColor)
+            }
+            while (cells.size < totalCells) cells += null
+            AnnualMonth(month, cells)
+        }
+
+        return AnnualOverview(
+            year = year,
+            months = months,
+            totalTrainingDays = (strengthDates + aerobicDates).size,
+            strengthDays = strengthDates.size,
+            aerobicDays = aerobicDates.size,
+            daysWithBoth = strengthDates.intersect(aerobicDates).size,
+            restDays = restDates.size
+        )
+    }
+}
