@@ -23,7 +23,6 @@ FitNote 的原生 Android 客户端，使用 Kotlin + Jetpack Compose 编写，�
 2. 安装包支持 Android 13（API 33）及以上。
 3. Release APK 使用正式 release keystore 签名（证书 CN=Lucien），后续版本需使用同一 keystore 签名才能覆盖升级。
 
-云端备份默认服务器地址：`http://47.106.64.79:5303`。
 
 ## 本机构建
 
