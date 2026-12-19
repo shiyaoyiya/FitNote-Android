@@ -195,6 +195,7 @@ object ActionHistoryRules {
         val suffix = when (type) {
             SetType.NORMAL -> ""
             SetType.DROP -> " 递减"
+            SetType.INCREASING -> " 递增"
             SetType.REST_PAUSE -> " 暂停"
             SetType.COMPOUND -> compositeSuffix(stages)
         }

@@ -1,5 +1,6 @@
 package com.fitnote.app
 
+import androidx.room.withTransaction
 import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.DayActionChangeResult
 import com.fitnote.app.data.DayActionService
@@ -22,6 +23,7 @@ internal class TrainingDayCommandCoordinator(
     private val reconcileSessions: suspend () -> Unit,
     private val notify: (String) -> Unit
 ) {
+    private val db = db
     private val dao = db.dao()
     private val dayTypes = DayTypeService(db)
     private val dayActions = DayActionService(db)
@@ -109,6 +111,33 @@ internal class TrainingDayCommandCoordinator(
 
     fun clearDayType(date: String, onResult: (DayTypeResult) -> Unit = {}) =
         command(onResult, "已清除日期类型") { dayTypes.clearType(date) }
+
+    /** 删除某一天的训练记录：模板快照、动作安排、录入的组与草稿一并清除，日期恢复为空白。 */
+    fun clearDayTraining(date: String, onResult: (Boolean) -> Unit = {}) = scope.launch {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                db.withTransaction {
+                    dao.deleteStagesForDay(date)
+                    dao.deleteEntriesForDay(date)
+                    dao.deleteDayActionsForDay(date)
+                    dao.deleteDayTemplatesForDay(date)
+                    dao.deleteDay(date)
+                    dao.deleteDraft(date)
+                }
+            }
+        }
+        result.fold(
+            onSuccess = {
+                reconcileSessions()
+                notify("已删除 $date 的训练记录")
+                onResult(true)
+            },
+            onFailure = { error ->
+                notify("删除当天训练记录失败：${error.message ?: "未知错误"}")
+                onResult(false)
+            }
+        )
+    }
 
     private fun command(
         onResult: (DayTypeResult) -> Unit,

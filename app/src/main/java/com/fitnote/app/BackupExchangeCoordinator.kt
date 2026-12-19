@@ -32,6 +32,8 @@ internal class BackupExchangeCoordinator(
 
     val pendingImport get() = files.pendingImport
     val backupDirectory get() = files.backupDirectory
+    val localBackupProgress get() = files.localBackupProgress
+    val localBackupFailed get() = files.localBackupFailed
     val pendingTemplateExchange get() = portable.pendingTemplateExchange
     val pendingTrainingText get() = portable.pendingTrainingText
 
@@ -42,6 +44,7 @@ internal class BackupExchangeCoordinator(
     fun selectBackupDirectory(uri: Uri) = files.selectBackupDirectory(uri)
     fun scanBackupDirectory() = files.scanBackupDirectory()
     fun saveBackupToDirectory() = files.saveBackupToDirectory()
+    fun deleteLocalBackup(documentUri: String) = files.deleteLocalBackup(documentUri)
     fun cancelImport() = files.cancelImport()
     fun confirmImport(overwrite: Boolean) = files.confirmImport(overwrite)
     fun exportTo(
@@ -70,6 +73,8 @@ internal class BackupExchangeCoordinator(
         portable.copyTrainingText(date, onReady)
     fun confirmTemplateExchange(request: TemplateImportRequest, onDone: (Boolean) -> Unit = {}) =
         portable.confirmTemplateExchange(request, onDone)
+    fun loadTemplateExportText(templateIds: Set<String>, onReady: (String?) -> Unit) =
+        portable.loadTemplateExportText(templateIds, onReady)
     fun exportTemplatesTo(uri: Uri, templateIds: Set<String>) =
         portable.exportTemplatesTo(uri, templateIds)
 }

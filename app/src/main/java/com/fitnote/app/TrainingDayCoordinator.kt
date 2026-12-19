@@ -76,6 +76,11 @@ internal class TrainingDayCoordinator(
     ) = commands.saveAerobicDay(date, name, minutes, color, onResult)
     fun clearDayType(date: String, onResult: (DayTypeResult) -> Unit = {}) =
         commands.clearDayType(date, onResult)
+    fun clearDayTraining(date: String, onResult: (Boolean) -> Unit = {}) =
+        commands.clearDayTraining(date) { cleared ->
+            if (cleared && date == LocalDate.now().toString()) sessions.stopRest()
+            onResult(cleared)
+        }
 
     fun finishTraining(date: String = LocalDate.now().toString()) = sessions.finishTraining(date)
     fun saveEntry(
@@ -96,6 +101,8 @@ internal class TrainingDayCoordinator(
 
     fun startRest(seconds: Int? = null) = sessions.startRest(seconds)
     fun stopRest() = sessions.stopRest()
+    fun completeRest() = sessions.completeRest()
+    fun adjustRest(deltaSeconds: Int) = sessions.adjustRest(deltaSeconds)
     fun tick() = sessions.tick()
     fun retryBackup(sessionKey: String) = sessions.retryBackup(sessionKey)
     suspend fun reconcileSessions(now: Long = System.currentTimeMillis()) = sessions.reconcileSessions(now)

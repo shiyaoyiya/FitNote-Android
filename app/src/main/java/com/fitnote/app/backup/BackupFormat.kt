@@ -31,7 +31,8 @@ data class ParsedBackup(
 )
 
 object BackupFormat {
-    private val gson = GsonBuilder().setPrettyPrinting().serializeNulls().create()
+    // 紧凑 JSON：备份体积可减少约一半以上，解析结果完全一致，旧版解析器也能正常读取。
+    private val gson = GsonBuilder().serializeNulls().create()
     private val supportedDayKeys = setOf("templates", "actions", "entries", "color", "isRestDay", "session", "restReason")
     private val deprecatedSettingKeys = setOf("autoStartTimer", "heavyTimerDuration", "lightTimerDuration")
     private val defaultStatRanges = linkedMapOf(
@@ -175,8 +176,8 @@ object BackupFormat {
         val anniversaries = data.arr("fitness_annivs").mapIndexedNotNull { index, value ->
             val o = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapIndexedNotNull null
             val title = o.str("title").ifBlank { o.str("name") }
-            val date = o.str("date").ifBlank { o.str("anniversaryDate") }
-            if (title.isBlank() || !Regex("\\d{4}-\\d{2}-\\d{2}").matches(date)) null
+            val date = normalizeAnniversaryDate(o.str("date").ifBlank { o.str("anniversaryDate") })
+            if (title.isBlank() || date == null) null
             else AnniversaryEntity(o.str("id").ifBlank { "n:${hash(title + date)}:$index" }, title, date, o.boolOr("showOnHome", true))
         }
         val settings = data.obj("fitness_day_settings") ?: data.obj("fitness_settings")
@@ -338,7 +339,11 @@ object BackupFormat {
             glassAutoDegrade = true,
             bubbleFill = settings.boolOr("bubbleFill", true),
             liquidGlassEnabled = settings.boolOr("liquidGlassEnabled", false),
-            idleMinutes = idle
+            idleMinutes = idle,
+            autoStartRest = settings.boolOr("fitnoteAutoStartRest", true),
+            chestBackLegRestSeconds = settings.int("fitnoteRestChestBackLeg") ?: 180,
+            shoulderArmRestSeconds = settings.int("fitnoteRestShoulderArm") ?: 120,
+            absRestSeconds = settings.int("fitnoteRestAbs") ?: 60
         )
         val splitValue = settings.valueOrNull("splitPlan")
         if (splitValue != null && !splitValue.isJsonObject) error("fitness_day_settings.splitPlan 格式损坏")
@@ -445,8 +450,10 @@ object BackupFormat {
             val raw = it.asJsonObject
             stable("t:", raw.str("fitnoteId").ifBlank { raw.str("id").ifBlank { "name:${raw.str("name").ifBlank { raw.str("title") }}" } }) == templateId
         }?.asJsonObject ?: return emptyList()
-        val order = o.arr("actionOrder").mapNotNull { it.stringOrNull() }
-            .ifEmpty { o.arr("actions").mapNotNull { it.stringOrNull() } }
+        // 原 uni-app 备份里 actions 才是模板当前选中的动作；actionOrder 可能是历史遗留顺序，
+        // 与 actions 不一致（例如腿腹模板的 actionOrder 是手臂动作）。优先读 actions。
+        val order = o.arr("actions").mapNotNull { it.stringOrNull() }
+            .ifEmpty { o.arr("actionOrder").mapNotNull { it.stringOrNull() } }
             .ifEmpty { o.obj("actionWeights")?.keySet()?.toList().orEmpty() }
         val targets = o.obj("actionSets")
         return order.mapIndexedNotNull { index, name ->
@@ -608,6 +615,10 @@ object BackupFormat {
                 addProperty("idleMinutes", preferences.idleMinutes)
                 addProperty("todayTrainBtnVisible", preferences.showTodayEntry)
                 addProperty("liquidGlassEnabled", preferences.liquidGlassEnabled)
+                addProperty("fitnoteAutoStartRest", preferences.autoStartRest)
+                addProperty("fitnoteRestChestBackLeg", preferences.chestBackLegRestSeconds)
+                addProperty("fitnoteRestShoulderArm", preferences.shoulderArmRestSeconds)
+                addProperty("fitnoteRestAbs", preferences.absRestSeconds)
                 if (plan != null) {
                     val templateMap = templates.associateBy { it.id }
                     val cycleCount = maxOf(
@@ -722,17 +733,23 @@ object BackupFormat {
                     list.sortedBy { it.position }.forEach { entry ->
                         add(JsonObject().apply {
                             addProperty("fitnoteId", entry.id)
-                            addProperty("type", entry.type.lowercase())
-                            addProperty("isPlaceholder", entry.isPlaceholder)
-                            addProperty("createdAt", entry.createdAt)
-                            addProperty("updatedAt", entry.updatedAt)
-                            add("stages", JsonArray().apply {
-                                if (!entry.isPlaceholder) {
+                            if (!entry.type.equals("normal", ignoreCase = true)) {
+                                addProperty("type", entry.type.lowercase())
+                            }
+                            if (entry.isPlaceholder) addProperty("isPlaceholder", true)
+                            if (entry.createdAt != 0L || day.startedAt != null) {
+                                addProperty("createdAt", entry.createdAt)
+                            }
+                            if (entry.updatedAt != 0L || day.lastActiveAt != null) {
+                                addProperty("updatedAt", entry.updatedAt)
+                            }
+                            if (!entry.isPlaceholder) {
+                                add("stages", JsonArray().apply {
                                     stagesByEntry[entry.id].orEmpty().sortedBy { it.position }.forEach { stage ->
                                         add(JsonObject().apply { addProperty("reps", stage.reps); addProperty("weight", stage.weightKg) })
                                     }
-                                }
-                            })
+                                })
+                            }
                         })
                     }
                 })
@@ -765,8 +782,24 @@ object BackupFormat {
         return gson.toJson(root).also { BackupTextSize.requireWithinLimit(it) }
     }
 
+    /** Accepts the original app's anniversary formats: 2024.10.10, 2024/1/5, 2024-10-10, 2024年10月10日. */
+    internal fun normalizeAnniversaryDate(raw: String): String? {
+        val text = raw.trim()
+            .replace('年', '-').replace('月', '-').replace('日', ' ')
+            .replace('.', '-').replace('/', '-')
+            .trim()
+            .trimEnd('-')
+            .trim()
+        val match = Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[\\sT].*)?$").matchEntire(text) ?: return null
+        val year = match.groupValues[1].toIntOrNull() ?: return null
+        val month = match.groupValues[2].toIntOrNull() ?: return null
+        val day = match.groupValues[3].toIntOrNull() ?: return null
+        return runCatching { java.time.LocalDate.of(year, month, day).toString() }.getOrNull()
+    }
+
     private fun normalizeType(raw: String): String = when (raw.lowercase()) {
         "drop", "dropset", "递减" -> "DROP"
+        "increasing", "increase", "递增" -> "INCREASING"
         "pause", "rest_pause", "restpause", "暂停" -> "REST_PAUSE"
         "compound", "超级组", "复合" -> "COMPOUND"
         else -> "NORMAL"

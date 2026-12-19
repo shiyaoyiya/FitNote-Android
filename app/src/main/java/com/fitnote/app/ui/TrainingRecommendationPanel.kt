@@ -1,5 +1,7 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.LocalBottomContentInset
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -95,7 +97,7 @@ fun TrainingRecommendationPanel(
     )
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).padding(bottom = LocalBottomContentInset.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Panel(Modifier.fillMaxWidth().testTag("training-recommendation-result")) {

@@ -1,11 +1,53 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.account.AccountUiState
+import com.fitnote.app.account.SessionState as AccountSessionState
+import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.LiquidGlassGlyphButton
+import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.LiquidGlassToggle
+import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.rememberTopChromeState
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
+
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -15,182 +57,126 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.DialogProperties
+import android.graphics.BitmapFactory
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.currentBackStackEntryAsState
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.data.*
 import com.fitnote.app.domain.AnnualDay
 import com.fitnote.app.domain.AnnualDayKind
 import com.fitnote.app.domain.AnnualMonth
 import com.fitnote.app.domain.AnnualOverviewCalculator
+import com.fitnote.app.domain.BodyProfileRules
+import com.fitnote.app.domain.CalendarDayColor
 import com.fitnote.app.domain.CalendarTrainingOverviewCalculator
+import com.fitnote.app.domain.PlanDayResolution
 import com.fitnote.app.domain.SessionState
+import com.fitnote.app.domain.TrainingPlanRules
 import com.fitnote.app.domain.WeekVolumeSummary
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
+fun stateLabel(state: SessionState): String = when (state) {
+    SessionState.TODO -> "待训练"; SessionState.ACTIVE -> "训练中"; SessionState.COMPLETED -> "已完成"; SessionState.REST -> "休息日"
+}
+
+/** Shared entry rule: a day with a template snapshot (or free-training records) opens the workout
+ *  directly; an empty day opens the template picker first. */
+private fun calendarDayEntryAction(
+    date: String,
+    day: DayEntity?,
+    snapshots: List<DayTemplateEntity>,
+    entries: List<EntryEntity>,
+    onOpenWorkout: () -> Unit,
+    onChooseTemplate: () -> Unit
+) {
+    if (day?.isRestDay == true) return
+    val hasSnapshot = snapshots.any { it.date == date && !it.isAerobic }
+    val hasRecords = entries.any { it.date == date && !it.isPlaceholder }
+    if (hasSnapshot || hasRecords) onOpenWorkout() else onChooseTemplate()
+}
+
+private const val CALENDAR_YEAR_MIN = 1970
+private const val CALENDAR_YEAR_MAX = 2100
+private val CALENDAR_PAGE_COUNT = (CALENDAR_YEAR_MAX - CALENDAR_YEAR_MIN + 1) * 12
+
+private fun monthIndexOf(month: YearMonth): Int =
+    ((month.year - CALENDAR_YEAR_MIN) * 12 + (month.monthValue - 1)).coerceIn(0, CALENDAR_PAGE_COUNT - 1)
+
+private fun monthAt(index: Int): YearMonth =
+    YearMonth.of(CALENDAR_YEAR_MIN + index / 12, index % 12 + 1)
+
+/** Set on the calendar back-stack entry when the yearly page sends the user back to a month. */
+internal const val CALENDAR_TARGET_MONTH_KEY = "calendar_target_month"
+
 @Composable
-fun HomeScreen(vm: FitNoteViewModel, nav: NavController) {
+fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: AccountUiState, dark: Boolean, header: @Composable () -> Unit = {}) {
     val days by vm.days.collectAsStateWithLifecycle()
+    val snapshots by vm.dayTemplates.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
     val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val backup by vm.backupRecords.collectAsStateWithLifecycle()
-    val weights by vm.weights.collectAsStateWithLifecycle()
+    var showMoreMenu by remember { mutableStateOf(false) }
     val todayDate = LocalDate.now()
     val today = todayDate.toString()
-    val day = days.firstOrNull { it.date == today }
-    val resolution = vm.resolve(today, day)
-    val suggestedIndex = vm.suggestedTemplateIndex()
-    val suggested = suggestedIndex?.let { templates.getOrNull(it) }
-    val recommendation = rememberTrainingRecommendation(vm, entries, stages, actions, todayDate)
-    val suggestionTemplate = suggested
-        ?: recommendation.recommendedTemplateId?.let { id -> templates.firstOrNull { it.id == id && it.deletedAt == null } }
-    val suggestionTitle = suggestionTemplate?.name ?: "暂无推荐"
-    val suggestionReason = if (suggested != null) {
-        "分化计划安排了今天的训练，可按该模板开始。"
-    } else {
-        recommendation.reason
-    }
-    val todayEntries = entries.count { it.date == today && !it.isPlaceholder }
-    val startToday = {
-        if (day == null && suggested != null) vm.applyTemplate(today, suggested.id)
-        nav.navigate("workout/$today")
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("今天", today)
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (settings.showTodayEntry) {
-                Panel(Modifier.fillMaxWidth().testTag("home-today-training").clickable { startToday() }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("今日训练", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                        TextButton(
-                            onClick = { vm.updateSettings { it.copy(showTodayEntry = false) } },
-                            modifier = Modifier.testTag("home-hide-today")
-                        ) { Text("关闭显示") }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(day?.let { d ->
-                                if (d.isRestDay) listOf("休息日", d.restReason).filter { it.isNotBlank() }.joinToString(" · ")
-                                else vm.dayTemplates.value.firstOrNull { it.date == d.date }?.let { snap ->
-                                    if (snap.isAerobic) "${snap.name} · ${formatNumber(snap.aerobicMinutes ?: 0.0)} 分钟" else snap.name
-                                } ?: "自由训练"
-                            } ?: suggested?.name ?: "选择一个模板开始",
-                                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text("${stateLabel(resolution.state)} · 已记录 $todayEntries 组", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        FilledTonalButton(onClick = startToday) { Text(if (day == null) "开始" else "继续") }
-                    }
-                }
-            }
-            HomeQuickWeightCard(
-                vm,
-                weights,
-                todayDate,
-                onOpenBody = { nav.navigate("profile-body") }
-            )
-            Panel(Modifier.fillMaxWidth().testTag("home-today-suggestion").clickable { nav.navigate("stats-suggestions") }) {
-                Text("今日建议", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                Text(suggestionTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(suggestionReason, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("由本机训练事实计算，不需要网络。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (suggestionTemplate != null) {
-                    OutlinedButton(
-                        onClick = { nav.navigate("template-preview/${suggestionTemplate.id}") },
-                        modifier = Modifier.testTag("home-suggestion-template")
-                    ) { Text("查看推荐模板") }
-                } else {
-                    OutlinedButton(
-                        onClick = { nav.navigate("training-templates") },
-                        modifier = Modifier.testTag("home-suggestion-manage-templates")
-                    ) { Text("管理训练模板") }
-                }
-            }
-            val upcoming = anniversaries.filter { it.showOnHome }.sortedBy { kotlin.math.abs(ChronoUnit.DAYS.between(todayDate, runCatching { LocalDate.parse(it.date) }.getOrNull() ?: todayDate)) }
-            Text("纪念日", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (upcoming.isEmpty()) {
-                Panel(Modifier.fillMaxWidth().clickable { nav.navigate("profile") }) {
-                    Text("还没有显示在首页的纪念日", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("到“我的”添加或显示纪念日。", color = MaterialTheme.colorScheme.primary)
-                }
-            } else {
-                upcoming.forEach { a ->
-                    val d = runCatching { ChronoUnit.DAYS.between(todayDate, LocalDate.parse(a.date)).toInt() }.getOrDefault(0)
-                    Panel(Modifier.fillMaxWidth().testTag("home-anniversary-${a.id}").clickable { nav.navigate("profile-anniversaries") }) {
-                        Row { Text(a.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold); Text(if (d > 0) "还有 $d 天" else if (d < 0) "已过 ${-d} 天" else "就是今天") }
-                    }
-                }
-            }
-            Text("常用入口", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(
-                    onClick = { nav.navigate("training-templates") },
-                    modifier = Modifier.weight(1f).testTag("home-shortcut-templates")
-                ) { Text("模板管理") }
-                FilledTonalButton(
-                    onClick = { nav.navigate("profile-backup") },
-                    modifier = Modifier.weight(1f).testTag("home-shortcut-backup")
-                ) { Text("备份恢复") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(
-                    onClick = { nav.navigate("stats") },
-                    modifier = Modifier.weight(1f).testTag("home-shortcut-stats")
-                ) { Text("统计概览") }
-                FilledTonalButton(
-                    onClick = { nav.navigate("actions") },
-                    modifier = Modifier.weight(1f).testTag("home-shortcut-actions")
-                ) { Text("动作管理") }
-            }
-            val failed = backup.firstOrNull { !it.success }
-            if (failed != null) {
-                Panel(Modifier.fillMaxWidth()) {
-                    Text("自动备份失败：${failed.error ?: "未知错误"}")
-                    Button(onClick = { vm.retryBackup(failed.sessionKey) }) { Text("重试备份") }
-                }
-            }
-            Spacer(Modifier.height(28.dp))
+    val initialMonth = remember { YearMonth.from(todayDate) }
+    val pagerState = rememberPagerState(initialPage = monthIndexOf(initialMonth), pageCount = { CALENDAR_PAGE_COUNT })
+    val scope = rememberCoroutineScope()
+    val backStackEntry by nav.currentBackStackEntryAsState()
+    val targetMonthFlow = backStackEntry?.savedStateHandle?.getStateFlow<String?>(CALENDAR_TARGET_MONTH_KEY, null)
+    val targetMonth = targetMonthFlow?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(targetMonth) {
+        val parsed = targetMonth?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+        if (parsed != null) {
+            pagerState.scrollToPage(monthIndexOf(parsed))
+            backStackEntry?.savedStateHandle?.remove<String>(CALENDAR_TARGET_MONTH_KEY)
         }
     }
-}
-
-fun stateLabel(state: SessionState): String = when (state) {
-    SessionState.TODO -> "待训练"; SessionState.ACTIVE -> "训练中"; SessionState.COMPLETED -> "已完成"; SessionState.REST -> "休息日"
-}
-
-@Composable
-fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
-    val days by vm.days.collectAsStateWithLifecycle()
-    val snapshots by vm.dayTemplates.collectAsStateWithLifecycle()
-    val entries by vm.entries.collectAsStateWithLifecycle()
-    val stages by vm.stages.collectAsStateWithLifecycle()
-    val actions by vm.actions.collectAsStateWithLifecycle()
-    var yearMode by remember { mutableStateOf(false) }
-    var month by remember { mutableStateOf(YearMonth.now()) }
-    var year by remember { mutableIntStateOf(LocalDate.now().year) }
     var managedDate by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteTrainingDate by remember { mutableStateOf<String?>(null) }
+    var pickerDate by remember { mutableStateOf<String?>(null) }
+    var showQuickWeight by remember { mutableStateOf(false) }
+    var showAddAnniversary by remember { mutableStateOf(false) }
+    var editingAnniversary by remember {
+        mutableStateOf<com.fitnote.app.data.AnniversaryEntity?>(null)
+    }
+    var pendingDeleteAnniversary by remember {
+        mutableStateOf<com.fitnote.app.data.AnniversaryEntity?>(null)
+    }
+    val weights by vm.weights.collectAsStateWithLifecycle()
+    val sheetHost = LocalGlassSheetHost.current
+    val month = monthAt(pagerState.currentPage)
     val trainingOverview = remember(entries, stages, actions, days, snapshots) {
         CalendarTrainingOverviewCalculator.calculate(
             entries = entries,
@@ -198,78 +184,291 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
             actions = actions,
             days = days,
             dayTemplates = snapshots,
-            referenceDate = LocalDate.now()
+            referenceDate = todayDate
         )
     }
-    val moveYear: (Int) -> Unit = { delta -> year = (year + delta).coerceIn(1, 9998) }
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle("训练日历", if (yearMode) "$year 年" else "${month.year} 年 ${month.monthValue} 月", action = {
-            FilterChip(selected = yearMode, onClick = {
-                if (yearMode) {
-                    month = YearMonth.of(year, month.monthValue)
-                    yearMode = false
-                } else {
-                    year = month.year
-                    yearMode = true
-                }
-            }, label = { Text(if (yearMode) "月历" else "全年") })
-        })
-        if (yearMode) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(enabled = year > 1, onClick = { moveYear(-1) }) { Text("上一年") }
-                Text("$year 年", fontWeight = FontWeight.Bold, modifier = Modifier.testTag("annual-year-label"))
-                TextButton(enabled = year < 9998, onClick = { moveYear(1) }) { Text("下一年") }
+
+    val todayDay = days.firstOrNull { it.date == today }
+    val todaySnapshot = snapshots.firstOrNull { it.date == today && !it.isAerobic }
+    // 组间休息计时也是状态源：计时中即使静默也不会把今天判成已完成。
+    val restTimer by vm.timer.collectAsStateWithLifecycle()
+    val todayResolution = restTimer.let { vm.resolve(today, todayDay) }
+    val todayVolume = trainingOverview.dailyVolumeKg[today]
+    val plan by vm.plan.collectAsStateWithLifecycle()
+    val planSlots by vm.planSlots.collectAsStateWithLifecycle()
+    val todayPlan = remember(plan, planSlots, templates, snapshots, days, todayDate) {
+        TrainingPlanRules.resolveDay(
+            plan = plan,
+            slots = planSlots,
+            templates = templates,
+            dayTemplates = snapshots,
+            days = days,
+            date = todayDate
+        )
+    }
+    val todayPlanTraining = todayPlan as? PlanDayResolution.Training
+    val todayPlanRest = todayPlan is PlanDayResolution.Rest
+    val openTemplatePicker = { date: String -> pickerDate = date }
+    val openWorkout = { date: String -> nav.navigate("workout/$date") }
+
+    LaunchedEffect(pickerDate, sheetHost) {
+        val date = pickerDate
+        if (date != null && sheetHost != null) {
+            sheetHost.show(onDismissRequest = { pickerDate = null }) {
+                TemplatePickerSheetContent(
+                    templates = templates.filter { it.deletedAt == null }.sortedBy { it.position },
+                    templateActions = vm.templateActions.collectAsStateWithLifecycle().value,
+                    onPick = { template ->
+                        vm.applyTemplate(date, template.id)
+                        pickerDate = null
+                        sheetHost.hide()
+                        nav.navigate("workout/$date")
+                    },
+                    onOpenSquare = {
+                        pickerDate = null
+                        sheetHost.hide()
+                        nav.navigate("templates") {
+                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true; restoreState = true
+                        }
+                    }
+                )
             }
-            AnnualOverview(
-                year = year,
+        } else if (sheetHost != null) {
+            sheetHost.hide()
+        }
+    }
+
+    val colors = MaterialTheme.colorScheme
+    val pageDark = colors.background.luminance() < 0.5f
+    val density = LocalDensity.current
+    val ambient = LocalSurfaceBackdrop.current
+    val contentBackdrop = rememberLayerBackdrop()
+    val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
+    val chromeState = rememberTopChromeState()
+    val chromeHeight = chromeState.chromeHeight()
+    val bottomInset = LocalBottomContentInset.current
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = chromeHeight + 10.dp, bottom = bottomInset)
+            ) {
+        val rows = remember(month) { (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7 }
+        MonthWeekdayHeader()
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("calendar-month-pager")
+                .height(64.dp * rows + 8.dp * (rows - 1) + 8.dp)
+        ) { page ->
+            val pageMonth = monthAt(page)
+            MonthGrid(
+                month = pageMonth,
                 days = days,
                 snapshots = snapshots,
-                entries = entries,
-                stages = stages,
-                actions = actions,
-                onPickMonth = { month = YearMonth.of(year, it); yearMode = false },
-                onChangeYear = moveYear
+                templates = templates,
+                dailyVolumeKg = trainingOverview.dailyVolumeKg,
+                onPick = { date ->
+                    calendarDayEntryAction(
+                        date = date,
+                        day = days.firstOrNull { it.date == date },
+                        snapshots = snapshots,
+                        entries = entries,
+                        onOpenWorkout = { openWorkout(date) },
+                        onChooseTemplate = { openTemplatePicker(date) }
+                    )
+                },
+                onManage = { date ->
+                    val hasStrengthTemplate = snapshots.any { it.date == date && !it.isAerobic }
+                    val hasTrainingRecords = entries.any { it.date == date && !it.isPlaceholder }
+                    // 已选训练模板 / 已有训练记录的日期：长按删除当天训练记录；
+                    // 空白（或休息 / 有氧）日期才进入日期类型管理。
+                    if (hasStrengthTemplate || hasTrainingRecords) {
+                        pendingDeleteTrainingDate = date
+                    } else {
+                        managedDate = date
+                    }
+                }
             )
-        } else {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { month = month.minusMonths(1) }) { Text("上月") }
-                TextButton(onClick = { month = YearMonth.now() }) { Text("回到本月") }
-                TextButton(onClick = { month = month.plusMonths(1) }) { Text("下月") }
-            }
-            WeekVolumeCard(trainingOverview.currentWeek)
-            val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag("calendar-month-pager")
-                    .pointerInput(month, swipeThreshold) {
-                        var horizontalDrag = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { horizontalDrag = 0f },
-                            onDragCancel = { horizontalDrag = 0f },
-                            onHorizontalDrag = { _, dragAmount -> horizontalDrag += dragAmount },
-                            onDragEnd = {
-                                when {
-                                    horizontalDrag <= -swipeThreshold -> month = month.plusMonths(1)
-                                    horizontalDrag >= swipeThreshold -> month = month.minusMonths(1)
+        }
+            // Today quick-training pill + quick weight-record shortcut (hidden together)
+            if (settings.showTodayEntry) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TodayTrainingButton(
+                        modifier = Modifier.weight(1f).testTag("today-training-button"),
+                        state = todayResolution.state,
+                        templateName = todaySnapshot?.name,
+                        planTemplateName = todayPlanTraining?.templateName,
+                        planIsRest = todayPlanRest,
+                        volumeKg = todayVolume,
+                        isRest = todayDay?.isRestDay == true,
+                        onClick = {
+                            val hasRecords = entries.any { it.date == today && !it.isPlaceholder }
+                            if (todayDay?.isRestDay == true) {
+                                // 休息日不进入训练。
+                            } else if (todaySnapshot != null || hasRecords) {
+                                openWorkout(today)
+                            } else if (todayPlanTraining != null) {
+                                // 已绑定分化计划：直接按计划模板开练，不再让用户手动选一次。
+                                val planTemplateId = todayPlanTraining.templateId
+                                scope.launch {
+                                    vm.applyTemplate(today, planTemplateId).join()
+                                    openWorkout(today)
                                 }
-                                horizontalDrag = 0f
+                            } else {
+                                openTemplatePicker(today)
                             }
+                        },
+                        onLongClick = {
+                            nav.navigate("profile-plan") { launchSingleTop = true }
+                        }
+                    )
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .fitLiquidGlassSurface(
+                                shape = CircleShape,
+                                blurRadius = 4.dp,
+                                refractionHeight = 14.dp,
+                                refractionAmount = 22.dp,
+                                shadowRadius = 10.dp,
+                                shadowOffsetY = 2.dp
+                            )
+                            .clip(CircleShape)
+                            .clickable { showQuickWeight = true }
+                            .testTag("today-body-shortcut")
+                            .semantics { contentDescription = "快捷记录体重" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.material3.Icon(
+                            painter = painterResource(com.fitnote.app.R.drawable.ic_body),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
-            ) {
-                MonthGrid(
-                    month = month,
-                    days = days,
-                    snapshots = snapshots,
-                    dailyVolumeKg = trainingOverview.dailyVolumeKg,
-                    onPick = { date -> nav.navigate("day/$date") },
-                    onManage = { date -> managedDate = date }
-                )
+                }
+            }
+            // Anniversaries below the calendar
+            val upcoming = anniversaries.sortedBy { a ->
+                kotlin.math.abs(ChronoUnit.DAYS.between(todayDate, runCatching { LocalDate.parse(a.date) }.getOrNull() ?: todayDate))
+            }
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (upcoming.isEmpty()) {
+                    Panel(Modifier.fillMaxWidth().clickable { showAddAnniversary = true }) {
+                        Text("还没有纪念日", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("点击添加纪念日。", color = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    upcoming.forEach { a ->
+                        val daysSince = runCatching { ChronoUnit.DAYS.between(LocalDate.parse(a.date), todayDate).toInt() }.getOrDefault(0)
+                        val trailing = when {
+                            daysSince > 0 -> "$daysSince 天"
+                            daysSince < 0 -> "还有 ${-daysSince} 天"
+                            else -> "就是今天"
+                        }
+                        Panel(
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("calendar-anniversary-${a.id}")
+                                .combinedClickable(
+                                    onClick = { editingAnniversary = a },
+                                    onLongClick = { pendingDeleteAnniversary = a }
+                                )
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(a.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                                    Text("纪念日 | ${a.date.replace('-', '.')}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text(trailing, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Text(
+                        "点击纪念日可编辑，长按纪念日可删除。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            }
+        }
+        ProgressiveBlurFade(
+            backdrop = combined,
+            tint = colors.background,
+            tintIntensity = if (pageDark) 0.72f else 0.55f,
+            fromTop = true,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(chromeHeight + 24.dp)
+        )
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            TopChrome(state = chromeState) {
+                header()
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val titleStyle = MaterialTheme.typography.displaySmall
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .testTag("calendar-month-title")
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { nav.navigate("year/${month.year}") { launchSingleTop = true } }
+                    ) {
+                        Text(
+                            "${month.year}",
+                            style = titleStyle,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("calendar-year-entry")
+                        )
+                        Text(
+                            "/${month.monthValue.toString().padStart(2, '0')}",
+                            style = titleStyle,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    // 只在不是本月时出现：点一下就回到今天所在月份。
+                    AnimatedVisibility(
+                        visible = month != YearMonth.from(todayDate),
+                        enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.85f)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            LiquidGlassGlyphButton(
+                                glyph = "今",
+                                contentDescription = "回到今天",
+                                onClick = {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(monthIndexOf(YearMonth.from(LocalDate.now())))
+                                    }
+                                },
+                                modifier = Modifier.testTag("calendar-back-to-today")
+                            )
+                            // 与“更多”隔开一段距离，整体离开右边缘。
+                            Spacer(Modifier.width(32.dp))
+                        }
+                    }
+                    CalendarMoreMenuButton(
+                        accountState = accountState,
+                        onOpen = { showMoreMenu = true }
+                    )
+                }
             }
         }
     }
@@ -282,58 +481,509 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController) {
             onDismiss = { managedDate = null }
         )
     }
+    pendingDeleteTrainingDate?.let { date ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTrainingDate = null },
+            modifier = Modifier.testTag("delete-day-training-dialog"),
+            title = { Text("删除 ${date.replace('-', '.')} 的训练记录？") },
+            text = {
+                Text("将清除当天已选模板、动作安排和全部已录入的组记录，删除后该日期恢复为空白，可重新选择模板或有氧/休息。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteTrainingDate = null
+                        vm.clearDayTraining(date)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm-delete-day-training")
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteTrainingDate = null },
+                    modifier = Modifier.testTag("cancel-delete-day-training")
+                ) { Text("取消") }
+            }
+        )
+    }
+    if (showMoreMenu) {
+        CalendarMoreMenuDialog(
+            accountState = accountState,
+            dark = dark,
+            settings = settings,
+            onDismiss = { showMoreMenu = false },
+            onNavigate = { route ->
+                showMoreMenu = false
+                nav.navigate(route) { launchSingleTop = true }
+            },
+            onAddAnniversary = {
+                showMoreMenu = false
+                showAddAnniversary = true
+            },
+            onUpdateSettings = { transform -> vm.updateSettings(transform) }
+        )
+    }
+    if (showQuickWeight) {
+        GlassDialog(visible = true, onDismissRequest = { showQuickWeight = false }) {
+            QuickWeightDialogContent(
+                vm = vm,
+                weights = weights,
+                today = todayDate,
+                onDismiss = { showQuickWeight = false },
+                onOpenBodyData = {
+                    showQuickWeight = false
+                    nav.navigate("profile-body")
+                }
+            )
+        }
+    }
+    if (showAddAnniversary) {
+        GlassDialog(visible = true, onDismissRequest = { showAddAnniversary = false }) {
+            AddAnniversaryDialogContent(
+                vm = vm,
+                editing = null,
+                onDismiss = { showAddAnniversary = false }
+            )
+        }
+    }
+    editingAnniversary?.let { editing ->
+        GlassDialog(visible = true, onDismissRequest = { editingAnniversary = null }) {
+            AddAnniversaryDialogContent(
+                vm = vm,
+                editing = editing,
+                onDismiss = { editingAnniversary = null }
+            )
+        }
+    }
+    pendingDeleteAnniversary?.let { target ->
+        AnniversaryDeleteConfirmDialog(
+            title = target.title,
+            onDismiss = { pendingDeleteAnniversary = null },
+            onConfirm = {
+                pendingDeleteAnniversary = null
+                vm.deleteAnniversary(target.id)
+            }
+        )
+    }
 }
 
+private fun accountAvatarBytes(accountState: AccountUiState): ByteArray? =
+    accountState.profile?.avatarBytes
+
 @Composable
-private fun WeekVolumeCard(summary: WeekVolumeSummary) {
-    val differenceColor = when {
-        summary.differenceKg > 0 -> MaterialTheme.colorScheme.primary
-        summary.differenceKg < 0 -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+private fun AccountAvatar(
+    bytes: ByteArray?,
+    fallbackText: String,
+    size: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    val bitmap = remember(bytes) {
+        bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
     }
-    val signedDifference = when {
-        summary.differenceKg > 0 -> "+${formatNumber(summary.differenceKg)} kg"
-        else -> "${formatNumber(summary.differenceKg)} kg"
-    }
-    val percent = summary.percentChange?.let { value ->
-        val signed = if (value > 0) "+${formatNumber(value)}%" else "${formatNumber(value)}%"
-        "（$signed）"
-    }.orEmpty()
-    Panel(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .testTag("weekly-volume-card")
+    Box(
+        modifier.clip(CircleShape),
+        contentAlignment = Alignment.Center
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("本周容量", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        when {
+            bitmap != null -> Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            fallbackText.isNotBlank() -> Box(
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = .22f)),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    "${formatNumber(summary.currentWeekKg)} kg",
-                    modifier = Modifier.testTag("weekly-current-volume"),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    fallbackText.trim().take(1).uppercase(),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
                 )
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    "上周 ${formatNumber(summary.previousWeekKg)} kg",
-                    modifier = Modifier.testTag("weekly-previous-volume"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "较上周 $signedDifference$percent",
-                    modifier = Modifier.testTag("weekly-volume-change"),
-                    color = differenceColor,
-                    fontWeight = FontWeight.SemiBold
+            else -> Box(
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = .18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.material3.Icon(
+                    painter = painterResource(com.fitnote.app.R.drawable.ic_person),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(size * 0.62f)
                 )
             }
         }
-        Text(
-            "${summary.start} 至 ${summary.endExclusive.minusDays(1)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+/** 日历右上角：未登录显示竖向三点，已登录显示用户头像；点击打开更多菜单。 */
+@Composable
+private fun CalendarMoreMenuButton(
+    accountState: AccountUiState,
+    onOpen: () -> Unit
+) {
+    val authenticated = accountState.session as? AccountSessionState.Authenticated
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .then(
+                if (authenticated != null) Modifier
+                    .border(1.5.dp, colors.primary.copy(alpha = .55f), CircleShape)
+                else Modifier
+                    .background(colors.surfaceVariant.copy(alpha = .45f))
+                    .border(1.dp, colors.outlineVariant.copy(alpha = .55f), CircleShape)
+            )
+            .clickable(onClick = onOpen)
+            .testTag("calendar-more-menu")
+            .semantics { contentDescription = "更多菜单" },
+        contentAlignment = Alignment.Center
+    ) {
+        if (authenticated != null) {
+            val fallback = accountState.profile?.profile?.displayName
+                ?.takeIf { it.isNotBlank() }
+                ?: authenticated.session.user.nickname.ifBlank { authenticated.session.user.username }
+            AccountAvatar(
+                bytes = accountAvatarBytes(accountState),
+                fallbackText = fallback,
+                size = 42.dp,
+                modifier = Modifier.size(42.dp)
+            )
+        } else {
+            androidx.compose.material3.Icon(
+                painter = painterResource(com.fitnote.app.R.drawable.ic_more_vertical),
+                contentDescription = null,
+                tint = colors.onBackground,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CalendarMoreMenuDialog(
+    accountState: AccountUiState,
+    dark: Boolean,
+    settings: ThemeSettings,
+    onDismiss: () -> Unit,
+    onNavigate: (String) -> Unit,
+    onAddAnniversary: () -> Unit,
+    onUpdateSettings: ((ThemeSettings) -> ThemeSettings) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val accountShape = RoundedCornerShape(20.dp)
+    // 内容自然高度约 710dp；上限压到约 606dp（比内容再矮约 100dp），超出部分在弹窗内滚动。
+    GlassDialog(visible = true, onDismissRequest = onDismiss, maxHeightReduction = 260.dp) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 10.dp)
+                .testTag("calendar-more-menu-sheet")
+        ) {
+            // 账号卡片
+            val authenticated = accountState.session as? AccountSessionState.Authenticated
+            val displayName = accountState.profile?.profile?.displayName?.takeIf { it.isNotBlank() }
+                ?: authenticated?.session?.user?.nickname?.takeIf { it.isNotBlank() }
+                ?: authenticated?.session?.user?.username
+            val subtitle = if (authenticated != null) {
+                "云端已同步 · ID ${authenticated.session.user.id ?: "-"}"
+            } else {
+                "点击登录或连接云端账号"
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .fitLiquidGlassSurface(
+                        shape = accountShape,
+                        blurRadius = 3.dp,
+                        refractionHeight = 14.dp,
+                        refractionAmount = 22.dp,
+                        surfaceColor = colors.primary.copy(alpha = 0.08f),
+                        shadowEnabled = false
+                    )
+                    .clip(accountShape)
+                    .clickable { onNavigate("account") }
+                    .padding(horizontal = 14.dp, vertical = 15.dp)
+                    .testTag("menu-account-card"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountAvatar(
+                    bytes = if (authenticated != null) accountAvatarBytes(accountState) else null,
+                    fallbackText = displayName.orEmpty(),
+                    size = 48.dp,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        displayName?.takeIf { it.isNotBlank() } ?: "未登录",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                androidx.compose.material3.Icon(
+                    painter = painterResource(com.fitnote.app.R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            HorizontalDivider(
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.primary.copy(alpha = 0.18f)
+            )
+            MenuSectionLabel("通知与反馈")
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_announcement, "系统公告", "最新动态") { onNavigate("announcements") }
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_reminder, "我的通知", "驳回 / 下架") { onNavigate("notifications") }
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_feedback, "反馈与建议", "提交 Issue") { onNavigate("feedback") }
+
+            MenuSectionLabel("身体数据")
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_scale, "身体数据", "体重 / TDEE 记录") { onNavigate("profile-body") }
+
+            MenuSectionLabel("训练与计划")
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_calendar, "分化计划", "按天数 / 按周安排") { onNavigate("profile-plan") }
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_tune, "训练偏好与导出", "休息 · 输入顺序 · CSV") { onNavigate("profile-settings") }
+
+            MenuSectionLabel("显示与偏好")
+            MoreMenuRow(
+                com.fitnote.app.R.drawable.ic_sun,
+                if (dark) "切换浅色模式" else "切换深色模式",
+                null
+            ) { onUpdateSettings { it.copy(themeMode = if (dark) "light" else "dark") } }
+            MoreMenuRow(
+                com.fitnote.app.R.drawable.ic_eye,
+                if (settings.showTodayEntry) "隐藏快捷训练按钮" else "显示快捷训练按钮",
+                null
+            ) { onUpdateSettings { it.copy(showTodayEntry = !settings.showTodayEntry) } }
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_edit, "添加纪念日", null) { onAddAnniversary() }
+            MoreMenuRow(com.fitnote.app.R.drawable.ic_book, "阅读说明 / 新手指引", null) { onNavigate("guide") }
+        }
+    }
+}
+
+@Composable
+private fun MenuSectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
+    )
+}
+
+@Composable
+private fun MoreMenuRow(iconRes: Int, title: String, trailing: String?, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            // 每行上下各收 2dp（10 行共 40dp），让更多弹窗真正变矮，而不是被行高撑满。
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        androidx.compose.material3.Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = colors.onSurface.copy(alpha = .88f),
+            modifier = Modifier.size(22.dp)
         )
+        Spacer(Modifier.width(14.dp))
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+        if (trailing != null) {
+            Text(trailing, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant.copy(alpha = .75f))
+        }
+    }
+}
+
+@Composable
+private fun TodayTrainingButton(
+    state: SessionState,
+    templateName: String?,
+    planTemplateName: String?,
+    planIsRest: Boolean,
+    volumeKg: Double?,
+    isRest: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val hasChosenTemplate = !templateName.isNullOrBlank()
+    val planName = planTemplateName?.takeIf { it.isNotBlank() }
+    val displayName = when {
+        hasChosenTemplate -> templateName
+        planName != null -> planName
+        else -> null
+    }
+    // 三种状态只由 SessionState 决定，避免“上面写训练中、下面写待开始”这种前后矛盾。
+    val completed = state == SessionState.COMPLETED && !isRest
+    val active = state == SessionState.ACTIVE && !isRest
+    val accent: Color? = when {
+        isRest -> null
+        completed -> Color(0xFF2FAE82)
+        else -> colors.primary
+    }
+    val statusText = when {
+        isRest -> "休息日"
+        completed -> if (volumeKg != null && volumeKg > 0) "已完成 · ${formatNumber(volumeKg / 1000.0)} t" else "已完成"
+        active -> "训练中"
+        displayName != null -> if (hasChosenTemplate) "待开始 · 点击开始训练" else "待开始 · 分化计划"
+        planIsRest -> "分化计划 · 今日休息"
+        else -> "待开始 · 点击选择模板"
+    }
+    val titleText = when {
+        isRest -> "今日休息"
+        displayName != null -> displayName
+        planIsRest -> "今日计划休息"
+        else -> "选择模板开始训练"
+    }
+    val onTint = if (accent != null) Color.White else colors.onSurface
+    val subTint = onTint.copy(alpha = .84f)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f, visibilityThreshold = 0.001f),
+        label = "todayTrainingPressScale"
+    )
+    val shape = RoundedCornerShape(29.dp)
+    Row(
+        modifier
+            .height(58.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            // 液态玻璃：vibrancy → 模糊 → 透镜折射 + 高光描边，主色用 Hue 混合叠出蓝玻璃质感。
+            .fitLiquidGlassSurface(
+                shape = shape,
+                blurRadius = 5.dp,
+                refractionHeight = 20.dp,
+                refractionAmount = 34.dp,
+                depthEffect = true,
+                chromaticAberration = accent != null,
+                tint = accent,
+                surfaceColor = if (dark) Color(0xFF121212).copy(alpha = 0.38f) else Color(0xFFFAFAFA).copy(alpha = 0.44f),
+                shadowRadius = 14.dp,
+                shadowOffsetY = 4.dp,
+                fallbackColor = accent ?: colors.surfaceVariant
+            )
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onLongClickLabel = "编辑分化计划",
+                onLongClick = onLongClick,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(32.dp).background(onTint.copy(alpha = if (accent != null) .22f else .10f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (completed) {
+                androidx.compose.material3.Icon(
+                    painter = painterResource(com.fitnote.app.R.drawable.ic_check),
+                    contentDescription = null,
+                    tint = onTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            } else if (active) {
+                // 进行中：小圆点呼吸 + 外圈扩散脉冲，保持当前蓝色玻璃底不变。
+                val pulse = rememberInfiniteTransition(label = "todayTrainingActivePulse")
+                val ringScale by pulse.animateFloat(
+                    initialValue = 0.8f,
+                    targetValue = 2.1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "todayTrainingRingScale"
+                )
+                val ringAlpha by pulse.animateFloat(
+                    initialValue = 0.7f,
+                    targetValue = 0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "todayTrainingRingAlpha"
+                )
+                val dotPulse by pulse.animateFloat(
+                    initialValue = 0.72f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "todayTrainingDotPulse"
+                )
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .graphicsLayer {
+                            scaleX = ringScale
+                            scaleY = ringScale
+                            alpha = ringAlpha
+                        }
+                        .border(1.5.dp, onTint, CircleShape)
+                )
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .graphicsLayer { alpha = dotPulse }
+                        .background(onTint, CircleShape)
+                )
+            } else {
+                Box(Modifier.size(10.dp).background(onTint.copy(alpha = .9f), CircleShape))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                statusText,
+                color = subTint,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1
+            )
+            Text(
+                titleText,
+                color = onTint,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text("›", color = onTint.copy(alpha = .85f), style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable
+private fun MonthWeekdayHeader() {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)
+    ) {
+        listOf("日", "一", "二", "三", "四", "五", "六").forEach {
+            Text(it, Modifier.weight(1f), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -342,17 +992,17 @@ private fun MonthGrid(
     month: YearMonth,
     days: List<DayEntity>,
     snapshots: List<DayTemplateEntity>,
+    templates: List<TemplateEntity>,
     dailyVolumeKg: Map<String, Double>,
     onPick: (String) -> Unit,
     onManage: (String) -> Unit
 ) {
     val map = days.associateBy { it.date }
     val snapMap = snapshots.groupBy { it.date }
-    val firstOffset = month.atDay(1).dayOfWeek.value - 1
+    val firstOffset = month.atDay(1).dayOfWeek.value % 7 // Sunday-first, like the system calendar
     val total = firstOffset + month.lengthOfMonth()
     val rows = (total + 6) / 7
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth()) { listOf("一", "二", "三", "四", "五", "六", "日").forEach { Text(it, Modifier.weight(1f), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
         repeat(rows) { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 repeat(7) { col ->
@@ -367,19 +1017,19 @@ private fun MonthGrid(
                         val isRest = fact?.isRestDay == true
                         val volume = dailyVolumeKg[date.toString()]?.takeUnless { isRest }
                         val volumeText = volume?.let { "${formatNumber(it)}kg" }
+                        val resolvedColorHex = CalendarDayColor.resolve(fact, dateSnapshots, templates)
                         val color = when {
                             isRest -> colorFromHex(fact.color, MaterialTheme.colorScheme.tertiary)
-                            strength != null -> colorFromHex(strength.color)
-                            aerobic != null -> colorFromHex(aerobic.color)
-                            fact != null -> colorFromHex(fact.color)
+                            resolvedColorHex.isNotBlank() -> colorFromHex(resolvedColorHex)
                             else -> MaterialTheme.colorScheme.surfaceVariant
                         }
+                        val orderedSnapshots = dateSnapshots.sortedWith(
+                            compareBy<DayTemplateEntity> { it.position }.thenBy { it.id }
+                        )
+                        val templateName = orderedSnapshots.lastOrNull()?.name.orEmpty()
                         val label = when {
                             isRest -> "休"
-                            strength != null && aerobic != null -> "力+有"
-                            strength != null -> strength.name.take(3)
-                            aerobic != null -> "有·${aerobic.name.take(2)}"
-                            else -> ""
+                            else -> templateName
                         }
                         val description = when {
                             isRest -> listOf(
@@ -395,51 +1045,62 @@ private fun MonthGrid(
                             fact != null -> "有记录"
                             else -> "没有记录"
                         }
+                        val hasFacts = fact != null || dateSnapshots.isNotEmpty()
+                        val isToday = date == LocalDate.now()
                         Surface(
                             Modifier.weight(1f).height(64.dp)
                                 .testTag("calendar-day-$date")
-                                .semantics { contentDescription = "$date $description" }
+                                .semantics { contentDescription = "$date $description" + if (isToday) " 今天" else "" }
                                 .combinedClickable(
                                     onClick = { onPick(date.toString()) },
                                     onLongClick = { onManage(date.toString()) }
                                 ),
                             shape = RoundedCornerShape(15.dp),
-                            color = color.copy(alpha = if (fact != null || dateSnapshots.isNotEmpty()) .30f else .62f),
-                            tonalElevation = if (date == LocalDate.now()) 4.dp else 0.dp
+                            color = if (hasFacts) color.copy(alpha = .50f) else Color.Transparent,
+                            tonalElevation = if (isToday) 4.dp else 0.dp,
+                            border = if (isToday) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
                         ) {
-                            Column(Modifier.padding(horizontal = 3.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(
+                                Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                if (volumeText != null) {
                                     Text(
-                                        dayNumber.toString(),
-                                        fontSize = 13.sp,
-                                        fontWeight = if (date == LocalDate.now()) FontWeight.Bold else FontWeight.Normal
+                                        volumeText.removeSuffix("kg"),
+                                        modifier = Modifier.testTag("calendar-volume-${date}"),
+                                        fontSize = 8.sp,
+                                        lineHeight = 10.sp,
+                                        maxLines = 1,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .82f)
                                     )
-                                    Spacer(Modifier.weight(1f))
-                                    if (strength != null && aerobic != null) {
-                                        Box(
-                                            Modifier.size(5.dp).background(
-                                                colorFromHex(aerobic.color, MaterialTheme.colorScheme.primary),
-                                                CircleShape
-                                            )
-                                        )
-                                    }
                                 }
+                                Text(
+                                    dayNumber.toString(),
+                                    fontSize = if (hasFacts) 17.sp else 15.sp,
+                                    lineHeight = if (hasFacts) 19.sp else 17.sp,
+                                    fontWeight = if (hasFacts || isToday) FontWeight.Bold else FontWeight.Normal,
+                                    color = when {
+                                        isToday && !hasFacts -> MaterialTheme.colorScheme.primary
+                                        hasFacts -> MaterialTheme.colorScheme.onSurface
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
                                 if (label.isNotBlank()) {
                                     Text(
                                         label,
+                                        modifier = Modifier.fillMaxWidth(),
                                         fontSize = 9.sp,
-                                        maxLines = 1,
-                                        color = if (isRest) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
+                                        lineHeight = 10.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        color = if (isRest) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = .9f)
                                     )
                                 }
-                                if (volumeText != null) {
-                                    Text(
-                                        volumeText,
-                                        modifier = Modifier.testTag("calendar-volume-${date}"),
-                                        fontSize = 8.sp,
-                                        maxLines = 1,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                if (strength != null && aerobic != null) {
+                                    val aerobicHex = CalendarDayColor.resolveTemplate(aerobic, templates)
+                                    Box(Modifier.size(4.dp).background(colorFromHex(aerobicHex, MaterialTheme.colorScheme.primary), CircleShape))
                                 }
                             }
                         }
@@ -449,7 +1110,7 @@ private fun MonthGrid(
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            "“休”表示休息日，“有”表示有氧，“力+有”表示力量和有氧同日；长按日期可设置休息或有氧，二者都不计入力量容量或有效组。",
+            "日期格下方为当天选中的模板名；“休”表示休息日；长按已选模板的日期可删除当天训练记录，长按空白日期可设置休息或有氧。",
             Modifier.padding(horizontal = 4.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
@@ -487,46 +1148,44 @@ private fun DayTypeDialog(
         if (result is DayTypeResult.Rejected) error = result.message
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().testTag("day-type-dialog"),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp)
+                .testTag("day-type-dialog"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("管理日期类型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(date, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = onDismiss) { Text("关闭") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("管理日期类型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(date, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = mode == "rest",
-                        onClick = {
-                            mode = "rest"
-                            color = day?.takeIf { it.isRestDay }?.color?.takeIf { it.isNotBlank() } ?: "#F59E42"
-                            error = null
-                        },
-                        label = { Text("休息日") },
-                        modifier = Modifier.testTag("day-type-choose-rest")
-                    )
-                    FilterChip(
-                        selected = mode == "aerobic",
-                        onClick = {
-                            mode = "aerobic"
-                            color = aerobic?.color ?: "#378BFF"
-                            error = null
-                        },
-                        label = { Text("有氧") },
-                        modifier = Modifier.testTag("day-type-choose-aerobic")
-                    )
-                }
+                LiquidGlassButton(text = "关闭", onClick = onDismiss, compact = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LiquidGlassFilterChip(
+                    selected = mode == "rest",
+                    onClick = {
+                        mode = "rest"
+                        color = day?.takeIf { it.isRestDay }?.color?.takeIf { it.isNotBlank() } ?: "#F59E42"
+                        error = null
+                    },
+                    label = "休息日",
+                    modifier = Modifier.testTag("day-type-choose-rest")
+                )
+                LiquidGlassFilterChip(
+                    selected = mode == "aerobic",
+                    onClick = {
+                        mode = "aerobic"
+                        color = aerobic?.color ?: "#378BFF"
+                        error = null
+                    },
+                    label = "有氧",
+                    modifier = Modifier.testTag("day-type-choose-aerobic")
+                )
+            }
                 if (mode == "rest") {
                     OutlinedTextField(
                         value = restReason,
@@ -587,7 +1246,8 @@ private fun DayTypeDialog(
                     Text(it, modifier = Modifier.testTag("day-type-error"), color = MaterialTheme.colorScheme.error)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    LiquidGlassButton(
+                        text = if (mode == "rest") "保存休息日" else "保存有氧",
                         onClick = {
                             if (mode == "rest") {
                                 vm.saveRestDay(date, restReason, color, closeWith)
@@ -600,247 +1260,254 @@ private fun DayTypeDialog(
                                 }
                             }
                         },
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.testTag(if (mode == "rest") "day-type-save-rest" else "day-type-save-aerobic")
-                    ) {
-                        Text(if (mode == "rest") "保存休息日" else "保存有氧")
-                    }
-                    OutlinedButton(
+                    )
+                    LiquidGlassButton(
+                        text = "取消日期类型",
                         onClick = { vm.clearDayType(date, closeWith) },
                         enabled = hasType,
                         modifier = Modifier.testTag("day-type-clear")
-                    ) {
-                        Text("取消日期类型")
-                    }
+                    )
                 }
+        }
+    }
+}
+private fun calendarWeightText(value: Double): String =
+    java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+
+private fun parseAnniversaryInput(raw: String): LocalDate? {
+    val cleaned = raw.trim()
+        .replace('年', '-')
+        .replace('月', '-')
+        .replace("日", "")
+        .replace('.', '-')
+        .replace('/', '-')
+    val parts = cleaned.split('-').map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.size != 3) return null
+    val year = parts[0].toIntOrNull() ?: return null
+    val month = parts[1].toIntOrNull() ?: return null
+    val day = parts[2].toIntOrNull() ?: return null
+    return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+}
+
+@Composable
+private fun QuickWeightDialogContent(
+    vm: FitNoteViewModel,
+    weights: List<WeightRecordEntity>,
+    today: LocalDate,
+    onDismiss: () -> Unit,
+    onOpenBodyData: () -> Unit
+) {
+    val todayKey = today.toString()
+    val todayRecord = weights.firstOrNull { it.date == todayKey }
+    var value by remember(todayKey) {
+        mutableStateOf(todayRecord?.weightKg?.let(::calendarWeightText).orEmpty())
+    }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+            .testTag("quick-weight-dialog"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("快捷记录体重", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    todayRecord?.let { "今日已记录 ${calendarWeightText(it.weightKg)} kg" } ?: "今天尚未记录体重",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("quick-weight-today")
+                )
             }
+            LiquidGlassButton(text = "关闭", onClick = onDismiss, compact = true)
+        }
+        OutlinedTextField(
+            value = value,
+            onValueChange = {
+                value = it
+                error = null
+            },
+            modifier = Modifier.fillMaxWidth().testTag("quick-weight-value"),
+            label = { Text("今日体重 kg") },
+            singleLine = true
+        )
+        if (error != null) {
+            Text(
+                error!!,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("quick-weight-error")
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LiquidGlassButton(
+                text = if (todayRecord != null) "覆盖今日记录" else "记录体重",
+                onClick = {
+                    val parsed = value.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() } ?: Double.NaN
+                    val errors = BodyProfileRules.validateWeight(todayKey, parsed, today)
+                    error = errors.firstOrNull()?.message
+                    if (errors.isEmpty()) {
+                        vm.recordWeight(todayKey, parsed)
+                        onDismiss()
+                    }
+                },
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).testTag("quick-weight-save")
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "记录后同步到身体数据页；再次记录会覆盖今天的体重。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onOpenBodyData,
+                modifier = Modifier.testTag("quick-weight-open-body")
+            ) { Text("身体数据 ›", style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
 
 @Composable
-private fun AnnualOverview(
-    year: Int,
-    days: List<DayEntity>,
-    snapshots: List<DayTemplateEntity>,
-    entries: List<EntryEntity>,
-    stages: List<StageEntity>,
-    actions: List<ActionEntity>,
-    onPickMonth: (Int) -> Unit,
-    onChangeYear: (Int) -> Unit
+private fun AddAnniversaryDialogContent(
+    vm: FitNoteViewModel,
+    editing: com.fitnote.app.data.AnniversaryEntity?,
+    onDismiss: () -> Unit
 ) {
-    val overview = remember(year, days, snapshots, entries, stages, actions) {
-        AnnualOverviewCalculator.calculate(year, days, snapshots, entries, stages, actions)
-    }
-    val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
+    val key = editing?.id
+    var title by remember(key) { mutableStateOf(editing?.title.orEmpty()) }
+    var dateText by remember(key) { mutableStateOf(editing?.date ?: LocalDate.now().toString()) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+
     Column(
         Modifier
-            .fillMaxSize()
-            .testTag("annual-overview")
-            .pointerInput(year, swipeThreshold) {
-                var horizontalDrag = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { horizontalDrag = 0f },
-                    onHorizontalDrag = { _, dragAmount -> horizontalDrag += dragAmount },
-                    onDragCancel = { horizontalDrag = 0f },
-                    onDragEnd = {
-                        if (abs(horizontalDrag) >= swipeThreshold) {
-                            // A left swipe advances to the next year; a right swipe visits earlier years.
-                            onChangeYear(if (horizontalDrag < 0f) 1 else -1)
-                        }
-                        horizontalDrag = 0f
-                    }
-                )
-            }
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(20.dp)
+            .testTag(if (editing != null) "edit-anniversary-dialog" else "add-anniversary-dialog"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "全年共训练 ${overview.totalTrainingDays} 天",
-            modifier = Modifier.testTag("annual-training-total"),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        val bothNote = if (overview.daysWithBoth > 0) "，其中 ${overview.daysWithBoth} 天同时有力量和氧" else ""
-        Text(
-            "力量 ${overview.strengthDays} 天 · 有氧 ${overview.aerobicDays} 天 · 休息 ${overview.restDays} 天$bothNote",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-        repeat(4) { overviewRow ->
-            Row(
-                Modifier.fillMaxWidth().testTag("annual-overview-row-$overviewRow"),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                repeat(3) { column ->
-                    val month = overview.months[overviewRow * 3 + column]
-                    AnnualMonthCard(
-                        month = month,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onPickMonth(month.month) }
-                    )
-                }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (editing != null) "编辑纪念日" else "添加纪念日",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            LiquidGlassButton(text = "关闭", onClick = onDismiss, compact = true)
         }
-        AnnualLegend()
+        OutlinedTextField(
+            value = title,
+            onValueChange = {
+                title = it
+                error = null
+            },
+            modifier = Modifier.fillMaxWidth().testTag("add-anniversary-title"),
+            label = { Text("纪念日标题") },
+            placeholder = { Text("例如：第一次进健身房") },
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = dateText,
+            onValueChange = {
+                dateText = it
+                error = null
+            },
+            modifier = Modifier.fillMaxWidth().testTag("add-anniversary-date"),
+            label = { Text("日期（含年份）") },
+            placeholder = { Text("2024-10-10") },
+            singleLine = true
+        )
+        if (error != null) {
+            Text(
+                error!!,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("add-anniversary-error")
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LiquidGlassButton(
+                text = if (editing != null) "保存修改" else "保存纪念日",
+                onClick = {
+                    val trimmed = title.trim()
+                    val parsed = parseAnniversaryInput(dateText)
+                    error = when {
+                        trimmed.isEmpty() -> "请填写纪念日标题"
+                        parsed == null -> "请输入有效日期，例如 2024-10-10"
+                        else -> null
+                    }
+                    if (error == null && parsed != null) {
+                        vm.saveAnniversary(editing?.id, trimmed, parsed.toString(), true)
+                        onDismiss()
+                    }
+                },
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).testTag("add-anniversary-save")
+            )
+        }
         Text(
-            if (overview.totalTrainingDays == 0 && overview.restDays == 0) {
-                "$year 年没有训练或休息记录；空白日期不表示训练。"
+            if (editing != null) {
+                "修改会同步到日历首页；长按日历上的纪念日可删除。"
             } else {
-                "实心圆角格为力量训练，圆形格为有氧，空心格为休息日；颜色保留当天模板或休息色。空白不代表训练。"
+                "保存后会直接显示在日历首页；点击可再次编辑，长按可删除。"
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
-        Text(
-            "左右滑动可切换相邻年份；也可用上方按钮。点月份可回到该月查看每日训练。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-        Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun AnnualMonthCard(
-    month: AnnualMonth,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+internal fun AnniversaryDeleteConfirmDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
 ) {
-    val days = month.cells.filterNotNull()
-    val strength = days.count { it.kind == AnnualDayKind.STRENGTH || it.kind == AnnualDayKind.STRENGTH_AND_AEROBIC }
-    val aerobic = days.count { it.kind == AnnualDayKind.AEROBIC || it.kind == AnnualDayKind.STRENGTH_AND_AEROBIC }
-    val rest = days.count { it.kind == AnnualDayKind.REST }
-    val description = "${month.month}月，力量 $strength 天，有氧 $aerobic 天，休息 $rest 天，点击查看该月"
-    Surface(
-        modifier = modifier
-            .testTag("annual-month-${month.month}")
-            .semantics { contentDescription = description }
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f),
-        tonalElevation = 1.dp
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
+    val colors = MaterialTheme.colorScheme
+    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().testTag("delete-anniversary-dialog").padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("删除纪念日？", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "${month.month}月",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
+                "“$title”将从日历首页移除，删除后无法恢复。",
+                color = colors.onSurfaceVariant
             )
-            Row(Modifier.fillMaxWidth()) {
-                listOf("日", "一", "二", "三", "四", "五", "六").forEach { weekday ->
-                    Text(
-                        weekday,
-                        Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        fontSize = 7.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            }
-            month.cells.chunked(7).forEach { week ->
-                Row(Modifier.fillMaxWidth()) {
-                    week.forEach { day ->
-                        AnnualDayCell(
-                            day = day,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnnualDayCell(day: AnnualDay?, modifier: Modifier = Modifier) {
-    if (day == null) {
-        Box(modifier.height(16.dp))
-        return
-    }
-    val scheme = MaterialTheme.colorScheme
-    val aerobicColor = day.secondaryColorHex.takeIf { it.isNotBlank() }
-        ?.let { colorFromHex(it, scheme.primary) } ?: scheme.primary
-    val fill = when (day.kind) {
-        AnnualDayKind.STRENGTH, AnnualDayKind.STRENGTH_AND_AEROBIC ->
-            day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.primary) } ?: scheme.primary
-        AnnualDayKind.AEROBIC ->
-            day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.primary) } ?: scheme.primary
-        AnnualDayKind.REST, AnnualDayKind.EMPTY -> null
-    }
-    val shape = if (day.kind == AnnualDayKind.AEROBIC) CircleShape else RoundedCornerShape(3.dp)
-    val restColor = day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.tertiary) }
-        ?: scheme.tertiary
-    val textColor = when (day.kind) {
-        AnnualDayKind.STRENGTH, AnnualDayKind.AEROBIC, AnnualDayKind.STRENGTH_AND_AEROBIC ->
-            if ((fill ?: scheme.primary).luminance() > .52f) Color(0xFF172033) else Color.White
-        AnnualDayKind.REST -> scheme.onSurface
-        AnnualDayKind.EMPTY -> scheme.onSurfaceVariant.copy(alpha = .55f)
-    }
-    Box(
-        modifier = modifier
-            .padding(1.dp)
-            .height(16.dp)
-            .then(
-                when (day.kind) {
-                    AnnualDayKind.REST -> Modifier
-                        .background(restColor.copy(alpha = .12f), RoundedCornerShape(3.dp))
-                        .border(1.dp, restColor, RoundedCornerShape(3.dp))
-                    AnnualDayKind.EMPTY -> Modifier
-                    else -> Modifier.clip(shape).background(fill ?: scheme.primary)
-                }
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(day.date.dayOfMonth.toString(), fontSize = 7.sp, lineHeight = 7.sp, color = textColor, maxLines = 1)
-        if (day.kind == AnnualDayKind.STRENGTH_AND_AEROBIC) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .size(3.dp)
-                    .background(aerobicColor, CircleShape)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AnnualLegend() {
-    val strengthColor = MaterialTheme.colorScheme.primary
-    val restColor = MaterialTheme.colorScheme.tertiary
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).background(strengthColor, RoundedCornerShape(2.dp)))
-                Spacer(Modifier.width(4.dp))
-                Text("力量", style = MaterialTheme.typography.labelSmall)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                Spacer(Modifier.width(4.dp))
-                Text("有氧", style = MaterialTheme.typography.labelSmall)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).border(1.dp, restColor, RoundedCornerShape(2.dp)))
-                Spacer(Modifier.width(4.dp))
-                Text("休息", style = MaterialTheme.typography.labelSmall)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(10.dp).background(strengthColor, RoundedCornerShape(2.dp)),
-                    contentAlignment = Alignment.TopEnd
-                ) {
-                    Box(Modifier.size(3.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                }
-                Spacer(Modifier.width(4.dp))
-                Text("力量和氧同日", style = MaterialTheme.typography.labelSmall)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("无记录", style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LiquidGlassButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).testTag("cancel-delete-anniversary")
+                )
+                LiquidGlassButton(
+                    text = "删除",
+                    onClick = onConfirm,
+                    tint = colors.error,
+                    modifier = Modifier.weight(1f).testTag("confirm-delete-anniversary")
+                )
             }
         }
     }
@@ -873,7 +1540,7 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     if (showTextImport) {
         TrainingTextImportDialog(vm = vm, date = date, onDismiss = { showTextImport = false })
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("day-detail")) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalBottomContentInset.current).testTag("day-detail")) {
         ScreenTitle(date, detailSubtitle, action = { TextButton(onClick = { nav.navigate("workout/$date") }) { Text("录入 / 编辑") } })
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(

@@ -440,8 +440,26 @@ class TemplateExchangeService(private val db: AppDatabase) {
         )
     }
 
+    suspend fun exportText(templateIds: Set<String>): String = db.withTransaction {
+        TemplateTextFormat.encode(
+            TemplateExchangeFormat.fromLocal(
+                templateIds = templateIds,
+                templates = dao.templates(),
+                templateActions = dao.templateActions(),
+                actions = dao.actions(),
+                actionCategories = dao.actionCategories(),
+                actionSubcategories = dao.actionSubcategories()
+            )
+        )
+    }
+
     suspend fun preview(text: String): TemplateImportPreview {
         val document = TemplateExchangeFormat.parse(text)
+        return TemplateImportPlanner.preview(document, dao.actions(), dao.templates())
+    }
+
+    suspend fun previewText(text: String): TemplateImportPreview {
+        val document = TemplateTextFormat.parse(text)
         return TemplateImportPlanner.preview(document, dao.actions(), dao.templates())
     }
 

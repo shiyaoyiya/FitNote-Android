@@ -34,6 +34,11 @@ class TemplateRepository(private val db: AppDatabase) {
             requireNotNull(current) { "模板不存在" }
             require(current.deletedAt == null) { "已删除模板不能编辑" }
         }
+        val duplicateName = allTemplates.any {
+            it.deletedAt == null && it.id != current?.id &&
+                it.name.trim().equals(cleanName, ignoreCase = true)
+        }
+        require(!duplicateName) { "已存在同名模板“$cleanName”，请换一个名称" }
         val templateId = current?.id ?: "u:${UUID.randomUUID()}"
         val position = current?.position ?: nextPosition(allTemplates)
         dao.putTemplate(
@@ -87,6 +92,15 @@ class TemplateRepository(private val db: AppDatabase) {
             }
         dao.putTemplateActions(sourceLinks)
         copyId
+    }
+
+    /** Persists the local-template list order. Unknown / deleted ids are ignored. */
+    suspend fun reorder(orderedIds: List<String>) = db.withTransaction {
+        val dao = db.dao()
+        val byId = dao.templates().filter { it.deletedAt == null }.associateBy { it.id }
+        val ordered = orderedIds.mapNotNull { byId[it] }.distinctBy { it.id }
+        if (ordered.isEmpty()) return@withTransaction
+        dao.putTemplates(ordered.mapIndexed { index, template -> template.copy(position = index) })
     }
 
     suspend fun softDelete(id: String): Boolean = db.withTransaction {

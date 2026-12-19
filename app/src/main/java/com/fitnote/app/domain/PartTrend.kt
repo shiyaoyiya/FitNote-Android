@@ -9,10 +9,8 @@ import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import com.fitnote.app.data.SubcategoryEntity
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.temporal.TemporalAdjusters
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -294,19 +292,9 @@ object PartTrendCalculator {
     }
 
     private fun monthBuckets(facts: List<AttributedFact>): List<PartTrendBucket> =
-        facts.groupBy { fact ->
-            val monday = fact.date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            val sunday = monday.plusDays(6)
-            monday to sunday
-        }.toSortedMap(compareBy<Pair<LocalDate, LocalDate>> { it.first }.thenBy { it.second })
-            .map { (range, items) ->
-                val (start, end) = range
-                val label = if (start.month == end.month) {
-                    "${start.monthValue}/${start.dayOfMonth}-${end.dayOfMonth}"
-                } else {
-                    "${start.monthValue}/${start.dayOfMonth}-${end.monthValue}/${end.dayOfMonth}"
-                }
-                bucket(label, start, end, items)
+        facts.groupBy { it.date }.toSortedMap()
+            .map { (date, items) ->
+                bucket("${date.monthValue}/${date.dayOfMonth}", date, date, items)
             }
 
     private fun yearBuckets(facts: List<AttributedFact>): List<PartTrendBucket> =

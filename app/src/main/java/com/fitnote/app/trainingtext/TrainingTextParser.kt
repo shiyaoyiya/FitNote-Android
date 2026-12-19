@@ -214,7 +214,7 @@ internal object TrainingTextParser {
     }
 
     private fun parseNativeGroup(line: String): List<TrainingTextSet>? {
-        val header = Regex("""^第\s*\d+\s*组(?:\s*\[(普通|递减|暂停|复合)\])?\s*[：:]\s*(.+)$""")
+        val header = Regex("""^第\s*\d+\s*组(?:\s*\[(普通|递减|递增|暂停|复合)\])?\s*[：:]\s*(.+)$""")
             .matchEntire(line) ?: return null
         val label = header.groupValues[1]
         val body = header.groupValues[2].trim()
@@ -223,6 +223,7 @@ internal object TrainingTextParser {
         if (!hasExtendedSyntax) return null
         val type = when (label) {
             "递减" -> SetType.DROP
+            "递增" -> SetType.INCREASING
             "暂停" -> SetType.REST_PAUSE
             "复合" -> SetType.COMPOUND
             else -> SetType.NORMAL

@@ -1,6 +1,6 @@
 package com.fitnote.app.domain
 
-enum class SetType(val label: String) { NORMAL("普通"), DROP("递减"), REST_PAUSE("暂停"), COMPOUND("复合") }
+enum class SetType(val label: String) { NORMAL("普通"), DROP("递减"), INCREASING("递增"), REST_PAUSE("暂停"), COMPOUND("复合") }
 
 enum class BodyweightMode(val label: String) {
     EXTERNAL("负重"),
@@ -40,7 +40,9 @@ data class SessionFacts(
     val startedAt: Long? = null,
     val lastActiveAt: Long? = null,
     val finishedAt: Long? = null,
-    val reopenedAt: Long? = null
+    val reopenedAt: Long? = null,
+    /** 计划内还没练满目标组数的动作数；>0 时即使总组数够了也不算完成。 */
+    val unfinishedPlannedActions: Int = 0
 )
 
 data class SessionResolution(
@@ -80,5 +82,9 @@ data class ThemeSettings(
     val partBaselines: String = "",
     val bubbleFill: Boolean = true,
     val liquidGlassEnabled: Boolean = false,
-    val idleMinutes: Int = TrainingRules.DEFAULT_IDLE_MINUTES
+    val idleMinutes: Int = TrainingRules.DEFAULT_IDLE_MINUTES,
+    val autoStartRest: Boolean = true,
+    val chestBackLegRestSeconds: Int = 180,
+    val shoulderArmRestSeconds: Int = 120,
+    val absRestSeconds: Int = 60
 )

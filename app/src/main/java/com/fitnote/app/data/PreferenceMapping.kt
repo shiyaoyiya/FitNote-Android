@@ -13,7 +13,11 @@ fun TrainingPreferencesEntity.toThemeSettings() = ThemeSettings(
     partBaselines = partBaselines,
     bubbleFill = bubbleFill,
     liquidGlassEnabled = liquidGlassEnabled,
-    idleMinutes = TrainingRules.normalizeIdleMinutes(idleMinutes)
+    idleMinutes = TrainingRules.normalizeIdleMinutes(idleMinutes),
+    autoStartRest = autoStartRest,
+    chestBackLegRestSeconds = chestBackLegRestSeconds.coerceIn(15, 600),
+    shoulderArmRestSeconds = shoulderArmRestSeconds.coerceIn(15, 600),
+    absRestSeconds = absRestSeconds.coerceIn(15, 600)
 )
 
 fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
@@ -26,5 +30,9 @@ fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
     bubbleFill = bubbleFill,
     liquidGlassEnabled = liquidGlassEnabled,
     idleMinutes = TrainingRules.normalizeIdleMinutes(idleMinutes),
-    partBaselines = partBaselines
+    partBaselines = partBaselines,
+    autoStartRest = autoStartRest,
+    chestBackLegRestSeconds = chestBackLegRestSeconds.coerceIn(15, 600),
+    shoulderArmRestSeconds = shoulderArmRestSeconds.coerceIn(15, 600),
+    absRestSeconds = absRestSeconds.coerceIn(15, 600)
 )

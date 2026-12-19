@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.database.ContentObserver
+import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Bundle
@@ -15,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,28 +25,63 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.data.SettingsStore
+import com.fitnote.app.data.ThemeModeCache
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.platform.TimerScheduler
 import com.fitnote.app.reminders.TrainingReminderContract
 import com.fitnote.app.ui.FitNoteRoot
 import com.fitnote.app.ui.theme.FitNoteTheme
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingWorkoutDate = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 在 super.onCreate 之前就按已保存主题选定窗口主题：首帧背景、系统启动画面都直接是正确
+        // 的底色，不会再出现“先深色/先白屏，再跳到设置里的浅色”。
+        val themeCache = ThemeModeCache(this)
+        val cachedMode = themeCache.read()?.trim()?.lowercase()
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        // 没有缓存时默认按浅色启动（App 的默认主题），不要用系统深色去猜，
+        // 否则设置在浅色的用户冷启动会先看到一帧深色再跳回浅色。
+        val launchDark = when (cachedMode) {
+            "dark" -> true
+            "system" -> systemDark
+            else -> false
+        }
+        setTheme(if (launchDark) R.style.Theme_FitNote_Dark else R.style.Theme_FitNote)
         super.onCreate(savedInstanceState)
+        applyWindowBackground(launchDark)
         enableEdgeToEdge()
         pendingWorkoutDate.value = reminderWorkoutDate(intent)
-        TimerScheduler.createChannels(this)
+        // 冷启动路径上不做任何阻塞式读取：主题缓存缺失时在后台补齐，首帧先用系统主题。
+        if (cachedMode == null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    SettingsStore(applicationContext).settings.first().themeMode
+                }.getOrNull()?.let(themeCache::write)
+            }
+        }
+        lifecycleScope.launch(Dispatchers.IO) { TimerScheduler.createChannels(this@MainActivity) }
         setContent {
             val vm: FitNoteViewModel = viewModel()
             val settings by vm.settings.collectAsStateWithLifecycle()
-            val systemDark = isSystemInDarkTheme()
-            val dark = when (settings.themeMode) { "light" -> false; "dark" -> true; else -> systemDark }
+            val systemDarkTheme = isSystemInDarkTheme()
+            val dark = when (settings.themeMode.trim().lowercase()) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDarkTheme
+            }
             val systemVisualState = rememberSystemVisualState()
+            // 主题真正确定后同步窗口底色，这样从最近任务返回时也不会闪出旧颜色。
+            SideEffect { applyWindowBackground(dark) }
             FitNoteTheme(darkTheme = dark) {
                 FitNoteRoot(
                     vm,
@@ -59,6 +97,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun applyWindowBackground(dark: Boolean) {
+        val color = if (dark) 0xFF090C12.toInt() else 0xFFF4F7FB.toInt()
+        window.setBackgroundDrawable(ColorDrawable(color))
     }
 
     public override fun onNewIntent(intent: Intent) {
@@ -78,9 +121,6 @@ class MainActivity : ComponentActivity() {
 private fun rememberSystemVisualState(): SystemVisualState {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val power = remember(context) {
-        context.getSystemService(PowerManager::class.java)
-    }
     var reduceMotion by remember {
         mutableStateOf(
             Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -124,7 +164,10 @@ private fun rememberSystemVisualState(): SystemVisualState {
     val highContrast = revision >= 0 && runCatching {
         Settings.Secure.getInt(resolver, "high_text_contrast_enabled", 0) == 1
     }.getOrDefault(false)
-    val reduceTransparency = highContrast || power?.isPowerSaveMode == true
+    // Liquid glass is the single visual style; only a real readability signal degrades it.
+    // Battery saver is intentionally not treated as reduce-transparency: it must not silently
+    // strip the glass while the user still sees the normal UI.
+    val reduceTransparency = highContrast
     return SystemVisualState(
         reduceMotion = reduceMotion,
         reduceTransparency = reduceTransparency,

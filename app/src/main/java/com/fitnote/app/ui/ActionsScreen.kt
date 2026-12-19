@@ -1,6 +1,9 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.LocalBottomContentInset
+
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -10,25 +13,38 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
-import com.fitnote.app.data.CategoryEntity
-import com.fitnote.app.data.CategoryCommandResult
-import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.ActionCategoryEntity
+import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.ActionSubcategoryEntity
+import com.fitnote.app.data.CategoryCommandResult
+import com.fitnote.app.data.CategoryEntity
 import com.fitnote.app.data.SubcategoryEntity
 import com.fitnote.app.data.linkedActionIds
 import com.fitnote.app.domain.ActionLibrary
 import com.fitnote.app.domain.BodyweightMode
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.LocalVisualEffects
+import com.fitnote.app.ui.components.ProgressiveTopBlur
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ActionsScreen(vm: FitNoteViewModel, nav: NavController) {
+fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable () -> Unit = {}) {
     val actions by vm.actions.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val subcategories by vm.subcategories.collectAsStateWithLifecycle()
@@ -37,10 +53,9 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController) {
     var query by remember { mutableStateOf("") }
     var activeCategory by remember { mutableStateOf(ActionLibrary.ALL_CATEGORY_ID) }
     var collapsedGroups by remember { mutableStateOf(emptySet<String>()) }
-    var editing by remember { mutableStateOf<ActionEntity?>(null) }
-    var creating by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<ActionLibrarySheet?>(null) }
+    var categoryFeedback by remember { mutableStateOf<String?>(null) }
     var showArchived by remember { mutableStateOf(false) }
-    var managingCategories by remember { mutableStateOf(false) }
     val library = remember(
         actions, categories, subcategories, actionCategories, actionSubcategories, activeCategory, query
     ) {
@@ -56,34 +71,141 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController) {
     }
     val categoryLabels = categories.associate { it.id to it.name }
     val currentCount = library.totalCount
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle("动作库", "当前 $currentCount 个动作", action = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { managingCategories = true }) { Text("管理部位") }
-                Button(onClick = { creating = true }) { Text("新增") }
+
+    // Sheet content is hosted above the recorded page layer so the glass samples the page.
+    // Live state holders keep an open sheet in sync with Room flows (e.g. after a migration).
+    val sheetHost = LocalGlassSheetHost.current
+    val liveActions = rememberUpdatedState(actions)
+    val liveCategories = rememberUpdatedState(categories)
+    val liveSubcategories = rememberUpdatedState(subcategories)
+    val liveActionCategories = rememberUpdatedState(actionCategories)
+    val liveActionSubcategories = rememberUpdatedState(actionSubcategories)
+    val liveCategoryFeedback = rememberUpdatedState(categoryFeedback)
+    DisposableEffect(sheetHost) {
+        onDispose { sheetHost?.hide() }
+    }
+    LaunchedEffect(sheet, sheetHost) {
+        val host = sheetHost ?: return@LaunchedEffect
+        val current = sheet
+        if (current == null) {
+            host.hide()
+            return@LaunchedEffect
+        }
+        val closeSheet = { sheet = null }
+        val backToManager = { sheet = ActionLibrarySheet.ManageCategories }
+        when (current) {
+            ActionLibrarySheet.Create, is ActionLibrarySheet.Edit -> {
+                val existing = (current as? ActionLibrarySheet.Edit)?.action
+                host.show(onDismissRequest = closeSheet) {
+                    ActionEditorSheetContent(
+                        vm = vm,
+                        existing = existing,
+                        categories = liveCategories.value,
+                        subcategories = liveSubcategories.value,
+                        actionCategories = liveActionCategories.value,
+                        actionSubcategories = liveActionSubcategories.value,
+                        onDismiss = closeSheet
+                    )
+                }
             }
-        })
-        OutlinedTextField(
-            query,
-            {
-                query = it
-                activeCategory = ActionLibrary.ALL_CATEGORY_ID
-            },
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("action-library-search"),
-            label = { Text("搜索动作名称") },
-            singleLine = true
-        )
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            library.categories.forEach { category ->
-                FilterChip(
-                    activeCategory == category.id,
-                    { activeCategory = category.id },
-                    modifier = Modifier.testTag("action-category-${category.id}"),
-                    label = { Text("${category.name} ${category.count}") }
+            ActionLibrarySheet.ManageCategories -> host.show(onDismissRequest = closeSheet) {
+                CategoryManagerSheetContent(
+                    actions = liveActions.value,
+                    categories = liveCategories.value,
+                    subcategories = liveSubcategories.value,
+                    actionCategories = liveActionCategories.value,
+                    actionSubcategories = liveActionSubcategories.value,
+                    feedback = liveCategoryFeedback.value,
+                    onAddCategory = { sheet = ActionLibrarySheet.CategoryName(CategoryNameRequest.AddCategory) },
+                    onRenameCategory = { category ->
+                        sheet = ActionLibrarySheet.CategoryName(CategoryNameRequest.RenameCategory(category.id, category.name))
+                    },
+                    onAddSubcategory = { category ->
+                        sheet = ActionLibrarySheet.CategoryName(CategoryNameRequest.AddSubcategory(category.id, category.name))
+                    },
+                    onRenameSubcategory = { categoryId, sub ->
+                        sheet = ActionLibrarySheet.CategoryName(
+                            CategoryNameRequest.RenameSubcategory(categoryId, sub.id, sub.name)
+                        )
+                    },
+                    onDeleteCategory = { category ->
+                        vm.deleteCategory(category.id) { result ->
+                            if (result.needsMigration) {
+                                sheet = ActionLibrarySheet.MigrateDelete(category.id, result.affectedActions)
+                            } else {
+                                categoryFeedback = result.message
+                            }
+                        }
+                    },
+                    onDeleteSubcategory = { categoryId, sub ->
+                        vm.deleteSubcategory(categoryId, sub.id) { result -> categoryFeedback = result.message }
+                    },
+                    onDismiss = closeSheet
                 )
             }
+            is ActionLibrarySheet.CategoryName -> {
+                val request = current.request
+                host.show(onDismissRequest = backToManager) {
+                    CategoryNameSheetContent(
+                        title = request.title,
+                        initial = request.initial,
+                        onDismiss = backToManager,
+                        onConfirm = { name, done ->
+                            when (request) {
+                                CategoryNameRequest.AddCategory -> vm.addCategory(name, done)
+                                is CategoryNameRequest.RenameCategory -> vm.renameCategory(request.categoryId, name, done)
+                                is CategoryNameRequest.AddSubcategory -> vm.addSubcategory(request.categoryId, name, done)
+                                is CategoryNameRequest.RenameSubcategory ->
+                                    vm.renameSubcategory(request.categoryId, request.subcategoryId, name, done)
+                            }
+                        }
+                    )
+                }
+            }
+            is ActionLibrarySheet.MigrateDelete -> host.show(onDismissRequest = backToManager) {
+                val category = liveCategories.value.firstOrNull { it.id == current.categoryId }
+                if (category != null) {
+                    CategoryMigrationSheetContent(
+                        category = category,
+                        actionCount = current.actionCount,
+                        categories = liveCategories.value,
+                        feedback = liveCategoryFeedback.value,
+                        onCancel = backToManager,
+                        onMigrate = { target ->
+                            vm.deleteCategory(category.id, target.id) { result ->
+                                categoryFeedback = result.message
+                                if (result.ok) sheet = ActionLibrarySheet.ManageCategories
+                            }
+                        }
+                    )
+                }
+            }
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    }
+
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val density = LocalDensity.current
+    val visual = LocalVisualEffects.current
+    val ambient = LocalSurfaceBackdrop.current
+    val contentBackdrop = rememberLayerBackdrop()
+    val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val headerHeight = with(density) { headerHeightPx.toDp() }
+    val bottomInset = LocalBottomContentInset.current
+
+    Box(Modifier.fillMaxSize()) {
+        // The scrolling action list is recorded on its own layer so the floating top chrome can
+        // blur it as cards slide underneath, mirroring the glass bottom tab bar.
+        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = headerHeight + 8.dp, bottom = bottomInset),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (library.groups.isEmpty()) {
                 EmptyHint(
                     when {
@@ -124,7 +246,7 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController) {
                         subgroup.actions.forEach { action ->
                             Panel(
                                 Modifier.fillMaxWidth()
-                                    .clickable { editing = action }
+                                    .clickable { sheet = ActionLibrarySheet.Edit(action) }
                                     .testTag("action-library-action-${action.id}")
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -184,25 +306,77 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController) {
                 }
             }
             Spacer(Modifier.height(26.dp))
+            }
         }
-    }
-    if (creating || editing != null) {
-        ActionEditor(
-            vm, editing, categories, subcategories, actionCategories, actionSubcategories,
-            onDismiss = { creating = false; editing = null }
-        )
-    }
-    if (managingCategories) {
-        CategoryManager(
-            vm, actions, categories, subcategories, actionCategories, actionSubcategories,
-            onDismiss = { managingCategories = false }
-        )
+        // Mirrored progressive blur behind the top chrome: strongest at the top edge and fading
+        // to clear toward the chips row, so the action list reads clearly as it scrolls under.
+        if (visual.useOpaqueFallback) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(headerHeight)
+                    .background(colors.background)
+            )
+        } else {
+            ProgressiveTopBlur(
+                backdrop = combined,
+                tint = colors.background,
+                tintIntensity = if (dark) 0.78f else 0.66f,
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 24.dp)
+            )
+        }
+        // Floating top chrome: global header → page title → search field → category chips.
+        // It stays transparent and samples the combined backdrop so the blurred list shows through.
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { headerHeightPx = it.height }
+                    .statusBarsPadding()
+            ) {
+                header()
+                ScreenTitle(subtitle = "当前 $currentCount 个动作", action = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            categoryFeedback = null
+                            sheet = ActionLibrarySheet.ManageCategories
+                        }) { Text("管理部位") }
+                        Button(onClick = { sheet = ActionLibrarySheet.Create }) { Text("新增") }
+                    }
+                })
+                OutlinedTextField(
+                    query,
+                    {
+                        query = it
+                        activeCategory = ActionLibrary.ALL_CATEGORY_ID
+                    },
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("action-library-search"),
+                    label = { Text("搜索动作名称") },
+                    singleLine = true
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    library.categories.forEach { category ->
+                        LiquidGlassFilterChip(
+                            selected = activeCategory == category.id,
+                            onClick = { activeCategory = category.id },
+                            label = "${category.name} ${category.count}",
+                            modifier = Modifier.testTag("action-category-${category.id}")
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActionEditor(
+private fun ActionEditorSheetContent(
     vm: FitNoteViewModel,
     existing: ActionEntity?,
     categories: List<CategoryEntity>,
@@ -226,199 +400,214 @@ private fun ActionEditor(
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var chosenCategories by remember(existing?.id) { mutableStateOf(initialCategories.toSet()) }
     var chosenSubcategories by remember(existing?.id) { mutableStateOf(initialSubcategories) }
-    var unilateral by remember { mutableStateOf(existing?.isUnilateral ?: false) }
-    var mode by remember { mutableStateOf(existing?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL) }
+    var unilateral by remember(existing?.id) { mutableStateOf(existing?.isUnilateral ?: false) }
+    var mode by remember(existing?.id) { mutableStateOf(existing?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL) }
     val canSave = name.trim().isNotEmpty() && chosenCategories.isNotEmpty()
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (existing == null) "新增动作" else "编辑动作") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(name, { name = it }, Modifier.testTag("action-name"), label = { Text("动作名称") }, singleLine = true)
-            Text("身体部位（可多选）", fontWeight = FontWeight.SemiBold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                orderedCategories.forEach { category ->
-                    FilterChip(category.id in chosenCategories, {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 14.dp, bottom = 24.dp)
+            .testTag("action-editor-sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                if (existing == null) "新增动作" else "编辑动作",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                if (existing == null) "填写动作名称并选择训练部位，保存后即可在模板中使用。"
+                else "修改名称、部位或动作模式，历史记录与统计口径不变。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("action-name"), label = { Text("动作名称") }, singleLine = true)
+        Text("身体部位（可多选）", fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            orderedCategories.forEach { category ->
+                LiquidGlassFilterChip(
+                    selected = category.id in chosenCategories,
+                    onClick = {
                         chosenCategories = if (category.id in chosenCategories) {
                             chosenSubcategories = chosenSubcategories.filterNot { it.first == category.id }.toSet()
                             chosenCategories - category.id
                         } else {
                             chosenCategories + category.id
                         }
-                    }, label = { Text(category.name) }, modifier = Modifier.testTag("editor-category-${category.id}"))
-                }
+                    },
+                    label = category.name,
+                    role = Role.Checkbox,
+                    modifier = Modifier.testTag("editor-category-${category.id}")
+                )
             }
-            orderedCategories.filter { it.id in chosenCategories }.forEach { category ->
-                val definitions = subcategories.filter { it.categoryId == category.id }
-                    .sortedWith(compareBy<SubcategoryEntity> { it.position }.thenBy { it.id })
-                if (definitions.isNotEmpty()) {
-                    Text("${category.name} · 细分部位", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        definitions.forEach { subcategory ->
-                            val selection = category.id to subcategory.id
-                            FilterChip(selection in chosenSubcategories, {
+        }
+        orderedCategories.filter { it.id in chosenCategories }.forEach { category ->
+            val definitions = subcategories.filter { it.categoryId == category.id }
+                .sortedWith(compareBy<SubcategoryEntity> { it.position }.thenBy { it.id })
+            if (definitions.isNotEmpty()) {
+                Text("${category.name} · 细分部位", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    definitions.forEach { subcategory ->
+                        val selection = category.id to subcategory.id
+                        LiquidGlassFilterChip(
+                            selected = selection in chosenSubcategories,
+                            onClick = {
                                 chosenSubcategories = if (selection in chosenSubcategories) {
                                     chosenSubcategories - selection
                                 } else {
                                     chosenSubcategories + selection
                                 }
-                            }, label = { Text(subcategory.name) }, modifier = Modifier.testTag("editor-subcategory-${category.id}-${subcategory.id}"))
-                        }
+                            },
+                            label = subcategory.name,
+                            role = Role.Checkbox,
+                            modifier = Modifier.testTag("editor-subcategory-${category.id}-${subcategory.id}")
+                        )
                     }
                 }
             }
-            if (!canSave) {
-                Text("请输入动作名称并至少选择一个身体部位。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-            Text("动作模式", fontWeight = FontWeight.SemiBold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BodyweightMode.entries.forEach { m -> FilterChip(m == mode, { mode = m }, label = { Text(m.label) }) }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(unilateral, { unilateral = it }); Text("单侧动作（容量按两侧计算）") }
-            if (existing?.archived == true) Text("归档动作不能重新启用。")
-            if (existing != null && existing.deletedAt == null) TextButton(onClick = { vm.deleteAction(existing.id); onDismiss() }) { Text("软删除动作", color = MaterialTheme.colorScheme.error) }
         }
-    }, confirmButton = {
-        Button(onClick = {
-            val categoryValue = orderedCategories.filter { it.id in chosenCategories }
-                .joinToString("|") { it.id }
-            val subcategoryValue = orderedCategories.filter { it.id in chosenCategories }.flatMap { category ->
-                subcategories.filter { it.categoryId == category.id }
-                    .sortedWith(compareBy<SubcategoryEntity> { it.position }.thenBy { it.id })
-                    .filter { (category.id to it.id) in chosenSubcategories }
-                    .map { "${category.id}:${it.id}" }
-            }.joinToString("|")
-            vm.addOrUpdateAction(
-                existing?.id, name, categoryValue, subcategoryValue,
-                unilateral, mode, existing?.createdAt ?: System.currentTimeMillis()
+        if (!canSave) {
+            Text("请输入动作名称并至少选择一个身体部位。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Text("动作模式", fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BodyweightMode.entries.forEach { m ->
+                LiquidGlassFilterChip(
+                    selected = m == mode,
+                    onClick = { mode = m },
+                    label = m.label,
+                    role = Role.RadioButton
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(unilateral, { unilateral = it })
+            Text("单侧动作（容量按两侧计算）")
+        }
+        if (existing?.archived == true) Text("归档动作不能重新启用。")
+        if (existing != null && existing.deletedAt == null) {
+            TextButton(onClick = { vm.deleteAction(existing.id); onDismiss() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("软删除动作", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+            LiquidGlassButton(
+                text = "保存",
+                onClick = {
+                    val categoryValue = orderedCategories.filter { it.id in chosenCategories }
+                        .joinToString("|") { it.id }
+                    val subcategoryValue = orderedCategories.filter { it.id in chosenCategories }.flatMap { category ->
+                        subcategories.filter { it.categoryId == category.id }
+                            .sortedWith(compareBy<SubcategoryEntity> { it.position }.thenBy { it.id })
+                            .filter { (category.id to it.id) in chosenSubcategories }
+                            .map { "${category.id}:${it.id}" }
+                    }.joinToString("|")
+                    vm.addOrUpdateAction(
+                        existing?.id, name, categoryValue, subcategoryValue,
+                        unilateral, mode, existing?.createdAt ?: System.currentTimeMillis()
+                    )
+                    onDismiss()
+                },
+                enabled = canSave,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).testTag("save-action")
             )
-            onDismiss()
-        }, Modifier.testTag("save-action"), enabled = canSave) { Text("保存") }
-    }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+        }
+    }
 }
 
 @Composable
-private fun CategoryManager(
-    vm: FitNoteViewModel,
+private fun CategoryManagerSheetContent(
     actions: List<ActionEntity>,
     categories: List<CategoryEntity>,
     subcategories: List<SubcategoryEntity>,
     actionCategories: List<ActionCategoryEntity>,
     actionSubcategories: List<ActionSubcategoryEntity>,
+    feedback: String?,
+    onAddCategory: () -> Unit,
+    onRenameCategory: (CategoryEntity) -> Unit,
+    onAddSubcategory: (CategoryEntity) -> Unit,
+    onRenameSubcategory: (String, SubcategoryEntity) -> Unit,
+    onDeleteCategory: (CategoryEntity) -> Unit,
+    onDeleteSubcategory: (String, SubcategoryEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var addingCategory by remember { mutableStateOf(false) }
-    var renamingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
-    var pendingDelete by remember { mutableStateOf<Pair<CategoryEntity, Int>?>(null) }
-    var addingSubcategoryTo by remember { mutableStateOf<CategoryEntity?>(null) }
-    var renamingSubcategory by remember { mutableStateOf<Pair<String, SubcategoryEntity>?>(null) }
-    var feedback by remember { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("管理身体部位") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                feedback?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
-                Text("部位和子部位会随备份保存。删除仍有动作的部位前必须先选择迁移目标。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = { addingCategory = true }, Modifier.fillMaxWidth()) { Text("新增部位") }
-                categories.sortedBy { it.position }.forEach { category ->
-                    val linkedActions = linkedActionIds(category.id, actions, actionCategories, actionSubcategories)
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(category.name + if (category.isDefault) " · 默认" else "", fontWeight = FontWeight.Bold)
-                            Text("${linkedActions.size} 个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(
-                            onClick = { renamingCategory = category },
-                            modifier = Modifier.testTag("rename-category-${category.id}")
-                        ) { Text("重命名") }
-                        TextButton(
-                            onClick = {
-                                vm.deleteCategory(category.id) { result ->
-                                    feedback = result.message
-                                    if (result.needsMigration) pendingDelete = category to result.affectedActions
-                                }
-                            },
-                            modifier = Modifier.testTag("delete-category-${category.id}")
-                        ) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                    }
-                    subcategories.filter { it.categoryId == category.id }.sortedBy { it.position }.forEach { sub ->
-                        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("· ${sub.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(
-                                onClick = { renamingSubcategory = category.id to sub },
-                                modifier = Modifier.testTag("rename-subcategory-${category.id}-${sub.id}")
-                            ) { Text("改名", style = MaterialTheme.typography.bodySmall) }
-                            TextButton(onClick = {
-                                vm.deleteSubcategory(category.id, sub.id) { result -> feedback = result.message }
-                            }, modifier = Modifier.testTag("delete-subcategory-${category.id}-${sub.id}")) {
-                                Text("删除", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                    TextButton(
-                        onClick = { addingSubcategoryTo = category },
-                        modifier = Modifier.testTag("add-subcategory-${category.id}")
-                    ) { Text("＋ 添加子部位") }
-                }
-                Text("至少保留一个部位；名称不能为空，也不能与同级名称重复。", style = MaterialTheme.typography.bodySmall)
+    val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 640.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 14.dp, bottom = 24.dp)
+            .testTag("category-manager-sheet"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("管理身体部位", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "部位和子部位会随备份保存。删除仍有动作的部位前必须先选择迁移目标。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
-    )
-
-    addingCategory.takeIf { it }?.let {
-        NameEditorDialog("新增部位", "", onDismiss = { addingCategory = false }, onConfirm = { name, done ->
-            vm.addCategory(name, done)
-        })
-    }
-    renamingCategory?.let { category ->
-        NameEditorDialog("重命名 ${category.name}", category.name, onDismiss = { renamingCategory = null }, onConfirm = { name, done ->
-            vm.renameCategory(category.id, name, done)
-        })
-    }
-    addingSubcategoryTo?.let { category ->
-        NameEditorDialog("为 ${category.name} 添加子部位", "", onDismiss = { addingSubcategoryTo = null }, onConfirm = { name, done ->
-            vm.addSubcategory(category.id, name, done)
-        })
-    }
-    renamingSubcategory?.let { (categoryId, sub) ->
-        NameEditorDialog("重命名 ${sub.name}", sub.name, onDismiss = { renamingSubcategory = null }, onConfirm = { name, done ->
-            vm.renameSubcategory(categoryId, sub.id, name, done)
-        })
-    }
-    pendingDelete?.let { (category, actionCount) ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("迁移动作后删除 ${category.name}？") },
-            text = {
-                Column(
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("仍有 $actionCount 个动作使用这个部位。请选择接收全部动作的目标部位，或取消删除。动作及历史记录的身份不会改变。")
-                    categories.filter { it.id != category.id }.sortedBy { it.position }.forEach { target ->
-                        OutlinedButton(
-                            onClick = {
-                                vm.deleteCategory(category.id, target.id) { result ->
-                                    feedback = result.message
-                                    if (result.ok) pendingDelete = null
-                                }
-                            },
-                            Modifier.fillMaxWidth().testTag("migrate-${category.id}-to-${target.id}")
-                        ) { Text("迁移到 ${target.name} 并删除") }
+            LiquidGlassButton(text = "完成", onClick = onDismiss, compact = true)
+        }
+        feedback?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+        LiquidGlassButton(
+            text = "新增部位",
+            onClick = onAddCategory,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth().testTag("add-category")
+        )
+        categories.sortedBy { it.position }.forEach { category ->
+            val linkedActions = linkedActionIds(category.id, actions, actionCategories, actionSubcategories)
+            HorizontalDivider(color = dividerColor)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(category.name + if (category.isDefault) " · 默认" else "", fontWeight = FontWeight.Bold)
+                    Text("${linkedActions.size} 个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(
+                    onClick = { onRenameCategory(category) },
+                    modifier = Modifier.testTag("rename-category-${category.id}")
+                ) { Text("重命名") }
+                TextButton(
+                    onClick = { onDeleteCategory(category) },
+                    modifier = Modifier.testTag("delete-category-${category.id}")
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            }
+            subcategories.filter { it.categoryId == category.id }.sortedBy { it.position }.forEach { sub ->
+                Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("· ${sub.name}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(
+                        onClick = { onRenameSubcategory(category.id, sub) },
+                        modifier = Modifier.testTag("rename-subcategory-${category.id}-${sub.id}")
+                    ) { Text("改名", style = MaterialTheme.typography.bodySmall) }
+                    TextButton(
+                        onClick = { onDeleteSubcategory(category.id, sub) },
+                        modifier = Modifier.testTag("delete-subcategory-${category.id}-${sub.id}")
+                    ) {
+                        Text("删除", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消删除") } }
-        )
+            }
+            TextButton(
+                onClick = { onAddSubcategory(category) },
+                modifier = Modifier.testTag("add-subcategory-${category.id}")
+            ) { Text("＋ 添加子部位") }
+        }
+        Text("至少保留一个部位；名称不能为空，也不能与同级名称重复。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun NameEditorDialog(
+private fun CategoryNameSheetContent(
     title: String,
     initial: String,
     onDismiss: () -> Unit,
@@ -426,25 +615,109 @@ private fun NameEditorDialog(
 ) {
     var value by remember(initial) { mutableStateOf(initial) }
     var error by remember(initial) { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value, { value = it; error = null }, Modifier.fillMaxWidth().testTag("category-name-input"),
-                    label = { Text("名称") }, singleLine = true
-                )
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                onConfirm(value) { result ->
-                    if (result.ok) onDismiss() else error = result.message
-                }
-            }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 420.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            value, { value = it; error = null }, Modifier.fillMaxWidth().testTag("category-name-input"),
+            label = { Text("名称") }, singleLine = true
+        )
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+            LiquidGlassButton(
+                text = "保存",
+                onClick = {
+                    onConfirm(value) { result ->
+                        if (result.ok) onDismiss() else error = result.message
+                    }
+                },
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).testTag("category-name-save")
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryMigrationSheetContent(
+    category: CategoryEntity,
+    actionCount: Int,
+    categories: List<CategoryEntity>,
+    feedback: String?,
+    onCancel: () -> Unit,
+    onMigrate: (CategoryEntity) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 600.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("迁移动作后删除 ${category.name}？", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(
+            "仍有 $actionCount 个动作使用这个部位。请选择接收全部动作的目标部位，或取消删除。动作及历史记录的身份不会改变。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        feedback?.let {
+            Text(it, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+        }
+        categories.filter { it.id != category.id }.sortedBy { it.position }.forEach { target ->
+            LiquidGlassButton(
+                text = "迁移到 ${target.name} 并删除",
+                onClick = { onMigrate(target) },
+                contentColor = MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth().testTag("migrate-${category.id}-to-${target.id}")
+            )
+        }
+        LiquidGlassButton(
+            text = "取消删除",
+            onClick = onCancel,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+private sealed interface ActionLibrarySheet {
+    data object Create : ActionLibrarySheet
+    data class Edit(val action: ActionEntity) : ActionLibrarySheet
+    data object ManageCategories : ActionLibrarySheet
+    data class CategoryName(val request: CategoryNameRequest) : ActionLibrarySheet
+    data class MigrateDelete(val categoryId: String, val actionCount: Int) : ActionLibrarySheet
+}
+
+private sealed interface CategoryNameRequest {
+    val title: String
+    val initial: String
+
+    data object AddCategory : CategoryNameRequest {
+        override val title: String = "新增部位"
+        override val initial: String = ""
+    }
+
+    data class RenameCategory(val categoryId: String, val name: String) : CategoryNameRequest {
+        override val title: String get() = "重命名 $name"
+        override val initial: String get() = name
+    }
+
+    data class AddSubcategory(val categoryId: String, val categoryName: String) : CategoryNameRequest {
+        override val title: String get() = "为 $categoryName 添加子部位"
+        override val initial: String = ""
+    }
+
+    data class RenameSubcategory(val categoryId: String, val subcategoryId: String, val name: String) : CategoryNameRequest {
+        override val title: String get() = "重命名 $name"
+        override val initial: String get() = name
+    }
 }

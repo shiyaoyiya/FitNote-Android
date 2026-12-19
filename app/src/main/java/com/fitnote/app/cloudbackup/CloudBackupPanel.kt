@@ -33,12 +33,8 @@ import androidx.compose.ui.unit.dp
 fun CloudBackupPanel(
     state: CloudBackupUiState,
     onRefresh: () -> Unit,
-    onSearch: (String) -> Unit,
     onNextPage: () -> Unit,
     onPreviousPage: () -> Unit,
-    onUpload: (String) -> Unit,
-    onUploadIncremental: (String) -> Unit,
-    onRetryUpload: () -> Unit,
     onDownload: (CloudBackupRecord) -> Unit,
     onConfirmRestore: (Boolean) -> Unit,
     onCancelRestore: () -> Unit,
@@ -48,17 +44,6 @@ fun CloudBackupPanel(
     onCancelDelete: () -> Unit,
     onRetryDelete: () -> Unit
 ) {
-    var note by rememberSaveable(state.serverUrl) { mutableStateOf("") }
-    var query by rememberSaveable(state.serverUrl) { mutableStateOf(state.query) }
-    LaunchedEffect(state.query) {
-        if (query != state.query) query = state.query
-    }
-    LaunchedEffect(state.list is CloudListState.SignedOut) {
-        if (state.list is CloudListState.SignedOut) {
-            note = ""
-            query = ""
-        }
-    }
     val signedIn = state.list !is CloudListState.SignedOut
 
     Column(
@@ -67,127 +52,18 @@ fun CloudBackupPanel(
     ) {
         Text("云端备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "云端备份需要登录账号和可用服务器。未登录、断网或服务器离线不会影响本地训练与本地备份。",
+            "查看当前账号在云端保存的备份记录；未登录、断网或服务器离线不会影响本地训练与本地备份。",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        if (state.serverUrl.isNotBlank()) {
-            Text("目标服务器：${state.serverUrl}", style = MaterialTheme.typography.bodySmall)
-        }
         if (!signedIn) {
             Text(
-                "请先在页面上方登录账号。登录后仍需手动点击上传，应用不会自动上传或覆盖云端数据。",
+                "请先在页面上方登录账号。",
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("cloud-backup-login-guidance")
             )
             return@Column
         }
 
-        Text(
-            "可上传完整备份，或仅上传上次成功备份后新增/变更的日期。文件为明文 JSON；上传只读取本地导出，不会修改本地数据库。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        OutlinedTextField(
-            value = note,
-            onValueChange = { note = it.take(120) },
-            modifier = Modifier.fillMaxWidth().testTag("cloud-backup-note"),
-            label = { Text("备份备注（可选）") },
-            supportingText = { Text("${note.length}/120") },
-            enabled = state.upload !is CloudUploadState.Uploading,
-            singleLine = true
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = { onUpload(note) },
-                enabled = state.upload !is CloudUploadState.Uploading,
-                modifier = Modifier.weight(1f).testTag("cloud-backup-upload")
-            ) {
-                Text("上传完整备份")
-            }
-            Button(
-                onClick = { onUploadIncremental(note) },
-                enabled = state.upload !is CloudUploadState.Uploading,
-                modifier = Modifier.weight(1f).testTag("cloud-backup-upload-incremental")
-            ) {
-                Text(
-                    when (val upload = state.upload) {
-                        is CloudUploadState.Uploading -> "上传中 ${upload.progress}%"
-                        else -> "上传增量备份"
-                    }
-                )
-            }
-        }
-
-        when (val upload = state.upload) {
-            CloudUploadState.Idle -> Unit
-            is CloudUploadState.Uploading -> {
-                LinearProgressIndicator(
-                    progress = { upload.progress / 100f },
-                    modifier = Modifier.fillMaxWidth().testTag("cloud-backup-progress")
-                )
-                Text(
-                    "上传进度 ${upload.progress}% · 正在只读导出并发送备份",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("cloud-backup-progress-text")
-                )
-            }
-            is CloudUploadState.Success -> {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                        .semantics(mergeDescendants = true) {}
-                        .testTag("cloud-backup-upload-result")
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            "上传成功 · ${formatCloudBackupCompletionTime(upload.completedAtMillis)}",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text("${upload.record.fileName} · ${formatCloudBackupSize(upload.record.fileSize)}")
-                        Text(upload.record.summaryText(), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            is CloudUploadState.Failure -> {
-                Text(
-                    upload.message,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("cloud-backup-upload-error")
-                )
-                if (upload.canRetry) {
-                    OutlinedButton(
-                        onClick = onRetryUpload,
-                        modifier = Modifier.testTag("cloud-backup-retry")
-                    ) { Text("重试上传") }
-                }
-            }
-        }
-
-        HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it.take(60) },
-                modifier = Modifier.weight(1f).testTag("cloud-backup-search"),
-                label = { Text("按文件名搜索") },
-                singleLine = true
-            )
-            OutlinedButton(
-                onClick = { onSearch(query) },
-                modifier = Modifier.testTag("cloud-backup-search-submit")
-            ) { Text("搜索") }
-        }
         OutlinedButton(
             onClick = onRefresh,
             enabled = state.list !is CloudListState.Loading,
@@ -266,7 +142,7 @@ private fun CloudBackupList(
         }
         CloudListState.Empty -> {
             Text(
-                "云端暂无备份。点击“上传当前完整备份”创建第一份。",
+                "云端暂无备份。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("cloud-backup-empty")
             )

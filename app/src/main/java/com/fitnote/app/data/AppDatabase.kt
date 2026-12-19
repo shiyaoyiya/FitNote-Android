@@ -16,7 +16,7 @@ import androidx.room.RoomDatabase
         ActionCategoryEntity::class, ActionSubcategoryEntity::class, TrainingPreferencesEntity::class,
         StatConfigEntity::class, StatBaselineEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,7 +29,8 @@ abstract class AppDatabase : RoomDatabase() {
                 context.applicationContext, AppDatabase::class.java, "fitnote.db"
             ).addMigrations(
                 FitNoteMigrations.MIGRATION_1_2,
-                FitNoteMigrations.MIGRATION_2_3
+                FitNoteMigrations.MIGRATION_2_3,
+                FitNoteMigrations.MIGRATION_3_4
             ).build().also { instance = it }
         }
     }

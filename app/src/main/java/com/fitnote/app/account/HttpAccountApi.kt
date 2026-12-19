@@ -69,6 +69,7 @@ class HttpAccountApi(
         username: String,
         password: String,
         confirmPassword: String,
+        email: String,
         timeoutMillis: Int
     ): ApiResult<AccountSession> {
         val result = auth(
@@ -76,7 +77,8 @@ class HttpAccountApi(
             payload = mapOf(
                 "username" to username,
                 "password" to password,
-                "confirmPassword" to confirmPassword
+                "confirmPassword" to confirmPassword,
+                "email" to email.trim()
             ),
             serverUrl = serverUrl,
             timeoutMillis = timeoutMillis

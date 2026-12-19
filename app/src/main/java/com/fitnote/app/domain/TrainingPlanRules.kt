@@ -23,9 +23,10 @@ sealed interface PlanDayResolution {
  * Resolves the original split-plan contract against local template snapshots.
  *
  * Weekly plans use Monday=0 through Sunday=6. Cycle plans look at the nearest matching
- * non-rest snapshot in the previous fourteen days, exactly like the original store; only
- * when no match exists do they use the persisted startOffset. Native stable template ids
- * are authoritative so a soft-deleted or missing template can never become executable.
+ * non-rest snapshot in the previous fourteen days; when that nearest matching training
+ * is already a full cycle (or more) ago, or no match exists, the cycle restarts from
+ * day 1 (index 0) instead of carrying the stale legacy startOffset. Native stable template
+ * ids are authoritative so a soft-deleted or missing template can never become executable.
  */
 object TrainingPlanRules {
     const val LOOKBACK_DAYS = 14
@@ -81,11 +82,16 @@ object TrainingPlanRules {
                 .sortedWith(compareBy<DayTemplateEntity> { it.position }.thenBy { it.id })
                 .firstNotNullOfOrNull { snapshot -> nameToIndex[snapshot.name] }
                 ?: continue
+            // 距离上一次计划内训练已经超过（或等于）一个完整循环：视作停练后重新开始，
+            // 直接从循环第 1 天（索引 0）开始，而不是继续按日历日往前跳。
+            if (daysAgo >= length) {
+                return resolveSlot(0, relevantSlots[0], activeById)
+            }
             val currentIndex = Math.floorMod(match + daysAgo, length)
             return resolveSlot(currentIndex, relevantSlots[currentIndex], activeById)
         }
-        val currentIndex = Math.floorMod(plan.startOffset, length)
-        return resolveSlot(currentIndex, relevantSlots[currentIndex], activeById)
+        // 最近一个循环内没有任何计划内训练记录：从循环第 1 天重新开始。
+        return resolveSlot(0, relevantSlots[0], activeById)
     }
 
     private fun resolveSlot(

@@ -69,6 +69,8 @@ internal class BackupFileCoordinator(
 
     val pendingImport = MutableStateFlow<ParsedBackup?>(null)
     val backupDirectory = MutableStateFlow(BackupDirectoryState())
+    val localBackupProgress = MutableStateFlow<Float?>(null)
+    val localBackupFailed = MutableStateFlow(false)
 
     private suspend fun <T> backupOperation(block: suspend () -> T): Result<T> =
         backupMutex.withLock {
@@ -222,7 +224,7 @@ internal class BackupFileCoordinator(
         )
     }
 
-    fun saveBackupToDirectory() = scope.launch {
+    fun deleteLocalBackup(documentUri: String) = scope.launch {
         val treeUri = backupDirectory.value.treeUri
         if (treeUri == null) {
             notify("请先选择备份目录")
@@ -231,40 +233,84 @@ internal class BackupFileCoordinator(
         val result = withContext(Dispatchers.IO) {
             backupOperation {
                 if (!backupDirectoryManager.hasWritePermission(treeUri)) {
-                    error("所选目录只授予读取权限，请重新选择并允许保存")
+                    error("所选目录只授予读取权限，无法删除备份文件")
                 }
-                val prepared = localBackups.prepareFull()
-                val document = backupDirectoryManager.writeSnapshot(
-                    treeUri,
-                    prepared.content,
-                    System.currentTimeMillis()
+                val target = backupDirectory.value.files.firstOrNull { it.documentUri == documentUri }
+                    ?: error("该文件已不在当前备份列表中，请先刷新")
+                backupDirectoryManager.delete(target.documentUri)
+                val listing = backupDirectoryManager.scan(treeUri)
+                backupDirectory.value = BackupDirectoryState(
+                    treeUri = treeUri,
+                    displayName = listing.displayName,
+                    files = listing.files,
+                    writable = true
                 )
-                localBackups.recordSuccessfulBackup(prepared)
-                val refresh = runCatching { backupDirectoryManager.scan(treeUri) }
-                refresh.onSuccess { listing ->
-                    backupDirectory.value = BackupDirectoryState(
-                        treeUri = treeUri,
-                        displayName = listing.displayName,
-                        files = listing.files,
-                        writable = true
-                    )
-                }.onFailure { error ->
-                    backupDirectory.value = backupDirectory.value.copy(
-                        loading = false,
-                        error = error.message ?: "无法重新读取目录"
-                    )
-                }
-                document.name to refresh.isFailure
+                target.name
             }
         }
         result.fold(
+            onSuccess = { name -> notify("已删除本地备份：$name") },
+            onFailure = { notify("删除本地备份失败：${it.message ?: "无法删除文件"}") }
+        )
+    }
+
+    fun saveBackupToDirectory() = scope.launch {
+        val treeUri = backupDirectory.value.treeUri
+        if (treeUri == null) {
+            notify("请先选择备份目录")
+            return@launch
+        }
+        localBackupFailed.value = false
+        localBackupProgress.value = 0.04f
+        val result = try {
+            withContext(Dispatchers.IO) {
+                backupOperation {
+                    if (!backupDirectoryManager.hasWritePermission(treeUri)) {
+                        error("所选目录只授予读取权限，请重新选择并允许保存")
+                    }
+                    localBackupProgress.value = 0.16f
+                    val prepared = localBackups.prepareFull()
+                    localBackupProgress.value = 0.46f
+                    val document = backupDirectoryManager.writeSnapshot(
+                        treeUri,
+                        prepared.content,
+                        System.currentTimeMillis()
+                    )
+                    localBackupProgress.value = 0.82f
+                    localBackups.recordSuccessfulBackup(prepared)
+                    localBackupProgress.value = 0.92f
+                    val refresh = runCatching { backupDirectoryManager.scan(treeUri) }
+                    refresh.onSuccess { listing ->
+                        backupDirectory.value = BackupDirectoryState(
+                            treeUri = treeUri,
+                            displayName = listing.displayName,
+                            files = listing.files,
+                            writable = true
+                        )
+                    }.onFailure { error ->
+                        backupDirectory.value = backupDirectory.value.copy(
+                            loading = false,
+                            error = error.message ?: "无法重新读取目录"
+                        )
+                    }
+                    document.name to refresh.isFailure
+                }
+            }
+        } finally {
+            localBackupProgress.value = null
+        }
+        result.fold(
             onSuccess = { (name, refreshFailed) ->
+                localBackupFailed.value = false
                 notify(
                     if (refreshFailed) "完整备份已保存到目录：$name；目录刷新失败，请重新扫描"
                     else "完整备份已保存到目录：$name"
                 )
             },
-            onFailure = { notify("保存备份失败，本地训练数据未改变：${it.message ?: "写入错误"}") }
+            onFailure = {
+                localBackupFailed.value = true
+                notify("保存备份失败，本地训练数据未改变：${it.message ?: "写入错误"}")
+            }
         )
     }
 

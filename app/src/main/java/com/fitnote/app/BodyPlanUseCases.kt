@@ -66,6 +66,12 @@ class BodyPlanUseCases(
         }
     }
 
+    suspend fun deleteWeight(date: String) {
+        if (runCatching { LocalDate.parse(date) }.isFailure) return
+        dao.deleteWeight(date)
+        notify("已删除 $date 的体重记录")
+    }
+
     suspend fun saveAnniversary(id: String?, title: String, date: String, show: Boolean) {
         if (title.isBlank() || runCatching { LocalDate.parse(date) }.isFailure) {
             notify("请填写标题和有效日期")
@@ -75,7 +81,10 @@ class BodyPlanUseCases(
         notify("纪念日已保存")
     }
 
-    suspend fun deleteAnniversary(id: String) = dao.deleteAnniversary(id)
+    suspend fun deleteAnniversary(id: String) {
+        dao.deleteAnniversary(id)
+        notify("纪念日已删除")
+    }
 
     suspend fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) {
         val canonicalMode = TrainingPlanRules.normalizeMode(mode)

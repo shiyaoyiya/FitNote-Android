@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,6 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import androidx.compose.ui.draw.clip
 
 @Composable
 fun NotificationInboxRoute(
@@ -81,9 +87,10 @@ fun NotificationInboxScreen(
     Column(Modifier.fillMaxSize().testTag("notification-inbox")) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            TextButton(onClick = onBack) { Text("返回") }
+            LiquidGlassButton(text = "返回", onClick = onBack, compact = true)
             Column(Modifier.weight(1f)) {
                 Text("站内通知", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
@@ -92,11 +99,13 @@ fun NotificationInboxScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(
+            LiquidGlassButton(
+                text = if (state.loading || state.refreshing) "刷新中" else "刷新",
                 onClick = onRefresh,
                 enabled = !state.loading && !state.refreshing,
+                compact = true,
                 modifier = Modifier.testTag("notification-refresh")
-            ) { Text(if (state.loading || state.refreshing) "刷新中" else "刷新") }
+            )
         }
         when (session) {
             SessionState.Restoring -> {
@@ -115,51 +124,82 @@ fun NotificationInboxScreen(
         }
     }
     state.selected?.let { selected ->
-        AlertDialog(
-            onDismissRequest = onDismissDetail,
-            title = { Text(selected.title, modifier = Modifier.testTag("notification-detail-title")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${selected.typeText} · ${formatNotificationTime(selected.createTime)}")
-                    Text(selected.content.ifBlank { "暂无补充内容" })
-                    selected.relatedLabel?.let { Text("关联对象：$it", fontWeight = FontWeight.SemiBold) }
-                    if (state.actionError != null) {
-                        Text(
-                            state.actionError,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("notification-fallback-reason")
-                        )
-                    }
+        GlassDialog(visible = true, onDismissRequest = onDismissDetail) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp)
+                    .testTag("notification-detail"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    selected.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("notification-detail-title")
+                )
+                Text(
+                    "${selected.typeText} · ${formatNotificationTime(selected.createTime)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(selected.content.ifBlank { "暂无补充内容" })
+                selected.relatedLabel?.let { Text("关联对象：$it", fontWeight = FontWeight.SemiBold) }
+                if (state.actionError != null) {
                     Text(
-                        if (selected.isRead) "服务已确认已读；本地训练和备份未改变。"
-                        else "目标不可用或读取失败时不会标记已读，通知保持原状态。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        state.actionError,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("notification-fallback-reason")
                     )
                 }
-            },
-            confirmButton = { Button(onClick = onDismissDetail) { Text("知道了") } }
-        )
+                Text(
+                    if (selected.isRead) "服务已确认已读；本地训练和备份未改变。"
+                    else "目标不可用或读取失败时不会标记已读，通知保持原状态。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LiquidGlassButton(
+                    text = "知道了",
+                    onClick = onDismissDetail,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun SignedOutInbox(onLogin: () -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth().padding(16.dp).testTag("notification-login-guide"),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("登录后查看站内通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(
-                "模板审核、反馈回复、公告和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(16.dp)
+            .testTag("notification-login-guide")
+            .fitLiquidGlassSurface(
+                shape = shape,
+                blurRadius = 6.dp,
+                refractionHeight = 20.dp,
+                refractionAmount = 34.dp,
+                shadowRadius = 14.dp,
+                shadowOffsetY = 4.dp
             )
-            Button(onClick = onLogin, Modifier.fillMaxWidth().testTag("notification-login")) {
-                Text("去登录账号与连接")
-            }
-        }
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("登录后查看站内通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "模板审核、反馈回复、公告和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        LiquidGlassButton(
+            text = "去登录账号与连接",
+            onClick = onLogin,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth().testTag("notification-login")
+        )
     }
 }
 
@@ -191,15 +231,20 @@ private fun SignedInInbox(
         )
     }
     state.actionError?.takeIf { state.selected == null }?.let {
-        Surface(
+        Column(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
-                .testTag("notification-action-error"),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.errorContainer
+                .testTag("notification-action-error")
+                .fitLiquidGlassSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    blurRadius = 4.dp,
+                    refractionHeight = 16.dp,
+                    refractionAmount = 26.dp,
+                    surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                )
+                .padding(12.dp)
         ) {
             Text(
                 it,
-                Modifier.padding(12.dp),
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
         }
@@ -216,11 +261,13 @@ private fun SignedInInbox(
             )
             Text("未读数来自服务端；公告与普通通知统一统计。", style = MaterialTheme.typography.bodySmall)
         }
-        OutlinedButton(
+        LiquidGlassButton(
+            text = if (state.markingAll) "同步中…" else "全部已读",
             onClick = onMarkAllRead,
             enabled = state.items.any { !it.isRead } && !state.markingAll && state.busyItemId == null,
+            compact = true,
             modifier = Modifier.testTag("notification-read-all")
-        ) { Text(if (state.markingAll) "同步中…" else "全部已读") }
+        )
     }
     if (state.items.isEmpty() && !state.loading && state.listError == null) {
         Text(
@@ -248,11 +295,12 @@ private fun SignedInInbox(
         }
         if (state.hasMore) {
             item("more") {
-                OutlinedButton(
+                LiquidGlassButton(
+                    text = if (state.loadingMore) "加载中…" else "加载更多",
                     onClick = onLoadMore,
                     enabled = !state.loadingMore && state.busyItemId == null,
                     modifier = Modifier.fillMaxWidth().testTag("notification-load-more")
-                ) { Text(if (state.loadingMore) "加载中…" else "加载更多") }
+                )
             }
         } else if (state.items.isNotEmpty()) {
             item("end") {
@@ -276,49 +324,55 @@ private fun NotificationCard(
     onOpen: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("notification-item-${item.id}")
-            .clickable(enabled = enabled && !busy, onClick = onOpen),
-        border = if (item.isRead) null else BorderStroke(1.dp, accent),
-        colors = CardDefaults.cardColors(
-            containerColor = if (item.isRead) {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            } else {
-                accent.copy(alpha = 0.09f)
-            }
-        )
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("notification-item-${item.id}")
+            .fitLiquidGlassSurface(
+                shape = shape,
+                blurRadius = 6.dp,
+                refractionHeight = 20.dp,
+                refractionAmount = 34.dp,
+                depthEffect = true,
+                shadowRadius = 14.dp,
+                shadowOffsetY = 4.dp,
+                surfaceColor = if (item.isRead) null else accent.copy(alpha = 0.14f)
+            )
+            .clip(shape)
+            .clickable(enabled = enabled && !busy, onClick = onOpen)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    item.title,
-                    Modifier.weight(1f),
-                    fontWeight = if (item.isRead) FontWeight.Medium else FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!item.isRead) {
-                    Text(
-                        if (busy) "同步中" else "未读",
-                        color = accent,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.testTag("notification-unread-${item.id}")
-                    )
-                } else {
-                    Text("已读", style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(item.typeText, color = accent, style = MaterialTheme.typography.labelMedium)
-                Text(formatNotificationTime(item.createTime), style = MaterialTheme.typography.labelMedium)
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                item.content.ifBlank { "暂无补充内容" },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                item.title,
+                Modifier.weight(1f),
+                fontWeight = if (item.isRead) FontWeight.Medium else FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (!item.isRead) {
+                Text(
+                    if (busy) "同步中" else "未读",
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("notification-unread-${item.id}")
+                )
+            } else {
+                Text("已读", style = MaterialTheme.typography.labelSmall)
+            }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(item.typeText, color = accent, style = MaterialTheme.typography.labelMedium)
+            Text(formatNotificationTime(item.createTime), style = MaterialTheme.typography.labelMedium)
+        }
+        Text(
+            item.content.ifBlank { "暂无补充内容" },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -330,16 +384,24 @@ private fun MessagePanel(
     onAction: () -> Unit,
     tag: String
 ) {
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).testTag(tag),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.errorContainer
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag(tag)
+            .fitLiquidGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                blurRadius = 4.dp,
+                refractionHeight = 16.dp,
+                refractionAmount = 26.dp,
+                surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
-            Text(detail, color = MaterialTheme.colorScheme.onErrorContainer)
-            TextButton(onClick = onAction) { Text(action) }
-        }
+        Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+        Text(detail, color = MaterialTheme.colorScheme.onErrorContainer)
+        LiquidGlassButton(text = action, onClick = onAction, compact = true)
     }
 }
 

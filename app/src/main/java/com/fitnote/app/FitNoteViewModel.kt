@@ -14,6 +14,7 @@ import com.fitnote.app.domain.*
 import com.fitnote.app.trainingtext.TrainingTextImportRequest
 import com.fitnote.app.trainingtext.TrainingTextPreview
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 /**
@@ -32,6 +34,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val dao = db.dao()
     val gateway = BackupGateway(db)
     private val settingsStore = SettingsStore(app)
+    private val themeCache = ThemeModeCache(app)
+    val statPartDisplay = StatPartDisplayStore(app)
 
     val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -60,7 +64,11 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     val preferences = dao.observePreferences().cached(TrainingPreferencesEntity())
     val settings: StateFlow<ThemeSettings> = preferences
         .map { (it ?: TrainingPreferencesEntity()).toThemeSettings() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ThemeSettings())
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            ThemeSettings(themeMode = themeCache.readOrDefault())
+        )
     val categories = dao.observeCategories().cached(emptyList())
     val subcategories = dao.observeSubcategories().cached(emptyList())
     val actionCategories = dao.observeActionCategories().cached(emptyList())
@@ -100,6 +108,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     val pendingImport: StateFlow<ParsedBackup?> get() = backupExchange.pendingImport
     val backupDirectory: StateFlow<BackupDirectoryState> get() = backupExchange.backupDirectory
+    val localBackupProgress: StateFlow<Float?> get() = backupExchange.localBackupProgress
+    val localBackupFailed: StateFlow<Boolean> get() = backupExchange.localBackupFailed
     val pendingTemplateExchange: StateFlow<TemplateImportPreview?> get() =
         backupExchange.pendingTemplateExchange
     val pendingTrainingText: StateFlow<TrainingTextPreview?> get() = backupExchange.pendingTrainingText
@@ -111,6 +121,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             db.withTransaction {
                 if (dao.preferences() == null) dao.putPreferences(legacySettings)
             }
+            themeCache.write((dao.preferences() ?: legacySettings).themeMode)
             trainingCatalog.ensureDefaultCategories()
             trainingDay.reconcileSessions()
         }
@@ -126,6 +137,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun selectBackupDirectory(uri: Uri) = backupExchange.selectBackupDirectory(uri)
     fun scanBackupDirectory() = backupExchange.scanBackupDirectory()
     fun saveBackupToDirectory() = backupExchange.saveBackupToDirectory()
+    fun deleteLocalBackup(documentUri: String) = backupExchange.deleteLocalBackup(documentUri)
     fun cancelImport() = backupExchange.cancelImport()
     fun confirmImport(overwrite: Boolean) = backupExchange.confirmImport(overwrite)
     fun exportTo(
@@ -155,6 +167,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         backupExchange.copyTrainingText(date, onReady)
     fun confirmTemplateExchange(request: TemplateImportRequest, onDone: (Boolean) -> Unit = {}) =
         backupExchange.confirmTemplateExchange(request, onDone)
+    fun loadTemplateExportText(templateIds: Set<String>, onReady: (String?) -> Unit) =
+        backupExchange.loadTemplateExportText(templateIds, onReady)
     fun exportTemplatesTo(uri: Uri, templateIds: Set<String>) =
         backupExchange.exportTemplatesTo(uri, templateIds)
 
@@ -162,9 +176,13 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun updateSettings(transform: (ThemeSettings) -> ThemeSettings) = viewModelScope.launch {
         val current = (dao.preferences() ?: TrainingPreferencesEntity()).toThemeSettings()
         val next = transform(current)
+        themeCache.write(next.themeMode)
         settingsStore.update { next }
         dao.putPreferences(next.toEntity())
     }
+
+    fun updateStatPartDisplay(transform: (StatPartDisplayConfig) -> StatPartDisplayConfig) =
+        statPartDisplay.update(transform)
 
     fun addCategory(name: String, onResult: (CategoryCommandResult) -> Unit = {}) =
         categoryCommand(onResult) { trainingCatalog.addCategory(name) }
@@ -212,17 +230,27 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteAction(id: String) = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.deleteAction(id)
     }
-    fun saveTemplate(id: String?, name: String, color: String, links: List<Pair<String, Int>>) =
-        viewModelScope.launch(Dispatchers.IO) {
-            trainingCatalog.saveTemplate(id, name, color, links)
-        }
+    fun saveTemplate(
+        id: String?,
+        name: String,
+        color: String,
+        links: List<Pair<String, Int>>,
+        onSaved: (String?) -> Unit = {},
+        quiet: Boolean = false
+    ) = viewModelScope.launch {
+        val savedId = withContext(Dispatchers.IO) { trainingCatalog.saveTemplate(id, name, color, links, quiet) }
+        if (savedId != null) onSaved(savedId)
+    }
+    fun reorderTemplates(orderedIds: List<String>) = viewModelScope.launch(Dispatchers.IO) {
+        trainingCatalog.reorderTemplates(orderedIds)
+    }
     fun deleteTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.deleteTemplate(id)
     }
     fun duplicateTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.duplicateTemplate(id)
     }
-    fun applyTemplate(date: String, templateId: String) = viewModelScope.launch(Dispatchers.IO) {
+    fun applyTemplate(date: String, templateId: String): Job = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.applyTemplate(date, templateId)
     }
 
@@ -252,6 +280,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     ) = trainingDay.saveAerobicDay(date, name, minutes, color, onResult)
     fun clearDayType(date: String, onResult: (DayTypeResult) -> Unit = {}) =
         trainingDay.clearDayType(date, onResult)
+    fun clearDayTraining(date: String, onResult: (Boolean) -> Unit = {}) =
+        trainingDay.clearDayTraining(date, onResult)
     fun finishTraining(date: String = LocalDate.now().toString()) = trainingDay.finishTraining(date)
     fun saveEntry(
         date: String,
@@ -269,6 +299,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun clearDraft(date: String) = trainingDay.clearDraft(date)
     fun startRest(seconds: Int? = null) = trainingDay.startRest(seconds)
     fun stopRest() = trainingDay.stopRest()
+    fun completeRest() = trainingDay.completeRest()
+    fun adjustRest(deltaSeconds: Int) = trainingDay.adjustRest(deltaSeconds)
     fun tick() = trainingDay.tick()
     fun retryBackup(sessionKey: String) = trainingDay.retryBackup(sessionKey)
     suspend fun reconcileSessions(now: Long = System.currentTimeMillis()) =
@@ -285,6 +317,9 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     fun recordWeight(date: String, weight: Double) = viewModelScope.launch(Dispatchers.IO) {
         bodyPlan.recordWeight(date, weight)
+    }
+    fun deleteWeight(date: String) = viewModelScope.launch(Dispatchers.IO) {
+        bodyPlan.deleteWeight(date)
     }
     fun saveAnniversary(id: String?, title: String, date: String, show: Boolean) =
         viewModelScope.launch(Dispatchers.IO) {

@@ -105,6 +105,12 @@ class AndroidBackupFileAccess(context: Context) : BackupFileAccess {
         }
     }
 
+    override fun deleteDocument(documentUri: String) {
+        val deleted = runCatching { DocumentsContract.deleteDocument(resolver, documentUri.toUri()) }
+            .getOrElse { error -> error("删除被系统拒绝：${error.message ?: "目录可能为只读"}") }
+        if (!deleted) error("删除被系统拒绝：目录可能为只读")
+    }
+
     private fun queryDocument(uri: Uri): BackupDirectoryDocument? {
         val projection = arrayOf(
             Document.COLUMN_DISPLAY_NAME,

@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.FitNote" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 首帧之前就按已保存主题铺底色：浅色与深色各一套，窗口背景与系统启动画面同色。
+         同时显式关掉系统“强制深色”和启动窗口的深色状态栏，避免冷启动先看到一帧深色。 -->
+    <style name="Theme.FitNote" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/fitnote_launch_light</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowSplashScreenBackground">@color/fitnote_launch_light</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/fitnote_launch_light</item>
+    </style>
+
+    <style name="Theme.FitNote.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fitnote_launch_dark</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/fitnote_launch_dark</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/fitnote_launch_dark</item>
+    </style>
 </resources>

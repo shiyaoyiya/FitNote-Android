@@ -113,7 +113,8 @@ class IncrementalBackupService(
     }
 
     fun recordSuccessfulBackup(snapshot: String) {
-        parseRoot(snapshot, "备份")
+        // 快照直接来自本项目导出器，无需再次整份解析 3~4 MB JSON；
+        // 只做落盘写入，避免备份完成阶段出现“进度卡住”的停顿。
         baselineStore.writeSnapshot(snapshot)
     }
 

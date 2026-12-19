@@ -4,6 +4,17 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// 生产签名只从本机环境变量或 ~/.gradle/gradle.properties 读取，不入库。
+val releaseKeystorePath = providers.gradleProperty("FITNOTE_RELEASE_KEYSTORE")
+    .orElse(providers.environmentVariable("FITNOTE_RELEASE_KEYSTORE"))
+val releaseStorePassword = providers.gradleProperty("FITNOTE_RELEASE_STORE_PASSWORD")
+    .orElse(providers.environmentVariable("FITNOTE_RELEASE_STORE_PASSWORD"))
+val releaseKeyAlias = providers.gradleProperty("FITNOTE_RELEASE_KEY_ALIAS")
+    .orElse(providers.environmentVariable("FITNOTE_RELEASE_KEY_ALIAS"))
+    .orElse("fitnote")
+val releaseKeyPassword = providers.gradleProperty("FITNOTE_RELEASE_KEY_PASSWORD")
+    .orElse(providers.environmentVariable("FITNOTE_RELEASE_KEY_PASSWORD"))
+
 android {
     namespace = "com.fitnote.app"
     compileSdk {
@@ -13,17 +24,32 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.fitnote.native.beta"
+        applicationId = "com.fitnote.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0-alpha01"
+        versionCode = 2
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = releaseKeystorePath.orNull
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = releaseStorePassword.orNull
+                keyAlias = releaseKeyAlias.get()
+                keyPassword = releaseKeyPassword.orNull
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (!releaseKeystorePath.orNull.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

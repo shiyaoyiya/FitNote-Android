@@ -4,6 +4,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object FitNoteMigrations {
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN autoStartRest INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN chestBackLegRestSeconds INTEGER NOT NULL DEFAULT 180")
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN shoulderArmRestSeconds INTEGER NOT NULL DEFAULT 120")
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN absRestSeconds INTEGER NOT NULL DEFAULT 60")
+        }
+    }
+
     val MIGRATION_2_3 = object : Migration(2, 3) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE day_actions ADD COLUMN included INTEGER NOT NULL DEFAULT 1")

@@ -138,6 +138,8 @@ interface FitNoteDao {
     suspend fun putWeights(items: List<WeightRecordEntity>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putWeight(item: WeightRecordEntity)
+    @Query("DELETE FROM weight_records WHERE date = :date")
+    suspend fun deleteWeight(date: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putAnniversaries(items: List<AnniversaryEntity>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)

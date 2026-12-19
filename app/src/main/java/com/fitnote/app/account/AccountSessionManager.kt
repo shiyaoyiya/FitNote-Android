@@ -145,10 +145,14 @@ internal class AccountSessionManager(
         }
     }
 
-    suspend fun register(username: String, password: String, confirmPassword: String) {
+    suspend fun register(username: String, password: String, confirmPassword: String, email: String) {
         val input = validateCredentials(username, password)
         if (input != null) {
             state.update { it.copy(message = input, busy = false) }
+            return
+        }
+        AccountSecurityValidation.emailError(email, "邮箱")?.let { error ->
+            state.update { it.copy(message = error, busy = false) }
             return
         }
         if (password != confirmPassword) {
@@ -161,6 +165,7 @@ internal class AccountSessionManager(
                 username.trim(),
                 password,
                 confirmPassword,
+                email.trim(),
                 AccountTimeouts.AUTH
             )
         }

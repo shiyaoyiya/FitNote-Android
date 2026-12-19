@@ -1,332 +1,459 @@
 package com.fitnote.app.ui
 
-import androidx.compose.foundation.Canvas
+import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.LocalVisualEffects
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.ProgressiveBlurFade
+
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
-import com.fitnote.app.data.ActionEntity
-import com.fitnote.app.data.DayEntity
-import com.fitnote.app.data.DayTemplateEntity
-import com.fitnote.app.data.EntryEntity
-import com.fitnote.app.data.StageEntity
-import com.fitnote.app.domain.GlobalStrengthCalculator
+import com.fitnote.app.data.*
+import com.fitnote.app.domain.PartTrendCalculator
+import com.fitnote.app.domain.PartTrendResult
+import com.fitnote.app.domain.PartTrendWindow
 import com.fitnote.app.domain.SummaryDimension
 import com.fitnote.app.domain.SummaryPeriod
-import com.fitnote.app.domain.TrainingPeriodSummary
 import com.fitnote.app.domain.TrainingSummaryCalculator
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.time.LocalDate
 import java.time.YearMonth
-import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
-fun StatsScreen(vm: FitNoteViewModel, nav: NavController, initialTab: Int = 0) {
+fun StatsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable () -> Unit = {}) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val density = LocalDensity.current
+    val visual = LocalVisualEffects.current
+    val ambient = LocalSurfaceBackdrop.current
+    val contentBackdrop = rememberLayerBackdrop()
+    val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val headerHeight = with(density) { headerHeightPx.toDp() }
+
+    Box(Modifier.fillMaxSize()) {
+        // Page content scrolls underneath the transparent title + segmented tabs header.
+        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            // 两个 tab 常驻组合、用层级切换：切 tab 时不必重建页面再重算一遍汇总，
+            // 点下去立刻就在另一页上，滚动位置也能保留。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (tab == 0) 1f else 0f }
+                    .zIndex(if (tab == 0) 1f else 0f)
+            ) {
+                TrainingSetsTab(vm, headerHeight + 8.dp)
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (tab == 1) 1f else 0f }
+                    .zIndex(if (tab == 1) 1f else 0f)
+            ) {
+                PartStatusTab(vm, headerHeight + 8.dp)
+            }
+        }
+        if (visual.useOpaqueFallback) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(headerHeight)
+                    .background(colors.background)
+            )
+        } else {
+            // Mirrored progressive blur: clearest at the bottom edge, more blurred toward the top,
+            // so the scrolling stats cards stay visible under the glass-like header.
+            ProgressiveBlurFade(
+                backdrop = combined,
+                tint = colors.background,
+                tintIntensity = if (dark) 0.72f else 0.55f,
+                fromTop = true,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(headerHeight + 24.dp)
+            )
+        }
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { headerHeightPx = it.height }
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                header()
+                ScreenTitle(subtitle = "所有指标由已保存的训练事实重新计算")
+                GlassSegmentedTabs(
+                    options = listOf("训练组数", "部位状态"),
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    testTagPrefix = "stats-tab"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
-    val days by vm.days.collectAsStateWithLifecycle()
-    val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle("训练统计", "所有指标由已保存的训练事实重新计算")
-        PrimaryTabRow(selectedTabIndex = tab) {
-            listOf("训练量", "力量与 PR", "部位状态", "训练建议").forEachIndexed { i, label ->
-                Tab(tab == i, { tab = i }, text = { Text(label) })
-            }
-        }
-        when (tab) {
-            0 -> VolumeStats(entries, stages, actions, days, dayTemplates)
-            1 -> StrengthStats(actions, entries, stages, days, dayTemplates, nav)
-            2 -> PartStats(vm, entries, stages, actions)
-            else -> TrainingRecommendationPanel(vm, nav, entries, stages, actions)
-        }
-    }
-}
-
-@Composable
-private fun VolumeStats(
-    entries: List<EntryEntity>,
-    stages: List<StageEntity>,
-    actions: List<ActionEntity>,
-    days: List<DayEntity>,
-    dayTemplates: List<DayTemplateEntity>
-) {
-    val thisMonth = YearMonth.from(LocalDate.now())
-    var period by remember { mutableStateOf(SummaryPeriod.MONTH) }
-    var selectedMonth by remember { mutableStateOf(thisMonth) }
-    var dimension by remember { mutableStateOf(SummaryDimension.TRAINING_DAYS) }
-    val earliest = remember(entries, stages, actions, days, dayTemplates) {
-        TrainingSummaryCalculator.earliestTrainingMonth(entries, stages, actions, days, dayTemplates)
-    }
-    val minimumMonth = (earliest ?: thisMonth).coerceAtMost(thisMonth)
-    LaunchedEffect(minimumMonth) {
-        if (selectedMonth < minimumMonth) selectedMonth = minimumMonth
-    }
-    val summary = remember(entries, stages, actions, days, dayTemplates, period, selectedMonth) {
-        TrainingSummaryCalculator.calculate(
-            entries, stages, actions, days, dayTemplates,
-            period, selectedMonth.year, selectedMonth.monthValue
-        )
-    }
-    val periodLabel = when (period) {
-        SummaryPeriod.MONTH -> "${selectedMonth.year}年${selectedMonth.monthValue}月"
-        SummaryPeriod.YEAR -> "${selectedMonth.year}年"
-    }
-    val previousLabel = when (period) {
-        SummaryPeriod.MONTH -> selectedMonth.minusMonths(1).let { "${it.year}年${it.monthValue}月" }
-        SummaryPeriod.YEAR -> "${selectedMonth.year - 1}年"
-    }
-    val canGoPrevious = when (period) {
-        SummaryPeriod.MONTH -> selectedMonth > minimumMonth
-        SummaryPeriod.YEAR -> selectedMonth.year > minimumMonth.year
-    }
-    val canGoNext = selectedMonth < thisMonth
-    fun movePeriod(step: Long) {
-        selectedMonth = when (period) {
-            SummaryPeriod.MONTH -> selectedMonth.plusMonths(step).coerceIn(minimumMonth, thisMonth)
-            SummaryPeriod.YEAR -> selectedMonth.plusYears(step)
-                .let { candidate -> YearMonth.of(candidate.year.coerceIn(minimumMonth.year, thisMonth.year), candidate.monthValue) }
-        }
-    }
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SummaryPeriod.entries.forEach { option ->
-                FilterChip(
-                    selected = period == option,
-                    onClick = { period = option },
-                    label = { Text(option.label) },
-                    modifier = Modifier.testTag("stats-summary-period-${option.name}")
-                )
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            TextButton(
-                onClick = { movePeriod(-1) },
-                enabled = canGoPrevious,
-                modifier = Modifier.testTag("stats-summary-previous")
-            ) { Text("上一期") }
-            Text(
-                periodLabel,
-                Modifier.weight(1f).testTag("stats-summary-period-label"),
-                fontWeight = FontWeight.Bold,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-            TextButton(
-                onClick = { movePeriod(1) },
-                enabled = canGoNext,
-                modifier = Modifier.testTag("stats-summary-next")
-            ) { Text("下一期") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SummaryDimension.entries.forEach { option ->
-                FilterChip(
-                    selected = dimension == option,
-                    onClick = { dimension = option },
-                    label = { Text(option.label) },
-                    modifier = Modifier.testTag("stats-summary-dimension-${option.name}")
-                )
-            }
-        }
-        Panel(Modifier.fillMaxWidth().testTag("stats-summary-highlight")) {
-            Text("所选期间", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            Text(
-                "${dimension.label} ${dimensionValue(summary, dimension)}",
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.testTag("stats-summary-selected-value")
-            )
-            Text(
-                "${changeText(summary, dimension)} · 对比 $previousLabel",
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.testTag("stats-summary-selected-change")
-            )
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricCard(
-                "训练天数",
-                "${summary.totals.trainingDays}",
-                Modifier.weight(1f).testTag("stats-summary-days"),
-                changeText(summary, SummaryDimension.TRAINING_DAYS)
-            )
-            MetricCard(
-                "有效组",
-                "${summary.totals.effectiveSets}",
-                Modifier.weight(1f).testTag("stats-summary-sets"),
-                changeText(summary, SummaryDimension.EFFECTIVE_SETS)
-            )
-            MetricCard(
-                "总容量",
-                "${formatNumber(summary.totals.volumeKg)} kg",
-                Modifier.weight(1f).testTag("stats-summary-volume"),
-                changeText(summary, SummaryDimension.VOLUME)
-            )
-        }
-        Panel(Modifier.fillMaxWidth()) {
-            Text("所选期间每日训练容量", fontWeight = FontWeight.SemiBold)
-            if (summary.days.isEmpty()) Text("所选期间没有力量训练记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else BarChart(summary.days.takeLast(30), MaterialTheme.colorScheme.primary, height = 170)
-        }
-        Panel(Modifier.fillMaxWidth()) {
-            Text("训练日明细", fontWeight = FontWeight.SemiBold)
-            summary.days.sortedByDescending { it.date }.take(40).forEach { d ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                    Text(d.date, Modifier.weight(1f)); Text("${d.effectiveSets}组 / ${formatNumber(d.volumeKg)}kg", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier, change: String? = null) {
-    Panel(modifier) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        if (change != null) {
-            Text(change, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-        }
-    }
-}
-
-@Composable
-private fun BarChart(values: List<com.fitnote.app.domain.TrainingSummaryDay>, color: Color, height: Int) {
-    val max = values.maxOfOrNull { kotlin.math.abs(it.volumeKg) }?.coerceAtLeast(1.0) ?: 1.0
-    Canvas(Modifier.fillMaxWidth().height(height.dp)) {
-        val gap = 3.dp.toPx(); val width = ((size.width - gap * (values.size - 1).coerceAtLeast(0)) / values.size.coerceAtLeast(1)).coerceAtLeast(1f)
-        values.forEachIndexed { i, item ->
-            val h = (kotlin.math.abs(item.volumeKg) / max * size.height).toFloat().coerceAtLeast(2f)
-            drawRoundRect(color.copy(alpha = .78f), Offset(i * (width + gap), size.height - h), Size(width, h), CornerRadius(3f, 3f))
-        }
-    }
-}
-
-private fun dimensionValue(summary: TrainingPeriodSummary, dimension: SummaryDimension): String =
-    when (dimension) {
-        SummaryDimension.TRAINING_DAYS -> "${summary.totals.trainingDays} 天"
-        SummaryDimension.EFFECTIVE_SETS -> "${summary.totals.effectiveSets} 组"
-        SummaryDimension.VOLUME -> "${formatNumber(summary.totals.volumeKg)} kg"
-    }
-
-private fun changeText(summary: TrainingPeriodSummary, dimension: SummaryDimension): String {
-    val change = summary.change(dimension)
-    val sign = if (change.absolute > 0.0) "+" else ""
-    val absolute = when (dimension) {
-        SummaryDimension.TRAINING_DAYS -> "$sign${change.absolute.toInt()} 天"
-        SummaryDimension.EFFECTIVE_SETS -> "$sign${change.absolute.toInt()} 组"
-        SummaryDimension.VOLUME -> "$sign${formatNumber(change.absolute)} kg"
-    }
-    val percent = change.percent?.let { value ->
-        val percentSign = if (value > 0.0) "+" else ""
-        " · $percentSign${formatNumber(value)}%"
-    } ?: if (abs(summary.previousValue(dimension)) < 0.000_001) " · 上期无记录" else ""
-    return "较上期 $absolute$percent"
-}
-
-@Composable
-private fun StrengthStats(
-    actions: List<ActionEntity>,
-    entries: List<EntryEntity>,
-    stages: List<StageEntity>,
-    days: List<DayEntity>,
-    dayTemplates: List<DayTemplateEntity>,
-    nav: NavController
-) {
-    val records = remember(entries, stages, actions, days, dayTemplates) {
-        GlobalStrengthCalculator.calculate(entries, stages, actions, days, dayTemplates)
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            "估算 1RM 使用旧版 Epley 口径。每个动作分别保留最佳估算与历史最大重量，并可直接打开对应训练日。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (records.isEmpty()) {
-            Panel(Modifier.fillMaxWidth().testTag("strength-empty")) {
-                Text("还没有可估算的负重组记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        records.forEach { record ->
-            val oneRm = record.bestEstimatedOneRm
-            val heaviest = record.bestWeight
-            Panel(Modifier.fillMaxWidth().testTag("strength-record-${record.actionId}")) {
-                Text(
-                    record.actionName,
-                    modifier = Modifier.testTag("strength-action-name-${record.actionId}"),
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    "估算 1RM ${formatNumber(oneRm.estimatedOneRmKg)} kg",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    "估算依据 ${formatNumber(oneRm.weightKg)} kg × ${oneRm.reps} 次 · ${oneRm.date}",
-                    modifier = Modifier.testTag("strength-one-rm-source-${record.actionId}"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                HorizontalDivider()
-                Text(
-                    "历史最佳重量 ${formatNumber(heaviest.weightKg)} kg × ${heaviest.reps} 次",
-                    modifier = Modifier.testTag("strength-best-weight-${record.actionId}"),
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "最佳重量日期 ${heaviest.date}",
-                    modifier = Modifier.testTag("strength-best-weight-date-${record.actionId}"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(
-                        onClick = { nav.navigate("day/${oneRm.date}") },
-                        modifier = Modifier.testTag("strength-open-one-rm-${record.actionId}")
-                    ) { Text("打开 1RM 训练日") }
-                    if (heaviest.date != oneRm.date) {
-                        OutlinedButton(
-                            onClick = { nav.navigate("day/${heaviest.date}") },
-                            modifier = Modifier.testTag("strength-open-best-weight-${record.actionId}")
-                        ) { Text("打开最佳重量训练日") }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun PartStats(
-    vm: FitNoteViewModel, entries: List<com.fitnote.app.data.EntryEntity>, stages: List<com.fitnote.app.data.StageEntity>,
-    actions: List<com.fitnote.app.data.ActionEntity>
-) {
     val days by vm.days.collectAsStateWithLifecycle()
     val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val subcategories by vm.subcategories.collectAsStateWithLifecycle()
     val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
     val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PartTrendPanel(
+
+    val today = remember { LocalDate.now() }
+    val thisMonth = remember { YearMonth.from(today) }
+    var selectedMonth by remember { mutableStateOf(thisMonth) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    var selectedTargetId by remember { mutableStateOf(PartTrendCalculator.ORIGINAL_CHEST) }
+
+    val earliest = remember(entries, stages, actions, days, dayTemplates) {
+        TrainingSummaryCalculator.earliestTrainingMonth(entries, stages, actions, days, dayTemplates)
+    }
+    val minimumMonth = (earliest ?: thisMonth).coerceAtMost(thisMonth)
+    LaunchedEffect(minimumMonth) {
+        if (selectedMonth < minimumMonth) selectedMonth = minimumMonth
+        if (selectedMonth > thisMonth) selectedMonth = thisMonth
+    }
+    val summary = remember(entries, stages, actions, days, dayTemplates, selectedMonth) {
+        TrainingSummaryCalculator.calculate(
             entries, stages, actions, days, dayTemplates,
-            categories, subcategories, actionCategories, actionSubcategories
+            SummaryPeriod.MONTH, selectedMonth.year, selectedMonth.monthValue
+        )
+    }
+    val sets = summary.totals.effectiveSets
+    val previousSets = summary.previousTotals.effectiveSets
+    val setsDelta = sets - previousSets
+    val deltaText = when {
+        setsDelta > 0 -> "较上月 +$setsDelta 组"
+        setsDelta < 0 -> "较上月 $setsDelta 组"
+        else -> "与上月持平"
+    }
+    val attendedDays = summary.days.count { it.effectiveSets > 0 }
+    val denominator = if (selectedMonth == thisMonth) today.dayOfMonth else selectedMonth.lengthOfMonth()
+    val attendancePercent = if (denominator > 0) (attendedDays * 100.0 / denominator).roundToInt() else 0
+
+    val catalog = remember(categories, subcategories) {
+        PartTrendCalculator.catalog(categories, subcategories)
+    }
+    val validIds = remember(catalog) {
+        catalog.flatMap { target -> listOf(target.id) + target.options.map { it.id } }.toSet()
+    }
+    LaunchedEffect(catalog) {
+        if (selectedTargetId !in validIds) {
+            selectedTargetId = catalog.firstOrNull()?.let { it.options.firstOrNull()?.id ?: it.id }.orEmpty()
+        }
+    }
+    val trend: PartTrendResult? = remember(
+        entries, stages, actions, categories, subcategories, actionCategories, actionSubcategories,
+        days, dayTemplates, selectedTargetId, selectedMonth
+    ) {
+        if (catalog.isEmpty()) null else PartTrendCalculator.calculate(
+            entries, stages, actions, categories, subcategories, actionCategories, actionSubcategories,
+            days, dayTemplates, selectedTargetId, SummaryPeriod.MONTH, selectedMonth.year, selectedMonth.monthValue,
+            PartTrendWindow.THIRTY, referenceDate = null
+        )
+    }
+    val activeId = trend?.selectedId ?: selectedTargetId
+    val selectedTop = catalog.firstOrNull { target -> target.id == activeId || target.options.any { it.id == activeId } }
+    val periodLabel = "${selectedMonth.year}年${selectedMonth.monthValue}月"
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(top = topPadding, bottom = LocalBottomContentInset.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Centered month picker with previous / next month shortcuts.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            LiquidGlassButton(
+                text = "‹ 上月",
+                onClick = { selectedMonth = selectedMonth.minusMonths(1) },
+                enabled = selectedMonth > minimumMonth,
+                compact = true,
+                modifier = Modifier.testTag("stats-month-prev")
+            )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                TextButton(
+                    onClick = { pickerOpen = true },
+                    modifier = Modifier.testTag("stats-month-picker-open")
+                ) {
+                    Text("$periodLabel ▾", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+            LiquidGlassButton(
+                text = "下月 ›",
+                onClick = { selectedMonth = selectedMonth.plusMonths(1) },
+                enabled = selectedMonth < thisMonth,
+                compact = true,
+                modifier = Modifier.testTag("stats-month-next")
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Panel(Modifier.weight(1f).testTag("stats-sets-card")) {
+                Text("训练组数", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "$sets",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("stats-sets-value")
+                )
+                Text("有效组 · $deltaText", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("stats-sets-change"))
+            }
+            Panel(Modifier.weight(1f).testTag("stats-attendance-card")) {
+                Text(
+                    if (selectedMonth == thisMonth) "本月出勤率" else "${selectedMonth.monthValue}月出勤率",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "$attendancePercent%",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("stats-attendance-value")
+                )
+                Text(
+                    "$attendedDays/$denominator 天 · 有有效组即出勤",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.testTag("stats-attendance-days")
+                )
+            }
+        }
+        Panel(Modifier.fillMaxWidth().testTag("stats-sets-chart-panel")) {
+            Text("各部位组数分布 · $periodLabel", fontWeight = FontWeight.SemiBold)
+            if (catalog.isEmpty()) {
+                Text("正在载入身体部位与子部位…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    catalog.forEach { target ->
+                        FilterChip(
+                            selected = target.id == selectedTop?.id,
+                            onClick = { selectedTargetId = target.options.firstOrNull()?.id ?: target.id },
+                            label = { Text(target.name) },
+                            modifier = Modifier.testTag("part-trend-part-${target.id}")
+                        )
+                    }
+                }
+                if (selectedTop != null && selectedTop.options.size > 1) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        selectedTop.options.forEach { option ->
+                            FilterChip(
+                                selected = option.id == activeId,
+                                onClick = { selectedTargetId = option.id },
+                                label = { Text(option.name) },
+                                modifier = Modifier.testTag("part-trend-sub-${option.id}")
+                            )
+                        }
+                    }
+                }
+                trend?.let { value ->
+                    val totalSets = value.buckets.sumOf { it.effectiveSets }
+                    Text(
+                        "合计 $totalSets 组",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.testTag("part-trend-period-value")
+                    )
+                    if (value.buckets.isEmpty()) {
+                        Text("所选月份没有该部位的有效力量记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        BoxWithConstraints(Modifier.fillMaxWidth().testTag("part-trend-chart")) {
+                            val slotWidth = 44.dp
+                            val contentWidth = maxOf(maxWidth, slotWidth * value.buckets.size.toFloat())
+                            Column(
+                                Modifier.horizontalScroll(rememberScrollState()).width(contentWidth)
+                            ) {
+                                PartTrendBarChart(
+                                    value.buckets,
+                                    SummaryDimension.EFFECTIVE_SETS,
+                                    MaterialTheme.colorScheme.primary,
+                                    Modifier.fillMaxWidth().height(160.dp)
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Row(Modifier.fillMaxWidth()) {
+                                    value.buckets.forEach { bucket ->
+                                        Column(
+                                            Modifier.weight(1f),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                bucket.label,
+                                                textAlign = TextAlign.Center,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                "${bucket.effectiveSets}组",
+                                                textAlign = TextAlign.Center,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+    if (pickerOpen) {
+        YearMonthPickerDialog(
+            initial = selectedMonth,
+            minimum = minimumMonth,
+            maximum = thisMonth,
+            onSelect = { picked ->
+                selectedMonth = picked
+                pickerOpen = false
+            },
+            onDismiss = { pickerOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun YearMonthPickerDialog(
+    initial: YearMonth,
+    minimum: YearMonth,
+    maximum: YearMonth,
+    onSelect: (YearMonth) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var year by remember { mutableIntStateOf(initial.year) }
+    val colors = MaterialTheme.colorScheme
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = colors.surface,
+            tonalElevation = 6.dp,
+            shadowElevation = 12.dp,
+            modifier = Modifier.width(320.dp).testTag("stats-month-picker-dialog")
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("选择月份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { year -= 1 },
+                        enabled = year > minimum.year,
+                        modifier = Modifier.testTag("picker-prev-year")
+                    ) { Text("‹ 上年") }
+                    Text(
+                        "$year 年",
+                        Modifier.weight(1f).testTag("picker-year-label"),
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    TextButton(
+                        onClick = { year += 1 },
+                        enabled = year < maximum.year,
+                        modifier = Modifier.testTag("picker-next-year")
+                    ) { Text("下年 ›") }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (1..12 step 4).forEach { start ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            (start until start + 4).forEach { month ->
+                                val candidate = YearMonth.of(year, month)
+                                val enabled = candidate >= minimum && candidate <= maximum
+                                val selected = candidate == initial
+                                Surface(
+                                    onClick = { if (enabled) onSelect(candidate) },
+                                    enabled = enabled,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) colors.primary else colors.surfaceVariant.copy(alpha = .45f),
+                                    contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                                    modifier = Modifier.weight(1f).height(44.dp).testTag("picker-month-$month")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("${month}月", fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartStatusTab(vm: FitNoteViewModel, topPadding: Dp) {
+    val entries by vm.entries.collectAsStateWithLifecycle()
+    val stages by vm.stages.collectAsStateWithLifecycle()
+    val actions by vm.actions.collectAsStateWithLifecycle()
+    val days by vm.days.collectAsStateWithLifecycle()
+    val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
+    val subcategories by vm.subcategories.collectAsStateWithLifecycle()
+    val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
+    val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
+    var baselineSettingsOpen by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(top = topPadding, bottom = LocalBottomContentInset.current),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        PartStatusPanel(
+            entries, stages, actions, days, dayTemplates,
+            categories, subcategories, actionCategories, actionSubcategories,
+            onOpenBaselineSettings = { baselineSettingsOpen = true }
         )
         HorizontalDivider()
-        StatBaselinePanel(vm, entries, stages, actions)
+        StatBaselineStatusPanel(vm, entries, stages, actions)
         Spacer(Modifier.height(24.dp))
+    }
+    if (baselineSettingsOpen) {
+        StatBaselineSettingsDialog(vm, onDismiss = { baselineSettingsOpen = false })
     }
 }

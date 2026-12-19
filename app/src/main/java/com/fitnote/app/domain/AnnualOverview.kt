@@ -5,8 +5,46 @@ import com.fitnote.app.data.DayEntity
 import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
+import com.fitnote.app.data.TemplateEntity
 import java.time.LocalDate
 import java.time.YearMonth
+
+/**
+ * Resolves the cell color for one calendar day with the original app's fallback chain:
+ * 1) the day's own custom color, 2) the day template snapshot's stored color,
+ * 3) the template library's color matched by template name, 4) aerobic default green,
+ * 5) training default soft cyan. Returns "" when the day has no color hint at all.
+ */
+object CalendarDayColor {
+    const val DEFAULT_STRENGTH = "#93d5dc"
+    const val DEFAULT_AEROBIC = "#01847f"
+
+    fun resolve(
+        day: DayEntity?,
+        snapshots: List<DayTemplateEntity>,
+        templates: List<TemplateEntity>
+    ): String {
+        val dayColor = day?.color?.trim().orEmpty()
+        if (dayColor.isNotEmpty()) return dayColor
+        if (snapshots.isEmpty()) return ""
+        val ordered = snapshots.sortedWith(compareBy<DayTemplateEntity> { it.position }.thenBy { it.id })
+        val primary = ordered.firstOrNull { !it.isAerobic } ?: ordered.last()
+        return resolveTemplate(primary, templates)
+    }
+
+    fun resolveTemplate(template: DayTemplateEntity?, templates: List<TemplateEntity>): String {
+        if (template == null) return ""
+        val own = template.color.trim()
+        if (own.isNotEmpty()) return own
+        val library = templates
+            .asSequence()
+            .filter { it.name == template.name && it.color.isNotBlank() }
+            .sortedBy { it.deletedAt != null }
+            .firstOrNull()
+        if (library != null) return library.color.trim()
+        return if (template.isAerobic) DEFAULT_AEROBIC else DEFAULT_STRENGTH
+    }
+}
 
 enum class AnnualDayKind(val label: String) {
     EMPTY("没有记录"),
@@ -66,7 +104,8 @@ object AnnualOverviewCalculator {
         dayTemplates: List<DayTemplateEntity>,
         entries: List<EntryEntity>,
         stages: List<StageEntity>,
-        actions: List<ActionEntity>
+        actions: List<ActionEntity>,
+        templates: List<TemplateEntity> = emptyList()
     ): AnnualOverview {
         require(year in 1..9998) { "Unsupported overview year: $year" }
 
@@ -139,10 +178,16 @@ object AnnualOverviewCalculator {
                 }
                 val color = when (kind) {
                     AnnualDayKind.REST -> dayFact?.color.orEmpty()
-                    else -> template?.color.orEmpty()
+                    AnnualDayKind.EMPTY -> ""
+                    AnnualDayKind.STRENGTH, AnnualDayKind.STRENGTH_AND_AEROBIC ->
+                        CalendarDayColor.resolve(dayFact, dateTemplates, templates)
+                            .ifBlank { CalendarDayColor.DEFAULT_STRENGTH }
+                    AnnualDayKind.AEROBIC ->
+                        CalendarDayColor.resolve(dayFact, dateTemplates, templates)
+                            .ifBlank { CalendarDayColor.DEFAULT_AEROBIC }
                 }
                 val secondaryColor = if (kind == AnnualDayKind.STRENGTH_AND_AEROBIC) {
-                    aerobicTemplate?.color.orEmpty()
+                    CalendarDayColor.resolveTemplate(aerobicTemplate, templates)
                 } else {
                     ""
                 }

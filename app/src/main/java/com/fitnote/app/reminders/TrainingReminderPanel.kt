@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.fitnote.app.ui.components.LiquidGlassToggle
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -98,7 +99,7 @@ fun TrainingReminderPanel(reminderVm: ReminderViewModel, vm: FitNoteViewModel) {
                 Text("开启每日训练提醒", fontWeight = FontWeight.SemiBold)
                 Text(if (settings.enabled) "当前状态：已开启" else "当前状态：已关闭", style = MaterialTheme.typography.bodySmall)
             }
-            Switch(
+            LiquidGlassToggle(
                 checked = settings.enabled,
                 onCheckedChange = { enabled ->
                     reminderVm.setEnabled(enabled)

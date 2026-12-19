@@ -2,6 +2,7 @@ package com.fitnote.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -38,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -83,6 +86,7 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
     }
     val actionName = action?.name ?: "历史动作"
     var editableName by remember(actionId) { mutableStateOf(action?.name.orEmpty()) }
+    var renameOpen by rememberSaveable(actionId) { mutableStateOf(false) }
     LaunchedEffect(action?.name) {
         if (action != null) editableName = action.name
     }
@@ -104,33 +108,54 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = onBack) { Text("返回") }
-            Column(Modifier.weight(1f)) {
-                Text("$actionName 历史记录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = action != null) { renameOpen = !renameOpen }
+                    .padding(vertical = 4.dp)
+                    .testTag("history-title-row")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("$actionName 历史记录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (action != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (renameOpen) "▴" else "▾",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                }
                 Text("${history.size} 次有效训练", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = editableName,
-                onValueChange = {
-                    editableName = it
-                    vm.clearMessage()
-                },
-                modifier = Modifier.weight(1f).testTag("history-action-name"),
-                label = { Text("重命名动作") },
-                singleLine = true,
-                enabled = action != null
-            )
-            Button(
-                onClick = { vm.renameAction(actionId, editableName) },
-                enabled = action != null && editableName.trim().isNotEmpty() &&
-                    editableName.trim() != action.name,
-                modifier = Modifier.testTag("history-rename-save")
-            ) { Text("保存") }
+        if (renameOpen && action != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = editableName,
+                    onValueChange = {
+                        editableName = it
+                        vm.clearMessage()
+                    },
+                    modifier = Modifier.weight(1f).testTag("history-action-name"),
+                    label = { Text("重命名动作") },
+                    singleLine = true
+                )
+                Button(
+                    onClick = {
+                        vm.renameAction(actionId, editableName)
+                        renameOpen = false
+                    },
+                    enabled = editableName.trim().isNotEmpty() &&
+                        editableName.trim() != action.name,
+                    modifier = Modifier.testTag("history-rename-save")
+                ) { Text("保存") }
+            }
         }
         message?.let {
             Text(
@@ -315,6 +340,7 @@ private fun DeltaBadge(delta: Double?) {
 private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHistorySession>) {
     var mode by rememberSaveable { mutableStateOf(ActionHistoryTrendMode.VOLUME) }
     var range by rememberSaveable { mutableStateOf(ActionHistoryRange.THREE_MONTHS) }
+    var collapsed by rememberSaveable { mutableStateOf(false) }
     val today = LocalDate.now()
     val points = remember(history, mode, range, today) {
         ActionHistoryRules.trend(history, mode, range, today)
@@ -326,58 +352,61 @@ private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHist
     val selected = points.firstOrNull { it.date == selectedDate } ?: points.lastOrNull()
 
     Panel(Modifier.fillMaxWidth().testTag("history-trend-panel")) {
-        Text("$actionName 趋势", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionHistoryTrendMode.entries.forEach { item ->
-                FilterChip(
-                    selected = mode == item,
-                    onClick = { mode = item },
-                    label = { Text(item.label) },
-                    modifier = Modifier.testTag(
-                        if (item == ActionHistoryTrendMode.VOLUME) "history-mode-volume" else "history-mode-1rm"
-                    )
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            ActionHistoryRange.entries.forEach { item ->
-                FilterChip(
-                    selected = range == item,
-                    onClick = { range = item },
-                    label = { Text(item.label) },
-                    modifier = Modifier.testTag("history-range-${item.months}")
-                )
-            }
-        }
-        if (points.isEmpty()) {
-            Text("所选时间范围暂无趋势数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            ActionHistoryChart(
-                points = points,
-                selectedDate = selected?.date,
-                onSelect = { selectedDate = it.date }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$actionName 趋势",
+                Modifier.weight(1f),
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium
             )
-            selected?.let { point ->
-                val valueLabel = if (mode == ActionHistoryTrendMode.VOLUME) "总容量" else "估算 1RM"
-                Text(
-                    "${point.date} · $valueLabel ${historyNumber(point.valueKg)} kg${if (point.isPersonalRecord) " · 区间新高" else ""}",
-                    Modifier.testTag("history-point-value"),
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
+            TextButton(
+                onClick = { collapsed = !collapsed },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier.height(36.dp).testTag("history-trend-toggle")
+            ) {
+                Text(if (collapsed) "展开 ▾" else "收起 ▴", style = MaterialTheme.typography.labelLarge)
             }
-            val index = points.indexOfFirst { it.date == selected?.date }.coerceAtLeast(0)
+        }
+        if (!collapsed) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = { if (index > 0) selectedDate = points[index - 1].date },
-                    enabled = index > 0,
-                    modifier = Modifier.testTag("history-point-previous")
-                ) { Text("上一点") }
-                TextButton(
-                    onClick = { if (index < points.lastIndex) selectedDate = points[index + 1].date },
-                    enabled = index < points.lastIndex,
-                    modifier = Modifier.testTag("history-point-next")
-                ) { Text("下一点") }
+                ActionHistoryTrendMode.entries.forEach { item ->
+                    FilterChip(
+                        selected = mode == item,
+                        onClick = { mode = item },
+                        label = { Text(item.label) },
+                        modifier = Modifier.testTag(
+                            if (item == ActionHistoryTrendMode.VOLUME) "history-mode-volume" else "history-mode-1rm"
+                        )
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                ActionHistoryRange.entries.forEach { item ->
+                    FilterChip(
+                        selected = range == item,
+                        onClick = { range = item },
+                        label = { Text(item.label) },
+                        modifier = Modifier.testTag("history-range-${item.months}")
+                    )
+                }
+            }
+            if (points.isEmpty()) {
+                Text("所选时间范围暂无趋势数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                ActionHistoryChart(
+                    points = points,
+                    selectedDate = selected?.date,
+                    onSelect = { selectedDate = it.date }
+                )
+                selected?.let { point ->
+                    val valueLabel = if (mode == ActionHistoryTrendMode.VOLUME) "总容量" else "估算 1RM"
+                    Text(
+                        "${point.date} · $valueLabel ${historyNumber(point.valueKg)} kg${if (point.isPersonalRecord) " · 区间新高" else ""}",
+                        Modifier.testTag("history-point-value"),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

@@ -4,9 +4,11 @@ import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
 import com.fitnote.app.backup.PreparedBackup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 
 /** Owns full/incremental upload snapshots and retry of the exact failed payload. */
 internal class CloudBackupUploadCoordinator(
@@ -147,20 +149,24 @@ internal class CloudBackupUploadCoordinator(
             state.update { it.copy(upload = CloudUploadState.Uploading(0), message = null) }
         }
         val active = snapshot
-        val result = api.upload(
-            serverUrl = active.credential.serverUrl,
-            accessToken = active.credential.session.accessToken,
-            fileName = active.fileName,
-            content = active.content,
-            note = active.note,
-            timeoutMillis = timeoutMillis
-        ) { progress ->
-            if (credentials.isCurrent(active.credential, active.generation)) {
-                state.update { current ->
-                    if (current.upload is CloudUploadState.Uploading) {
-                        current.copy(upload = CloudUploadState.Uploading(progress.coerceIn(0, 100)))
-                    } else {
-                        current
+        val result = withContext(Dispatchers.IO) {
+            api.upload(
+                serverUrl = active.credential.serverUrl,
+                accessToken = active.credential.session.accessToken,
+                fileName = active.fileName,
+                content = active.content,
+                note = active.note,
+                timeoutMillis = timeoutMillis
+            ) { progress ->
+                if (credentials.isCurrent(active.credential, active.generation)) {
+                    state.update { current ->
+                        if (current.upload is CloudUploadState.Uploading) {
+                            // 请求体写完 ≠ 服务器已落库；等响应回来才由 Success 显示 100% / 完成，
+                            // 上传阶段最高停在 99%，避免“100% 后还停一会”。
+                            current.copy(upload = CloudUploadState.Uploading(progress.coerceIn(0, 99)))
+                        } else {
+                            current
+                        }
                     }
                 }
             }
@@ -169,13 +175,8 @@ internal class CloudBackupUploadCoordinator(
         return when (result) {
             is ApiResult.Success -> {
                 pendingUpload = null
-                try {
-                    onBackupSucceeded(active.snapshotToCommit)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Throwable) {
-                    // A failed local baseline update can only repeat idempotent dates.
-                }
+                // 先切到成功态，让界面立即显示完成；本地增量基线写入放到其后，
+                // 不再让 3~4 MB 快照写盘拖住“上传完成”的呈现。
                 state.update {
                     it.copy(
                         upload = CloudUploadState.Success(
@@ -183,6 +184,13 @@ internal class CloudBackupUploadCoordinator(
                             completedAtMillis = clock()
                         )
                     )
+                }
+                try {
+                    onBackupSucceeded(active.snapshotToCommit)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Throwable) {
+                    // A failed local baseline update can only repeat idempotent dates.
                 }
                 true
             }

@@ -51,9 +51,11 @@ internal class PortableExchangeCoordinator(
         busy.value = true
         try {
             pendingTemplateExchange.value = null
-            pendingTemplateExchange.value = templates.preview(text)
+            val trimmed = text.trim()
+            val preview = if (trimmed.startsWith("{")) templates.preview(trimmed) else templates.previewText(trimmed)
+            pendingTemplateExchange.value = preview
         } catch (e: Exception) {
-            notify("模板 JSON 无法预览：${e.message ?: "文件解析失败"}")
+            notify("模板文本无法预览：${e.message ?: "格式解析失败"}")
         } finally {
             busy.value = false
         }
@@ -134,6 +136,18 @@ internal class PortableExchangeCoordinator(
             busy.value = false
             onDone(ok)
         }
+    }
+
+    fun loadTemplateExportText(templateIds: Set<String>, onReady: (String?) -> Unit) = scope.launch {
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                require(templateIds.isNotEmpty()) { "请先选择要导出的模板" }
+                templates.exportText(templateIds)
+            }.onFailure {
+                notify("模板导出失败：${it.message ?: "读取错误"}")
+            }.getOrNull()
+        }
+        onReady(text)
     }
 
     fun exportTemplatesTo(uri: Uri, templateIds: Set<String>) =

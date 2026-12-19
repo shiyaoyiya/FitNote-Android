@@ -33,9 +33,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.data.BodyProfileEntity
 import com.fitnote.app.data.WeightRecordEntity
 import com.fitnote.app.domain.BodyField
@@ -87,133 +90,167 @@ internal fun BodyDataPanel(
     val factorNumber = factor.toDoubleOrNull()?.takeIf { it.isFinite() }
     val selectedStandard = factorNumber?.let(BodyProfileRules::standardOption)
 
-    Panel(modifier.fillMaxWidth()) {
-        Text("身体档案与体重", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(
-            "档案与体重只保存在本地，并随备份导出。公式采用 Mifflin-St Jeor 与活动系数。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(gender == "男", { gender = "男" }, label = { Text("男") })
-            FilterChip(gender == "女", { gender = "女" }, label = { Text("女") })
-            if (age > 0) {
-                Text("$age 岁", Modifier.align(Alignment.CenterVertically), color = MaterialTheme.colorScheme.primary)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                birth,
-                { birth = it },
-                Modifier.weight(1f).testTag("body-birth"),
-                label = { Text("出生年月") },
-                placeholder = { Text("1990-06") },
-                isError = showProfileErrors && profileErrors.any { it.field == BodyField.BIRTH_YEAR_MONTH },
-                singleLine = true
-            )
-            OutlinedTextField(
-                height,
-                { height = it },
-                Modifier.weight(1f).testTag("body-height"),
-                label = { Text("身高 cm") },
-                isError = showProfileErrors && profileErrors.any { it.field == BodyField.HEIGHT },
-                singleLine = true
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                weight,
-                { weight = it },
-                Modifier.weight(1f).testTag("body-weight"),
-                label = { Text("体重 kg") },
-                isError = showProfileErrors && profileErrors.any { it.field == BodyField.WEIGHT },
-                singleLine = true
-            )
-            OutlinedTextField(
-                factor,
-                { factor = it },
-                Modifier.weight(1f).testTag("body-factor"),
-                label = { Text("活动系数") },
-                supportingText = {
-                    Text(selectedStandard?.name ?: if (factorNumber != null) "自定义" else "1.0-2.5")
-                },
-                isError = showProfileErrors && profileErrors.any { it.field == BodyField.ACTIVITY_FACTOR },
-                singleLine = true
-            )
-        }
+    val initialComplete = stored != null &&
+        stored.birthYearMonth.isNotBlank() && stored.heightCm > 0.0 &&
+        stored.weightKg > 0.0 && stored.activityFactor > 0.0
+    // null = follow the stored profile (complete profiles open collapsed); user toggle overrides.
+    var manualCollapsed by remember { mutableStateOf<Boolean?>(null) }
+    val collapsed = manualCollapsed ?: initialComplete
 
-        Text("标准活动系数", fontWeight = FontWeight.SemiBold)
-        BodyProfileRules.standardActivityFactors.forEach { option ->
-            val selected = selectedStandard?.value == option.value
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag("body-factor-option-${formatBodyInput(option.value)}")
-                    .clickable { factor = formatBodyInput(option.value) },
-                verticalAlignment = Alignment.Top
-            ) {
-                RadioButton(selected = selected, onClick = { factor = formatBodyInput(option.value) })
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Panel(Modifier.fillMaxWidth().testTag("body-profile-module")) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("${option.name} · ${formatBodyInput(option.value)}", fontWeight = FontWeight.SemiBold)
+                    Text("身体档案与体重", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (collapsed) {
+                        Text(
+                            "档案已收起，仅显示 BMR 与 TDEE",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                LiquidGlassButton(
+                    text = if (collapsed) "展开编辑" else "收起",
+                    onClick = { manualCollapsed = !collapsed },
+                    compact = true,
+                    modifier = Modifier.testTag("body-profile-toggle")
+                )
+            }
+            Text(
+                "BMR ${bmr?.let { "${oneDecimal(it)} kcal/天" } ?: "--"} · " +
+                    "TDEE ${tdee?.let { "${wholeNumber(it)} kcal/天" } ?: "--"}",
+                color = if (bmr != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("body-metrics")
+            )
+            if (bmr == null || tdee == null) {
+                Text(
+                    "填写有效的性别、出生年月、身高、体重和活动系数后自动计算。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (!collapsed) {
+                Text(
+                    "档案与体重只保存在本地，并随备份导出。公式采用 Mifflin-St Jeor 与活动系数。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiquidGlassFilterChip(selected = gender == "男", onClick = { gender = "男" }, label = "男", role = Role.RadioButton)
+                    LiquidGlassFilterChip(selected = gender == "女", onClick = { gender = "女" }, label = "女", role = Role.RadioButton)
+                    if (age > 0) {
+                        Text("$age 岁", Modifier.align(Alignment.CenterVertically), color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        birth,
+                        { birth = it },
+                        Modifier.weight(1f).testTag("body-birth"),
+                        label = { Text("出生年月") },
+                        placeholder = { Text("1990-06") },
+                        isError = showProfileErrors && profileErrors.any { it.field == BodyField.BIRTH_YEAR_MONTH },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        height,
+                        { height = it },
+                        Modifier.weight(1f).testTag("body-height"),
+                        label = { Text("身高 cm") },
+                        isError = showProfileErrors && profileErrors.any { it.field == BodyField.HEIGHT },
+                        singleLine = true
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        weight,
+                        { weight = it },
+                        Modifier.weight(1f).testTag("body-weight"),
+                        label = { Text("体重 kg") },
+                        isError = showProfileErrors && profileErrors.any { it.field == BodyField.WEIGHT },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        factor,
+                        { factor = it },
+                        Modifier.weight(1f).testTag("body-factor"),
+                        label = { Text("活动系数") },
+                        supportingText = {
+                            Text(selectedStandard?.name ?: if (factorNumber != null) "自定义" else "1.0-2.5")
+                        },
+                        isError = showProfileErrors && profileErrors.any { it.field == BodyField.ACTIVITY_FACTOR },
+                        singleLine = true
+                    )
+                }
+
+                Text("标准活动系数", fontWeight = FontWeight.SemiBold)
+                BodyProfileRules.standardActivityFactors.forEach { option ->
+                    val selected = selectedStandard?.value == option.value
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("body-factor-option-${formatBodyInput(option.value)}")
+                            .clickable { factor = formatBodyInput(option.value) },
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        RadioButton(selected = selected, onClick = { factor = formatBodyInput(option.value) })
+                        Column(Modifier.weight(1f)) {
+                            Text("${option.name} · ${formatBodyInput(option.value)}", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                option.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (selectedStandard == null && factorNumber != null && factorNumber in 1.0..2.5) {
                     Text(
-                        option.description,
+                        "自定义活动系数 ${formatBodyInput(factorNumber)}，允许范围为 1.0-2.5。",
+                        color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier.testTag("body-factor-custom")
+                    )
+                }
+
+                LiquidGlassButton(
+                    text = "保存并记录今日体重",
+                    onClick = {
+                        showProfileErrors = true
+                        if (profileErrors.isEmpty()) {
+                            showProfileErrors = false
+                            vm.saveBodyProfile(
+                                gender = gender,
+                                birth = birth,
+                                height = domainProfile.heightCm,
+                                weight = domainProfile.weightKg,
+                                factor = domainProfile.activityFactor
+                            )
+                            manualCollapsed = true
+                        }
+                    },
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().testTag("body-save-profile")
+                )
+                if (showProfileErrors && profileErrors.isNotEmpty()) {
+                    Text(
+                        profileErrors.first().message,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("body-profile-error")
                     )
                 }
             }
         }
-        if (selectedStandard == null && factorNumber != null && factorNumber in 1.0..2.5) {
-            Text(
-                "自定义活动系数 ${formatBodyInput(factorNumber)}，允许范围为 1.0-2.5。",
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.testTag("body-factor-custom")
-            )
+
+        Panel(Modifier.fillMaxWidth().testTag("body-trend-module")) {
+            WeightHistorySection(vm, weights, today)
         }
 
-        Button(
-            onClick = {
-                showProfileErrors = true
-                if (profileErrors.isEmpty()) {
-                    showProfileErrors = false
-                    vm.saveBodyProfile(
-                        gender = gender,
-                        birth = birth,
-                        height = domainProfile.heightCm,
-                        weight = domainProfile.weightKg,
-                        factor = domainProfile.activityFactor
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("body-save-profile")
-        ) {
-            Text("保存并记录今日体重")
+        Panel(Modifier.fillMaxWidth().testTag("body-weight-entry-module")) {
+            WeightCalendarEntry(vm, weights, today)
         }
-        if (showProfileErrors && profileErrors.isNotEmpty()) {
-            Text(
-                profileErrors.first().message,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.testTag("body-profile-error")
-            )
-        }
-
-        Text(
-            "BMR ${bmr?.let { "${oneDecimal(it)} kcal/天" } ?: "--"} · " +
-                "TDEE ${tdee?.let { "${wholeNumber(it)} kcal/天" } ?: "--"}",
-            color = if (bmr != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.testTag("body-metrics")
-        )
-        if (bmr == null || tdee == null) {
-            Text(
-                "填写有效的性别、出生年月、身高、体重和活动系数后自动计算。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        WeightHistorySection(vm, weights, today)
     }
 }
 
@@ -243,21 +280,22 @@ private fun WeightHistorySection(
 
     Text("体重趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     if (history.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            WeightRange.entries.chunked(3).forEach { rowRanges ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rowRanges.forEach { range ->
-                        FilterChip(
-                            selected = activeRange == range,
-                            onClick = {
-                                activeRange = range
-                                selectedIndex = null
-                            },
-                            label = { Text(range.label) },
-                            modifier = Modifier.testTag("body-weight-range-${range.name}")
-                        )
-                    }
-                }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WeightRange.entries.forEach { range ->
+                LiquidGlassFilterChip(
+                    selected = activeRange == range,
+                    onClick = {
+                        activeRange = range
+                        selectedIndex = null
+                    },
+                    label = range.label,
+                    modifier = Modifier.weight(1f).testTag("body-weight-range-${range.name}"),
+                    role = Role.RadioButton
+                )
             }
         }
     }
@@ -287,7 +325,7 @@ private fun WeightHistorySection(
             val inspected = selectedIndex?.let(visible::getOrNull) ?: visible.last()
             Text(
                 if (selectedIndex != null) {
-                    "十字准星：${inspected.date} · ${decimal(inspected.weightKg)} kg"
+                    "${inspected.date} · ${decimal(inspected.weightKg)} kg"
                 } else {
                     "最新：${inspected.date} · ${decimal(inspected.weightKg)} kg"
                 },
@@ -306,7 +344,7 @@ private fun WeightHistorySection(
                 Text(visible.last().date.toString(), style = MaterialTheme.typography.labelSmall)
             }
             Text(
-                "按住趋势图并左右滑动，可移动十字准星读取每一天的体重。",
+                "按住趋势图并左右滑动，可查看每一天的体重。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -322,8 +360,6 @@ private fun WeightHistorySection(
             style = MaterialTheme.typography.bodySmall
         )
     }
-
-    WeightCalendarEntry(vm, weights, today)
 }
 
 @Composable

@@ -31,11 +31,35 @@ object TrainingRules {
 
     fun roundWeight(value: Double): Double = (value * 100).roundToLong() / 100.0
 
+    /**
+     * Infers the set type from stage weights relative to the first stage:
+     * lighter only → drop, heavier only → increasing, all equal → rest-pause, mixed → compound.
+     * A single-stage set stays a normal set.
+     */
+    @JvmName("classifySetTypeFromWeights")
+    fun classifySetType(stageWeights: List<Double>): SetType {
+        if (stageWeights.size <= 1) return SetType.NORMAL
+        val first = stageWeights.first()
+        val eps = 0.000_001
+        val rest = stageWeights.drop(1)
+        val hasLighter = rest.any { it < first - eps }
+        val hasHeavier = rest.any { it > first + eps }
+        return when {
+            hasLighter && hasHeavier -> SetType.COMPOUND
+            hasLighter -> SetType.DROP
+            hasHeavier -> SetType.INCREASING
+            else -> SetType.REST_PAUSE
+        }
+    }
+
+    fun classifySetType(stages: List<Stage>): SetType = classifySetType(stages.map { it.weightKg })
+
     fun resolveSession(
         facts: SessionFacts,
         now: Long,
         zone: ZoneId = ZoneId.systemDefault(),
-        idleMinutes: Int = DEFAULT_IDLE_MINUTES
+        idleMinutes: Int = DEFAULT_IDLE_MINUTES,
+        restTimerActive: Boolean = false
     ): SessionResolution {
         if (facts.isRestDay) return SessionResolution(SessionState.REST)
         if (facts.validSets == 0) return SessionResolution(SessionState.TODO)
@@ -45,16 +69,27 @@ object TrainingRules {
         val sessionDate = runCatching { LocalDate.parse(facts.date) }.getOrNull()
         val activeDate = java.time.Instant.ofEpochMilli(active).atZone(zone).toLocalDate()
         val reopened = facts.reopenedAt != null && facts.reopenedAt >= active
-        val targetReached = facts.plannedSets > 0 && facts.validSets >= facts.plannedSets
+        // 完成 = 计划内每个动作都练满目标组数；只按总组数累计会把“一个动作刷了很多组、
+        // 其它动作还没动”误判为已完成。
+        val planUnfinished = facts.plannedSets > 0 &&
+            (facts.validSets < facts.plannedSets || facts.unfinishedPlannedActions > 0)
+        val targetReached = facts.plannedSets > 0 && !planUnfinished
         if (facts.finishedAt != null && active <= facts.finishedAt) {
             return SessionResolution(SessionState.COMPLETED, facts.finishedAt)
         }
         if (!reopened && targetReached) {
             return SessionResolution(SessionState.COMPLETED, active, shouldPersistCompletion = facts.finishedAt == null)
         }
+        val isTodaySession = facts.date == currentDate.toString()
+        // 后台组间休息还在计时：说明训练仍在进行，绝不因为“静默”把今天判成已完成。
+        if (restTimerActive && isTodaySession) return SessionResolution(SessionState.ACTIVE)
         val crossedDay = (sessionDate != null && sessionDate != currentDate) || activeDate != currentDate
         val idleTimeoutMs = normalizeIdleMinutes(idleMinutes) * 60_000L
-        if (crossedDay || now - active >= idleTimeoutMs) {
+        if (crossedDay) {
+            return SessionResolution(SessionState.COMPLETED, active, shouldPersistCompletion = facts.finishedAt == null)
+        }
+        // 计划还有动作没练完时，静默再久也保持“训练中”，只能由用户手动结束。
+        if (!planUnfinished && now - active >= idleTimeoutMs) {
             return SessionResolution(SessionState.COMPLETED, active, shouldPersistCompletion = facts.finishedAt == null)
         }
         return SessionResolution(SessionState.ACTIVE)

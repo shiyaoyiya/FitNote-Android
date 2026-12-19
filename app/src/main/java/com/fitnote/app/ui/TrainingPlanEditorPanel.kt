@@ -1,25 +1,33 @@
 package com.fitnote.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,6 +36,10 @@ import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
 import com.fitnote.app.planexchange.PlanExchangeDialog
+import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.fitLiquidGlassSurface
 
 private val WEEKDAY_LABELS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -40,6 +52,7 @@ internal fun TrainingPlanEditorPanel(
     val savedPlan by vm.plan.collectAsStateWithLifecycle()
     val savedSlots by vm.planSlots.collectAsStateWithLifecycle()
     var showTextExchange by remember { mutableStateOf(false) }
+    var pickerIndex by remember { mutableStateOf<Int?>(null) }
     val active = remember(templates) {
         templates.filter { it.deletedAt == null }.sortedWith(
             compareBy<TemplateEntity> { it.position }.thenBy { it.id }
@@ -96,7 +109,25 @@ internal fun TrainingPlanEditorPanel(
         slots.putAll(savedMap)
     }
 
-    Panel(Modifier.fillMaxWidth().testTag("training-plan-panel")) {
+    fun dayLabel(index: Int): String =
+        if (mode == "weekly") WEEKDAY_LABELS.getOrElse(index) { "周 ${index + 1}" } else "第 ${index + 1} 天"
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("training-plan-panel")
+            .fitLiquidGlassSurface(
+                shape = RoundedCornerShape(28.dp),
+                blurRadius = 6.dp,
+                refractionHeight = 22.dp,
+                refractionAmount = 38.dp,
+                depthEffect = true,
+                shadowRadius = 16.dp,
+                shadowOffsetY = 4.dp
+            )
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Text("分化计划", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("设置循环或按周计划，首页会依据最近训练记录推断当前建议。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         savedPlan?.let {
@@ -106,40 +137,49 @@ internal fun TrainingPlanEditorPanel(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                mode == "cycle",
-                { useMode("cycle") },
-                label = { Text("按天数") },
-                modifier = Modifier.testTag("plan-mode-cycle")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiquidGlassFilterChip(
+                selected = mode == "cycle",
+                onClick = { useMode("cycle") },
+                label = "按天数",
+                modifier = Modifier.weight(1f).testTag("plan-mode-cycle")
             )
-            FilterChip(
-                mode == "weekly",
-                { useMode("weekly") },
-                label = { Text("按周") },
-                modifier = Modifier.testTag("plan-mode-week")
+            LiquidGlassFilterChip(
+                selected = mode == "weekly",
+                onClick = { useMode("weekly") },
+                label = "按周",
+                modifier = Modifier.weight(1f).testTag("plan-mode-week")
             )
         }
         if (mode == "cycle") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("循环长度 $length 天", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                TextButton(
+                LiquidGlassButton(
+                    text = "添加一天",
                     onClick = {
                         if (count < TrainingPlanRules.MAX_CYCLE_DAYS) length = count + 1
                     },
                     enabled = count < TrainingPlanRules.MAX_CYCLE_DAYS,
+                    compact = true,
                     modifier = Modifier.testTag("plan-cycle-add")
-                ) { Text("添加一天") }
-                TextButton(
+                )
+                LiquidGlassButton(
+                    text = "删除末天",
                     onClick = { removeCycleDay(count - 1) },
                     enabled = count > 1,
+                    compact = true,
                     modifier = Modifier.testTag("plan-cycle-remove")
-                ) { Text("删除末天") }
+                )
             }
         }
         if (active.isEmpty()) {
             Text("当前没有可用模板；可先保存休息计划，或创建模板后安排训练。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { nav.navigate("template/_new") }) { Text("去创建模板") }
+            LiquidGlassButton(
+                text = "去创建模板",
+                onClick = { nav.navigate("template/_new") },
+                tint = MaterialTheme.colorScheme.primary,
+                compact = true
+            )
         }
         repeat(count) { index ->
             val current = slots[index]?.let { id -> active.firstOrNull { it.id == id } }
@@ -148,54 +188,76 @@ internal fun TrainingPlanEditorPanel(
             }
             val missing = current == null && stored?.enabled == true &&
                 (stored.templateId == null || stored.templateId !in activeIds)
+            val dayShape = RoundedCornerShape(18.dp)
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("plan-day-$index")
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("plan-day-$index")
+                    .fitLiquidGlassSurface(
+                        shape = dayShape,
+                        blurRadius = 3.dp,
+                        refractionHeight = 12.dp,
+                        refractionAmount = 20.dp,
+                        depthEffect = true,
+                        shadowRadius = 8.dp,
+                        shadowOffsetY = 2.dp,
+                        shadowAlpha = 0.10f,
+                        surfaceColor = if (current != null) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
+                        } else {
+                            null
+                        }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        if (mode == "weekly") WEEKDAY_LABELS[index] else "第 ${index + 1} 天",
+                        dayLabel(index),
                         Modifier.weight(1f),
                         fontWeight = FontWeight.SemiBold
                     )
-                    FilterChip(
+                    LiquidGlassFilterChip(
                         selected = current != null,
                         onClick = {
-                            if (active.isNotEmpty()) slots[index] = active.first().id
+                            if (active.isNotEmpty()) pickerIndex = index
                         },
+                        label = "训练日",
                         enabled = active.isNotEmpty(),
-                        label = { Text("训练日") },
                         modifier = Modifier.testTag("plan-day-$index-training")
                     )
-                    FilterChip(
+                    LiquidGlassFilterChip(
                         selected = current == null,
                         onClick = { slots.remove(index) },
-                        label = { Text("休息日") },
+                        label = "休息日",
                         modifier = Modifier.testTag("plan-day-$index-rest")
                     )
                 }
                 if (current != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             "模板：${current.name}",
                             Modifier.weight(1f).testTag("plan-day-$index-template-name"),
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
                         )
-                        TextButton(
-                            onClick = {
-                                val at = active.indexOfFirst { it.id == current.id }
-                                slots[index] = active[(at + 1) % active.size].id
-                            },
+                        LiquidGlassButton(
+                            text = "更换模板",
+                            onClick = { pickerIndex = index },
+                            compact = true,
                             modifier = Modifier.testTag("plan-day-$index-template")
-                        ) { Text("更换模板") }
+                        )
                         if (mode == "cycle" && count > 1) {
-                            TextButton(
+                            LiquidGlassButton(
+                                text = "删除此日",
                                 onClick = { removeCycleDay(index) },
+                                compact = true,
                                 modifier = Modifier.testTag("plan-day-$index-remove")
-                            ) { Text("删除此日") }
+                            )
                         }
                     }
                 } else if (missing) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             "原模板“${stored.templateName.ifBlank { "已缺失" }}”不可用；请选择训练模板或保存为休息。",
                             modifier = Modifier.weight(1f).testTag("plan-day-$index-missing"),
@@ -203,14 +265,16 @@ internal fun TrainingPlanEditorPanel(
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (mode == "cycle" && count > 1) {
-                            TextButton(
+                            LiquidGlassButton(
+                                text = "删除此日",
                                 onClick = { removeCycleDay(index) },
+                                compact = true,
                                 modifier = Modifier.testTag("plan-day-$index-remove")
-                            ) { Text("删除此日") }
+                            )
                         }
                     }
                 } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             if (mode == "weekly") "按周计划本日休息" else "本日为休息，不计入力量训练容量",
                             Modifier.weight(1f),
@@ -218,10 +282,12 @@ internal fun TrainingPlanEditorPanel(
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (mode == "cycle" && count > 1) {
-                            TextButton(
+                            LiquidGlassButton(
+                                text = "删除此日",
                                 onClick = { removeCycleDay(index) },
+                                compact = true,
                                 modifier = Modifier.testTag("plan-day-$index-remove")
-                            ) { Text("删除此日") }
+                            )
                         }
                     }
                 }
@@ -233,8 +299,9 @@ internal fun TrainingPlanEditorPanel(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("plan-save-state")
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            LiquidGlassButton(
+                text = "保存计划",
                 onClick = {
                     vm.savePlan(
                         mode,
@@ -242,14 +309,99 @@ internal fun TrainingPlanEditorPanel(
                         slots.filterKeys { it in 0 until count }.map { it.key to it.value }
                     )
                 },
-                modifier = Modifier.testTag("plan-save")
-            ) { Text("保存计划") }
-            TextButton(onClick = { restore() }, modifier = Modifier.testTag("plan-restore")) { Text("还原") }
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f).testTag("plan-save")
+            )
+            LiquidGlassButton(
+                text = "还原",
+                onClick = { restore() },
+                compact = true,
+                modifier = Modifier.testTag("plan-restore")
+            )
         }
-        TextButton(
+        LiquidGlassButton(
+            text = "复制 / 导入计划文本",
             onClick = { showTextExchange = true },
-            modifier = Modifier.testTag("plan-exchange-open")
-        ) { Text("复制 / 导入计划文本") }
+            modifier = Modifier.fillMaxWidth().testTag("plan-exchange-open")
+        )
+    }
+    pickerIndex?.let { index ->
+        val current = slots[index]?.let { id -> active.firstOrNull { it.id == id } }
+        GlassDialog(visible = true, onDismissRequest = { pickerIndex = null }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+                    .testTag("plan-template-picker"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "选择模板 · ${dayLabel(index)}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    current?.let { "当前：${it.name}" } ?: "请选择一个本地模板",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                active.forEach { template ->
+                    val selected = current?.id == template.id
+                    val shape = RoundedCornerShape(18.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("plan-template-option-${template.id}")
+                            .fitLiquidGlassSurface(
+                                shape = shape,
+                                blurRadius = 3.dp,
+                                refractionHeight = 12.dp,
+                                refractionAmount = 20.dp,
+                                shadowEnabled = false,
+                                surfaceColor = if (selected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                } else {
+                                    null
+                                }
+                            )
+                            .clip(shape)
+                            .clickable {
+                                slots[index] = template.id
+                                pickerIndex = null
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(colorFromHex(template.color, MaterialTheme.colorScheme.primary))
+                        )
+                        Text(
+                            template.name,
+                            Modifier.weight(1f),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (selected) {
+                            Icon(
+                                painter = painterResource(com.fitnote.app.R.drawable.ic_check),
+                                contentDescription = "当前模板",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                LiquidGlassButton(
+                    text = "取消",
+                    onClick = { pickerIndex = null },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
     if (showTextExchange) {
         PlanExchangeDialog(

@@ -179,7 +179,11 @@ data class TrainingPreferencesEntity(
     @ColumnInfo(defaultValue = "0") val liquidGlassEnabled: Boolean = false,
     // 已有表的列默认值保持不变；应用内未配置时统一回退到十五分钟。
     @ColumnInfo(defaultValue = "90") val idleMinutes: Int = TrainingRules.DEFAULT_IDLE_MINUTES,
-    @ColumnInfo(defaultValue = "''") val partBaselines: String = ""
+    @ColumnInfo(defaultValue = "''") val partBaselines: String = "",
+    @ColumnInfo(defaultValue = "1") val autoStartRest: Boolean = true,
+    @ColumnInfo(defaultValue = "180") val chestBackLegRestSeconds: Int = 180,
+    @ColumnInfo(defaultValue = "120") val shoulderArmRestSeconds: Int = 120,
+    @ColumnInfo(defaultValue = "60") val absRestSeconds: Int = 60
 )
 
 @Entity(tableName = "stat_config")

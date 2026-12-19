@@ -64,8 +64,15 @@ class AccountRepository(
     suspend fun checkConnection(timeoutMillis: Int = AccountTimeouts.CHECK) =
         mutex.withLock { sessions.checkConnection(timeoutMillis) }
 
-    suspend fun register(username: String, password: String, confirmPassword: String) =
-        mutex.withLock { sessions.register(username, password, confirmPassword) }
+    suspend fun register(username: String, password: String, confirmPassword: String, email: String) =
+        mutex.withLock {
+            sessions.register(username, password, confirmPassword, email)
+            // 注册接口若未直接写入邮箱，则在已登录会话上立即自动绑定，用户无需再次绑定。
+            val session = (state.value.session as? SessionState.Authenticated)?.session
+            if (session != null && !session.user.emailBound) {
+                security.bindEmail(email, "", AccountTimeouts.PROFILE)
+            }
+        }
 
     suspend fun login(username: String, password: String) =
         mutex.withLock { sessions.login(username, password) }

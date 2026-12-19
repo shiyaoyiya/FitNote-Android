@@ -5,8 +5,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.RingtoneManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.fitnote.app.MainActivity
@@ -67,7 +70,22 @@ object TimerScheduler {
 class RestTimerService : Service() {
     private var endAt = 0L
     private var duration = 90
+    private val handler = Handler(Looper.getMainLooper())
+    private val ringRunnable = Runnable {
+        if (endAt > 0 && endAt <= System.currentTimeMillis() + 30) {
+            sendBroadcast(
+                Intent(this, RestTimerReceiver::class.java)
+                    .setAction(TimerScheduler.ACTION_RING)
+                    .putExtra(TimerScheduler.EXTRA_END, endAt)
+                    .putExtra(TimerScheduler.EXTRA_DURATION, duration)
+            )
+        }
+    }
     override fun onBind(intent: Intent?): IBinder? = null
+    override fun onDestroy() {
+        handler.removeCallbacks(ringRunnable)
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -89,6 +107,8 @@ class RestTimerService : Service() {
         val am = getSystemService(AlarmManager::class.java)
         try { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endAt, alarm) }
         catch (_: SecurityException) { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endAt, alarm) }
+        handler.removeCallbacks(ringRunnable)
+        handler.postDelayed(ringRunnable, (endAt - System.currentTimeMillis()).coerceAtLeast(0L))
         return START_NOT_STICKY
     }
 
@@ -102,6 +122,22 @@ class RestTimerService : Service() {
             .addAction(0, "停止", stop).setCategory(NotificationCompat.CATEGORY_STOPWATCH).build()
     }
 }
+
+fun playRestFinishedAlert(context: Context) {
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        try {
+            RingtoneManager.getRingtone(context.applicationContext, sound)?.play()
+        } catch (_: Exception) { }
+        try {
+            val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                context.getSystemService(VibratorManager::class.java).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Vibrator::class.java)
+            }
+            vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 350, 120, 350), -1))
+        } catch (_: Exception) { }
+    }
 
 class RestTimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -121,6 +157,11 @@ class RestTimerReceiver : BroadcastReceiver() {
                 return
             }
         }
+        try {
+            context.getSystemService(AlarmManager::class.java)
+                .cancel(TimerScheduler.alarmIntent(context, endAt = 0, duration = 0))
+        } catch (_: Exception) { }
+        manager.cancel(TimerScheduler.RUNNING_NOTIFICATION_ID)
         updateTimer(context, running = false, endAt = null)
         val duration = intent.getIntExtra(TimerScheduler.EXTRA_DURATION, 90)
         val stop = PendingIntent.getBroadcast(context, 3, Intent(context, RestTimerReceiver::class.java).setAction(TimerScheduler.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
@@ -131,8 +172,7 @@ class RestTimerReceiver : BroadcastReceiver() {
             .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).setSound(sound).setVibrate(longArrayOf(0, 350, 120, 350))
             .addAction(0, "停止", stop).addAction(0, "再来一组", again).build()
         try { manager.notify(TimerScheduler.DONE_NOTIFICATION_ID, notification) } catch (_: SecurityException) { }
-        val vibrator = context.getSystemService(VibratorManager::class.java).defaultVibrator
-        vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 350, 120, 350), -1))
+        playRestFinishedAlert(context)
         context.stopService(Intent(context, RestTimerService::class.java))
     }
     private fun updateTimer(context: Context, running: Boolean, endAt: Long?, duration: Int? = null) {

@@ -3,7 +3,16 @@ package com.fitnote.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.flow.drop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,12 +28,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -121,9 +134,16 @@ internal fun WeightCalendarEntry(
 ) {
     val points = remember(weights) { weightPoints(weights) }
     var selectedDate by remember(today) { mutableStateOf(today) }
-    var visibleMonth by remember(today) { mutableStateOf(YearMonth.from(today)) }
     var newWeight by remember { mutableStateOf("") }
     var weightError by remember { mutableStateOf<String?>(null) }
+    val todayMonth = remember(today) { YearMonth.from(today) }
+    val calendarStart = remember { YearMonth.of(1900, 1) }
+    fun monthIndex(month: YearMonth): Int = ChronoUnit.MONTHS.between(calendarStart, month).toInt()
+    val pagerState = rememberPagerState(
+        initialPage = monthIndex(todayMonth),
+        pageCount = { monthIndex(todayMonth) + 1 }
+    )
+    val visibleMonth = calendarStart.plusMonths(pagerState.currentPage.toLong())
     val selected = remember(selectedDate, points, today) {
         WeightEntryRules.status(selectedDate, points, today)
     }
@@ -135,38 +155,26 @@ internal fun WeightCalendarEntry(
         weightError = null
     }
 
-    fun showMonth(month: YearMonth) {
-        if (!WeightEntryRules.canShowMonth(month, today)) return
-        visibleMonth = month
-        selectDate(month.atDay(1))
+    // 切月后尽量保留同一天号；目标月没有该日时落到月末（与系统日历一致）。
+    LaunchedEffect(pagerState, today) {
+        var lastSettledPage = pagerState.settledPage
+        snapshotFlow { pagerState.settledPage }.drop(1).collect { page ->
+            if (page != lastSettledPage) {
+                lastSettledPage = page
+                val month = calendarStart.plusMonths(page.toLong())
+                val day = selectedDate.dayOfMonth.coerceAtMost(month.lengthOfMonth())
+                selectDate(month.atDay(day))
+            }
+        }
     }
 
-    Text("补录或覆盖体重", fontWeight = FontWeight.SemiBold)
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TextButton(
-            onClick = { showMonth(visibleMonth.minusMonths(1)) },
-            enabled = visibleMonth.year > 1 || visibleMonth.monthValue > 1,
-            modifier = Modifier.testTag("body-weight-calendar-previous")
-        ) {
-            Text("上月")
-        }
-        Text(
-            "${visibleMonth.year} 年 ${visibleMonth.monthValue} 月",
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.testTag("body-weight-calendar-month")
-        )
-        TextButton(
-            onClick = { showMonth(visibleMonth.plusMonths(1)) },
-            enabled = WeightEntryRules.canShowMonth(visibleMonth.plusMonths(1), today),
-            modifier = Modifier.testTag("weight-calendar-next")
-        ) {
-            Text("下月")
-        }
-    }
+    Text("补录或覆盖体重", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    Text(
+        "${visibleMonth.year} 年 ${visibleMonth.monthValue} 月",
+        modifier = Modifier.fillMaxWidth().testTag("body-weight-calendar-month"),
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center
+    )
     Text(
         "已选日期：$selectedDate · " +
             if (selected.status == WeightDayStatus.RECORDED) {
@@ -183,15 +191,31 @@ internal fun WeightCalendarEntry(
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.testTag("body-weight-selected-date")
     )
-    WeightEntryMonthGrid(
-        month = visibleMonth,
-        records = points,
-        today = today,
-        selectedDate = selectedDate,
-        onSelect = ::selectDate
-    )
+    HorizontalPager(
+        state = pagerState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp * 6 + 6.dp * 5 + 26.dp)
+            .testTag("body-weight-calendar-pager"),
+        beyondViewportPageCount = 1
+    ) { page ->
+        WeightEntryMonthGrid(
+            month = calendarStart.plusMonths(page.toLong()),
+            records = points,
+            today = today,
+            selectedDate = selectedDate,
+            onSelect = ::selectDate,
+            onDelete = { date ->
+                if (WeightEntryRules.status(date, points, today).status == WeightDayStatus.RECORDED) {
+                    vm.deleteWeight(date.toString())
+                    if (selectedDate == date) newWeight = ""
+                    weightError = null
+                }
+            }
+        )
+    }
     Text(
-        "● 已有记录  ○ 尚无记录  — 未来不可选。同日再次保存会覆盖当天值。",
+        "● 已有记录  ○ 尚无记录  — 未来不可选。左右滑动日历切换月份；同日再次保存会覆盖当天值，长按已有记录的日期可删除该天体重。",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.testTag("body-weight-calendar-legend")
@@ -245,7 +269,8 @@ private fun WeightEntryMonthGrid(
     records: List<WeightPoint>,
     today: LocalDate,
     selectedDate: LocalDate,
-    onSelect: (LocalDate) -> Unit
+    onSelect: (LocalDate) -> Unit,
+    onDelete: (LocalDate) -> Unit
 ) {
     val days = remember(month, records, today) {
         WeightEntryRules.daysForMonth(month, records, today)
@@ -279,7 +304,8 @@ private fun WeightEntryMonthGrid(
                             day = day,
                             selected = day.date == selectedDate,
                             modifier = Modifier.weight(1f),
-                            onClick = { onSelect(day.date) }
+                            onClick = { onSelect(day.date) },
+                            onLongClick = { onDelete(day.date) }
                         )
                     } else {
                         Spacer(Modifier.weight(1f).height(54.dp))
@@ -290,12 +316,14 @@ private fun WeightEntryMonthGrid(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun WeightEntryDayCell(
     day: WeightCalendarDay,
     selected: Boolean,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val statusText = when (day.status) {
@@ -316,13 +344,14 @@ private fun WeightEntryDayCell(
             .testTag("weight-calendar-day-${day.date}")
             .semantics {
                 contentDescription = "${day.date}，$statusText" +
-                    if (selected) "，已选" else ""
+                    (if (selected) "，已选" else "") +
+                    (if (day.status == WeightDayStatus.RECORDED) "，长按可删除" else "")
                 if (!day.selectable) disabled()
             }
             .clip(RoundedCornerShape(12.dp))
             .background(background)
             .border(if (selected) 2.dp else 1.dp, border, RoundedCornerShape(12.dp))
-            .clickable(enabled = day.selectable, onClick = onClick)
+            .combinedClickable(enabled = day.selectable, onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 2.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {

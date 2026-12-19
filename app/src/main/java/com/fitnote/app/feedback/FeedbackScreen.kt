@@ -29,12 +29,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 
 @Composable
 fun FeedbackRoute(
@@ -104,7 +107,7 @@ fun FeedbackScreen(
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("返回") }
+                LiquidGlassButton(text = "返回", onClick = onBack, compact = true)
             }
         }
         item {
@@ -127,9 +130,24 @@ fun FeedbackScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(tab == 0, { tab = 0 }, label = { Text("提交反馈") })
-                        FilterChip(tab == 1, { tab = 1 }, label = { Text("我的反馈") })
-                        Spacer(Modifier.weight(1f))
+                        LiquidGlassFilterChip(
+                            selected = tab == 0,
+                            onClick = { tab = 0 },
+                            label = "提交反馈",
+                            modifier = Modifier.weight(1f)
+                        )
+                        LiquidGlassFilterChip(
+                            selected = tab == 1,
+                            onClick = { tab = 1 },
+                            label = "我的反馈",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             accountState.session.user.username.ifBlank { "已登录" },
                             style = MaterialTheme.typography.bodySmall,
@@ -165,10 +183,12 @@ fun FeedbackScreen(
                                     ?.let { reason ->
                                         Text(reason, color = MaterialTheme.colorScheme.error)
                                         if (reason.contains("登录")) {
-                                            OutlinedButton(
+                                            LiquidGlassButton(
+                                                text = "去登录账号与连接",
                                                 onClick = onLogin,
+                                                compact = true,
                                                 modifier = Modifier.testTag("feedback-list-login")
-                                            ) { Text("去登录账号与连接") }
+                                            )
                                         }
                                     }
                             }
@@ -188,14 +208,19 @@ fun FeedbackScreen(
                             Panel(Modifier.fillMaxWidth().testTag("feedback-list-error")) {
                                 Text(initialError, color = MaterialTheme.colorScheme.error)
                                 if (initialError.contains("登录")) {
-                                    Button(
+                                    LiquidGlassButton(
+                                        text = "去登录账号与连接",
                                         onClick = onLogin,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.fillMaxWidth().testTag("feedback-list-login")
-                                    ) { Text("去登录账号与连接") }
+                                    )
                                 }
-                                OutlinedButton(onClick = onRefresh, modifier = Modifier.testTag("feedback-retry-list")) {
-                                    Text("重试加载")
-                                }
+                                LiquidGlassButton(
+                                    text = "重试加载",
+                                    onClick = onRefresh,
+                                    compact = true,
+                                    modifier = Modifier.testTag("feedback-retry-list")
+                                )
                             }
                         }
                     } else if (state.hasLoaded && state.items.isEmpty() && !state.loading) {
@@ -228,23 +253,29 @@ fun FeedbackScreen(
                             Panel(Modifier.fillMaxWidth().testTag("feedback-more-error")) {
                                 Text(state.listError, color = MaterialTheme.colorScheme.error)
                                 if (state.listError.contains("登录")) {
-                                    Button(
+                                    LiquidGlassButton(
+                                        text = "去登录账号与连接",
                                         onClick = onLogin,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.fillMaxWidth().testTag("feedback-more-login")
-                                    ) { Text("去登录账号与连接") }
+                                    )
                                 }
-                                OutlinedButton(onClick = onLoadMore, modifier = Modifier.testTag("feedback-retry-more")) {
-                                    Text("重试加载下一页")
-                                }
+                                LiquidGlassButton(
+                                    text = "重试加载下一页",
+                                    onClick = onLoadMore,
+                                    compact = true,
+                                    modifier = Modifier.testTag("feedback-retry-more")
+                                )
                             }
                         }
                     } else if (state.hasMore && state.items.isNotEmpty()) {
                         item {
-                            OutlinedButton(
+                            LiquidGlassButton(
+                                text = if (state.loadingMore) "加载中…" else "加载更多",
                                 onClick = onLoadMore,
                                 enabled = !state.loadingMore,
                                 modifier = Modifier.fillMaxWidth().testTag("feedback-load-more")
-                            ) { Text(if (state.loadingMore) "加载中…" else "加载更多") }
+                            )
                         }
                     } else if (state.hasLoaded && state.items.isNotEmpty()) {
                         item {
@@ -270,9 +301,12 @@ private fun SignedOutGuide(onLogin: () -> Unit) {
             "登录后可提交问题或建议，并查看自己的处理状态和官方回复。不登录仍可正常使用本地训练、统计和备份。",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Button(onClick = onLogin, modifier = Modifier.fillMaxWidth().testTag("feedback-go-login")) {
-            Text("去登录账号与连接")
-        }
+        LiquidGlassButton(
+            text = "去登录账号与连接",
+            onClick = onLogin,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth().testTag("feedback-go-login")
+        )
     }
 }
 
@@ -295,12 +329,13 @@ private fun SubmissionPanel(
         FeedbackCategory.entries.chunked(2).forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEach { category ->
-                    FilterChip(
+                    LiquidGlassFilterChip(
                         selected = state.form.category == category.code,
                         onClick = { onCategoryChange(category.code) },
+                        label = category.label,
                         enabled = !locked,
-                        label = { Text(category.label) },
-                        modifier = Modifier.testTag("feedback-category-${category.code}")
+                        modifier = Modifier.weight(1f).testTag("feedback-category-${category.code}"),
+                        role = Role.RadioButton
                     )
                 }
             }
@@ -361,13 +396,13 @@ private fun SubmissionPanel(
             state.submit !is FeedbackSubmitState.Unknown &&
             state.submit !is FeedbackSubmitState.Verifying
         if (state.submit !is FeedbackSubmitState.Unknown && state.submit !is FeedbackSubmitState.Verifying) {
-            Button(
+            LiquidGlassButton(
+                text = if (state.submit is FeedbackSubmitState.Submitting) "提交中，请勿重复点击…" else "提交反馈",
                 onClick = onSubmit,
                 enabled = canPressNormalSubmit && state.submit !is FeedbackSubmitState.Submitting,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth().testTag("feedback-submit")
-            ) {
-                Text(if (state.submit is FeedbackSubmitState.Submitting) "提交中，请勿重复点击…" else "提交反馈")
-            }
+            )
         }
         Text(
             "提交只在服务器确认后显示成功。若网络中断导致结果不确定，请先核对已提交列表，应用不会自动重复发送。",
@@ -404,9 +439,12 @@ private fun SubmissionStatus(
                 modifier = Modifier.testTag("feedback-submit-error")
             )
             if (submit.requiresLogin) {
-                OutlinedButton(onClick = onLogin, modifier = Modifier.testTag("feedback-status-login")) {
-                    Text("去登录账号与连接")
-                }
+                LiquidGlassButton(
+                    text = "去登录账号与连接",
+                    onClick = onLogin,
+                    compact = true,
+                    modifier = Modifier.testTag("feedback-status-login")
+                )
             }
         }
         is FeedbackSubmitState.Unknown -> {
@@ -415,9 +453,12 @@ private fun SubmissionStatus(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("feedback-submit-unknown")
             )
-            Button(onClick = onVerify, modifier = Modifier.fillMaxWidth().testTag("feedback-verify-submission")) {
-                Text("刷新核对是否已送达")
-            }
+            LiquidGlassButton(
+                text = "刷新核对是否已送达",
+                onClick = onVerify,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().testTag("feedback-verify-submission")
+            )
         }
         FeedbackSubmitState.Verifying -> {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -438,11 +479,13 @@ private fun MineHeader(state: FeedbackUiState, onRefresh: () -> Unit) {
                     modifier = Modifier.testTag("feedback-count")
                 )
             }
-            OutlinedButton(
+            LiquidGlassButton(
+                text = "刷新",
                 onClick = onRefresh,
                 enabled = !state.loading && !state.loadingMore,
+                compact = true,
                 modifier = Modifier.testTag("feedback-refresh")
-            ) { Text("刷新") }
+            )
         }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
@@ -504,10 +547,12 @@ private fun FeedbackCard(
                 }
             }
         }
-        TextButton(
+        LiquidGlassButton(
+            text = if (expanded) "收起详情" else "展开详情",
             onClick = onToggle,
+            compact = true,
             modifier = Modifier.align(Alignment.End).testTag("feedback-toggle-${item.id}")
-        ) { Text(if (expanded) "收起详情" else "展开详情") }
+        )
     }
 }
 

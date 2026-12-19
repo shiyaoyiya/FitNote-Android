@@ -43,9 +43,12 @@ class BackupGateway(private val db: AppDatabase) {
                 val existing = dao.templates().firstOrNull { it.id == incoming.id }
                 if (existing == null || replaceAll || existing.deletedAt == null) {
                     dao.putTemplate(if (existing != null && !replaceAll) incoming.copy(deletedAt = existing.deletedAt) else incoming)
-                    if (replaceAll || existing == null) {
+                    val incomingLinks = parsed.templateActions.filter { it.templateId == incoming.id }
+                    // 合并导入时也刷新已有模板的动作列表；旧备份用“按日期合并”即可修正
+                    // 模板动作，同时保留备份之外日期的新记录。
+                    if (replaceAll || existing == null || incomingLinks.isNotEmpty()) {
                         dao.deleteTemplateActions(incoming.id)
-                        dao.putTemplateActions(parsed.templateActions.filter { it.templateId == incoming.id })
+                        dao.putTemplateActions(incomingLinks)
                     }
                 }
             }

@@ -64,7 +64,14 @@ internal class TrainingSessionCoordinator(
                 return@withTransaction
             }
             val facts = databaseSessionFacts(existing)
-            when (TrainingRules.resolveSession(facts, now, idleMinutes = configuredIdleMinutes()).state) {
+            when (
+                TrainingRules.resolveSession(
+                    facts,
+                    now,
+                    idleMinutes = configuredIdleMinutes(),
+                    restTimerActive = restTimerRunning(now)
+                ).state
+            ) {
                 SessionState.ACTIVE -> {
                     val updated = existing.copy(
                         startedAt = existing.startedAt ?: now,
@@ -102,29 +109,52 @@ internal class TrainingSessionCoordinator(
         TimerScheduler.stop(app)
     }
 
+    /** Marks the rest timer as ended at zero and tears down service, alarm and notification. */
+    fun completeRest() = scope.launch(Dispatchers.IO) {
+        dao.putTimer((timer.value ?: RestTimerEntity()).copy(running = false, endAt = null))
+        TimerScheduler.stop(app)
+    }
+
+    fun adjustRest(deltaSeconds: Int) = scope.launch(Dispatchers.IO) {
+        val current = timer.value ?: return@launch
+        val endAt = current.endAt ?: return@launch
+        if (!current.running) return@launch
+        val now = System.currentTimeMillis()
+        val adjusted = (endAt + deltaSeconds * 1000L).coerceIn(now + 1000L, now + 3600_000L)
+        val remaining = ((adjusted - now) / 1000L).toInt().coerceAtLeast(1)
+        dao.putTimer(current.copy(endAt = adjusted))
+        TimerScheduler.start(app, adjusted, remaining)
+    }
+
     fun tick() = scope.launch(Dispatchers.IO) { reconcileSessions() }
 
     fun retryBackup(sessionKey: String) = scope.launch(Dispatchers.IO) {
         localBackups.saveAutoBackup(sessionKey)
     }
 
+    private fun restTimerRunning(now: Long = System.currentTimeMillis()): Boolean =
+        timer.value?.let { it.running && (it.endAt ?: 0L) > now } == true
+
     internal suspend fun databaseSessionFacts(day: DayEntity): SessionFacts {
         val stageEntryIds = dao.stages().mapTo(mutableSetOf()) { it.entryId }
-        val valid = dao.entries().count {
+        val validEntries = dao.entries().filter {
             it.date == day.date && !it.isPlaceholder && it.id in stageEntryIds
         }
-        val planned = dao.dayActions().filter {
+        val plannedActions = dao.dayActions().filter {
             it.date == day.date && it.included
-        }.sumOf { it.targetSets }
+        }
+        val setsByAction = validEntries.groupingBy { it.actionId }.eachCount()
+        val unfinished = plannedActions.count { (setsByAction[it.actionId] ?: 0) < it.targetSets }
         return SessionFacts(
-            day.date,
-            day.isRestDay,
-            planned,
-            valid,
-            day.startedAt,
-            day.lastActiveAt,
-            day.finishedAt,
-            day.reopenedAt
+            date = day.date,
+            isRestDay = day.isRestDay,
+            plannedSets = plannedActions.sumOf { it.targetSets },
+            validSets = validEntries.size,
+            startedAt = day.startedAt,
+            lastActiveAt = day.lastActiveAt,
+            finishedAt = day.finishedAt,
+            reopenedAt = day.reopenedAt,
+            unfinishedPlannedActions = unfinished
         )
     }
 
@@ -137,22 +167,32 @@ internal class TrainingSessionCoordinator(
         val allStages = dao.stages().groupBy { it.entryId }
         val allPlanned = dao.dayActions()
         val idleMinutes = configuredIdleMinutes()
+        val restRunning = (runCatching { dao.timer() }.getOrNull() ?: timer.value)
+            ?.let { it.running && (it.endAt ?: 0L) > now } == true
         allDays.forEach { day ->
+            val dayPlanned = allPlanned.filter { it.date == day.date && it.included }
+            val dayValid = allEntries.filter {
+                it.date == day.date && !it.isPlaceholder && allStages[it.id].orEmpty().isNotEmpty()
+            }
+            val setsByAction = dayValid.groupingBy { it.actionId }.eachCount()
+            val unfinished = dayPlanned.count { (setsByAction[it.actionId] ?: 0) < it.targetSets }
             val facts = SessionFacts(
-                day.date,
-                day.isRestDay,
-                allPlanned.filter {
-                    it.date == day.date && it.included
-                }.sumOf { it.targetSets },
-                allEntries.count {
-                    it.date == day.date && !it.isPlaceholder && allStages[it.id].orEmpty().isNotEmpty()
-                },
-                day.startedAt,
-                day.lastActiveAt,
-                day.finishedAt,
-                day.reopenedAt
+                date = day.date,
+                isRestDay = day.isRestDay,
+                plannedSets = dayPlanned.sumOf { it.targetSets },
+                validSets = dayValid.size,
+                startedAt = day.startedAt,
+                lastActiveAt = day.lastActiveAt,
+                finishedAt = day.finishedAt,
+                reopenedAt = day.reopenedAt,
+                unfinishedPlannedActions = unfinished
             )
-            val resolution = TrainingRules.resolveSession(facts, now, idleMinutes = idleMinutes)
+            val resolution = TrainingRules.resolveSession(
+                facts,
+                now,
+                idleMinutes = idleMinutes,
+                restTimerActive = restRunning
+            )
             if (resolution.shouldPersistCompletion) {
                 val ended = resolution.endedAt ?: facts.lastActiveAt ?: now
                 dao.putDay(day.copy(finishedAt = ended))
@@ -166,26 +206,30 @@ internal class TrainingSessionCoordinator(
     fun resolve(date: String, day: DayEntity?, idleMinutes: Int): SessionResolution {
         val d = day ?: DayEntity(date)
         val stageByEntry = stages.value.groupBy { it.entryId }
-        val valid = entries.value.count {
+        val validEntries = entries.value.filter {
             it.date == d.date && !it.isPlaceholder && stageByEntry[it.id].orEmpty().isNotEmpty()
         }
-        val planned = dayActions.value.filter {
+        val plannedActions = dayActions.value.filter {
             it.date == d.date && it.included
-        }.sumOf { it.targetSets }
+        }
+        val setsByAction = validEntries.groupingBy { it.actionId }.eachCount()
+        val unfinished = plannedActions.count { (setsByAction[it.actionId] ?: 0) < it.targetSets }
         val facts = SessionFacts(
-            d.date,
-            d.isRestDay,
-            planned,
-            valid,
-            d.startedAt,
-            d.lastActiveAt,
-            d.finishedAt,
-            d.reopenedAt
+            date = d.date,
+            isRestDay = d.isRestDay,
+            plannedSets = plannedActions.sumOf { it.targetSets },
+            validSets = validEntries.size,
+            startedAt = d.startedAt,
+            lastActiveAt = d.lastActiveAt,
+            finishedAt = d.finishedAt,
+            reopenedAt = d.reopenedAt,
+            unfinishedPlannedActions = unfinished
         )
         return TrainingRules.resolveSession(
             facts,
             System.currentTimeMillis(),
-            idleMinutes = idleMinutes
+            idleMinutes = idleMinutes,
+            restTimerActive = restTimerRunning()
         )
     }
 

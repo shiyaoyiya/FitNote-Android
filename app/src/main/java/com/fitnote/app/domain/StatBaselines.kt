@@ -208,6 +208,38 @@ object StatBaselineRules {
     )
 }
 
+data class StatPartDisplayConfig(
+    val order: List<String> = emptyList(),
+    val hidden: Set<String> = emptySet()
+)
+
+/** Ordering/visibility rules for the part-status list; unknown or removed part ids are ignored. */
+object StatPartDisplayRules {
+    fun orderedParts(
+        config: StatPartDisplayConfig,
+        parts: List<StatBaselinePart> = StatBaselineRules.parts
+    ): List<StatBaselinePart> {
+        val byId = parts.associateBy { it.id }
+        val ordered = config.order.mapNotNull { byId[it] }.distinctBy { it.id }
+        val seen = ordered.mapTo(mutableSetOf()) { it.id }
+        return ordered + parts.filter { it.id !in seen }
+    }
+
+    fun visibleParts(
+        config: StatPartDisplayConfig,
+        parts: List<StatBaselinePart> = StatBaselineRules.parts
+    ): List<StatBaselinePart> = orderedParts(config, parts).filter { it.id !in config.hidden }
+
+    fun mergeVisibleOrder(
+        newVisibleOrder: List<String>,
+        currentOrderedIds: List<String>
+    ): List<String> {
+        val visible = newVisibleOrder.distinct()
+        val visibleSet = visible.toSet()
+        return visible + currentOrderedIds.filter { it !in visibleSet }
+    }
+}
+
 object StatBaselineCalculator {
     fun calculate(
         entries: List<EntryEntity>,

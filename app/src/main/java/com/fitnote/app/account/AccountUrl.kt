@@ -3,7 +3,7 @@ package com.fitnote.app.account
 import java.net.URI
 
 object AccountUrl {
-    const val DEFAULT_SERVER = "http://192.168.1.180:8088"
+    const val DEFAULT_SERVER = "http://47.106.64.79:5303"
 
     fun normalize(raw: String): Result<String> = runCatching {
         val value = raw.trim().trimEnd('/')

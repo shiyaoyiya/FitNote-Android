@@ -4,7 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fitnote.app.data.AppDatabase
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -17,6 +20,14 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         profileCache = AndroidAccountProfileCache(app)
     )
     val state = repository.state
+    private val loginPrefs = app.getSharedPreferences("fitnote_login_prefs", android.content.Context.MODE_PRIVATE)
+    private val rememberedStore = AndroidRememberedCredentialStore(app)
+    private val _rememberMe = MutableStateFlow(loginPrefs.getBoolean("remember_me", true))
+    val rememberMe: StateFlow<Boolean> = _rememberMe.asStateFlow()
+    private val _rememberPassword = MutableStateFlow(loginPrefs.getBoolean("remember_password", true))
+    val rememberPassword: StateFlow<Boolean> = _rememberPassword.asStateFlow()
+    private val _savedCredential = MutableStateFlow(rememberedStore.read())
+    val savedCredential: StateFlow<RememberedCredential?> = _savedCredential.asStateFlow()
     private val dao = AppDatabase.get(app).dao()
     val trainingTotals = combine(
         dao.observeEntries(),
@@ -41,11 +52,36 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         if (repository.saveServer(value)) repository.checkConnection()
     }
     fun checkConnection() = viewModelScope.launch { repository.checkConnection() }
-    fun register(username: String, password: String, confirmPassword: String) =
-        viewModelScope.launch { repository.register(username, password, confirmPassword) }
+    fun register(username: String, password: String, confirmPassword: String, email: String) =
+        viewModelScope.launch { repository.register(username, password, confirmPassword, email) }
 
-    fun login(username: String, password: String) =
-        viewModelScope.launch { repository.login(username, password) }
+    fun setRememberMe(value: Boolean) {
+        _rememberMe.value = value
+        loginPrefs.edit().putBoolean("remember_me", value).apply()
+    }
+
+    fun setRememberPassword(value: Boolean) {
+        _rememberPassword.value = value
+        loginPrefs.edit().putBoolean("remember_password", value).apply()
+        if (!value) {
+            rememberedStore.clear()
+            _savedCredential.value = null
+        }
+    }
+
+    fun login(username: String, password: String) = viewModelScope.launch {
+        val trimmed = username.trim()
+        repository.login(trimmed, password)
+        if (repository.state.value.session is SessionState.Authenticated) {
+            val remembered = when {
+                _rememberPassword.value -> RememberedCredential(trimmed, password)
+                _rememberMe.value -> RememberedCredential(trimmed, null)
+                else -> null
+            }
+            if (remembered != null) rememberedStore.write(remembered) else rememberedStore.clear()
+            _savedCredential.value = remembered
+        }
+    }
 
     fun logout() = viewModelScope.launch { repository.logout() }
     fun refreshProfile() = viewModelScope.launch { repository.refreshProfile() }

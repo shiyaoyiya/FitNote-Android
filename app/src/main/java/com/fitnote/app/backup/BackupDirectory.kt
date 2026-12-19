@@ -76,20 +76,34 @@ interface BackupFileAccess {
     fun listChildren(treeUri: String): List<BackupDirectoryDocument>
     fun readDocument(documentUri: String): ByteArray
     fun writeDocument(treeUri: String, name: String, text: String): BackupDirectoryDocument
+    fun deleteDocument(documentUri: String)
 }
 
 class BackupDirectoryManager(private val access: BackupFileAccess) {
+    // 已校验文件的缓存：以 documentUri + size + modifiedAt 判定是否可复用，
+    // 避免每次扫描 / 删除 / 备份后重复读取并解析目录内所有备份 JSON。
+    private val inspectedCache = HashMap<String, BackupDirectoryFile>()
+
     fun persistTreePermission(treeUri: String): Boolean = access.persistTreePermission(treeUri)
 
     fun hasWritePermission(treeUri: String): Boolean = access.hasWritePermission(treeUri)
 
+    @Synchronized
     fun scan(treeUri: String): BackupDirectoryListing {
-        val files = access.listChildren(treeUri)
-            .asSequence()
+        val documents = access.listChildren(treeUri)
             .filter { it.name.endsWith(".json", ignoreCase = true) }
-            .map(::inspect)
+        val presentUris = documents.mapTo(mutableSetOf()) { it.documentUri }
+        inspectedCache.keys.retainAll(presentUris)
+        val files = documents
+            .map { document ->
+                val cached = inspectedCache[document.documentUri]
+                if (cached != null && cached.size == document.size && cached.modifiedAt == document.modifiedAt) {
+                    cached.copy(name = document.name)
+                } else {
+                    inspect(document).also { inspectedCache[document.documentUri] = it }
+                }
+            }
             .sortedWith(compareByDescending<BackupDirectoryFile> { it.modifiedAt }.thenByDescending { it.name })
-            .toList()
         return BackupDirectoryListing(access.treeDisplayName(treeUri).ifBlank { "已选目录" }, files)
     }
 
@@ -125,17 +139,33 @@ class BackupDirectoryManager(private val access: BackupFileAccess) {
         )
     }
 
+    @Synchronized
     fun writeSnapshot(treeUri: String, json: String, nowMillis: Long): BackupDirectoryDocument {
-        BackupFormat.parse(json)
+        val parsed = BackupFormat.parse(json)
         val existing = access.listChildren(treeUri)
             .asSequence()
             .filter { it.name.endsWith(".json", ignoreCase = true) }
             .mapTo(mutableSetOf()) { it.name }
-        return access.writeDocument(treeUri, uniqueBackupFileName(existing, nowMillis), json)
+        val document = access.writeDocument(treeUri, uniqueBackupFileName(existing, nowMillis), json)
+        inspectedCache[document.documentUri] = BackupDirectoryFile(
+            documentUri = document.documentUri,
+            name = document.name,
+            size = document.size,
+            modifiedAt = document.modifiedAt,
+            valid = true,
+            summary = parsed.summary
+        )
+        return document
     }
 
     fun readSnapshot(documentUri: String): String =
         access.readDocument(documentUri).decodeToString(throwOnInvalidSequence = true)
+
+    @Synchronized
+    fun delete(documentUri: String) {
+        access.deleteDocument(documentUri)
+        inspectedCache.remove(documentUri)
+    }
 
     companion object {
         const val MAX_BACKUP_BYTES = BackupTextSize.MAX_BYTES

@@ -14,6 +14,25 @@ import kotlinx.coroutines.flow.map
 
 private val Context.fitNoteDataStore by preferencesDataStore("fitnote_settings")
 
+/** 同步镜像最近一次保存的主题，供首帧渲染前直接读取，避免先按默认主题画一帧再切换。 */
+class ThemeModeCache(context: Context) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences("fitnote_ui_cache", Context.MODE_PRIVATE)
+
+    fun read(): String? = prefs.getString(KEY_THEME, null)?.trim()?.lowercase()
+
+    /** 缓存缺失时按浅色（App 默认主题）启动，避免系统深色设备先闪一帧深色。 */
+    fun readOrDefault(): String = read()?.takeIf { it == "system" || it == "light" || it == "dark" } ?: "light"
+
+    fun write(themeMode: String) {
+        prefs.edit().putString(KEY_THEME, themeMode.trim().lowercase()).commit()
+    }
+
+    private companion object {
+        const val KEY_THEME = "theme_mode"
+    }
+}
+
 class SettingsStore(private val context: Context) {
     private object Keys {
         val theme = stringPreferencesKey("theme")
@@ -24,6 +43,10 @@ class SettingsStore(private val context: Context) {
         val glass = booleanPreferencesKey("glass_auto_degrade")
         val baselines = stringPreferencesKey("part_baselines")
         val idle = intPreferencesKey("idle_minutes")
+        val autoStartRest = booleanPreferencesKey("auto_start_rest")
+        val restChestBackLeg = intPreferencesKey("rest_chest_back_leg_seconds")
+        val restShoulderArm = intPreferencesKey("rest_shoulder_arm_seconds")
+        val restAbs = intPreferencesKey("rest_abs_seconds")
     }
 
     private fun read(p: Preferences) = ThemeSettings(
@@ -35,7 +58,11 @@ class SettingsStore(private val context: Context) {
         glassAutoDegrade = p[Keys.glass] ?: true,
         partBaselines = p[Keys.baselines] ?: "",
         idleMinutes = p[Keys.idle]?.let(TrainingRules::normalizeIdleMinutes)
-            ?: TrainingRules.DEFAULT_IDLE_MINUTES
+            ?: TrainingRules.DEFAULT_IDLE_MINUTES,
+        autoStartRest = p[Keys.autoStartRest] ?: true,
+        chestBackLegRestSeconds = p[Keys.restChestBackLeg] ?: 180,
+        shoulderArmRestSeconds = p[Keys.restShoulderArm] ?: 120,
+        absRestSeconds = p[Keys.restAbs] ?: 60
     )
 
     val settings: Flow<ThemeSettings> = context.fitNoteDataStore.data.map(::read)
@@ -51,6 +78,10 @@ class SettingsStore(private val context: Context) {
             p[Keys.glass] = next.glassAutoDegrade
             p[Keys.baselines] = next.partBaselines
             p[Keys.idle] = TrainingRules.normalizeIdleMinutes(next.idleMinutes)
+            p[Keys.autoStartRest] = next.autoStartRest
+            p[Keys.restChestBackLeg] = next.chestBackLegRestSeconds.coerceIn(15, 600)
+            p[Keys.restShoulderArm] = next.shoulderArmRestSeconds.coerceIn(15, 600)
+            p[Keys.restAbs] = next.absRestSeconds.coerceIn(15, 600)
         }
     }
     suspend fun inheritLegacyTheme(isDark: Boolean) = update { it.copy(themeMode = if (isDark) "dark" else "light") }

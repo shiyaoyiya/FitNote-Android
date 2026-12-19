@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 Compose 主题的 background 一致，用于窗口背景与系统启动画面，避免先白屏或先深色再跳色。 -->
+    <color name="fitnote_launch_light">#FFF4F7FB</color>
+    <color name="fitnote_launch_dark">#FF090C12</color>
+</resources>

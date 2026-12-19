@@ -1,5 +1,6 @@
 package com.fitnote.app.announcements
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,8 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -32,13 +35,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import java.text.DateFormat
 import java.util.Date
 
@@ -82,9 +91,10 @@ fun AnnouncementScreenContent(
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            TextButton(onClick = onBack) { Text("返回") }
+            LiquidGlassButton(text = "返回", onClick = onBack, compact = true)
             Column(Modifier.weight(1f)) {
                 Text("系统公告", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
@@ -95,20 +105,57 @@ fun AnnouncementScreenContent(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(
+            LiquidGlassButton(
+                text = if (state.loading) "刷新中" else "刷新",
                 onClick = onRefresh,
                 enabled = !state.loading,
+                compact = true,
                 modifier = Modifier.testTag("announcement-refresh")
-            ) { Text(if (state.loading) "刷新中" else "刷新") }
+            )
         }
-        PrimaryTabRow(selectedTabIndex = state.category.ordinal) {
-            AnnouncementCategory.entries.forEach { category ->
-                Tab(
-                    selected = state.category == category,
-                    onClick = { onSelectCategory(category) },
-                    text = { Text(category.label) },
-                    modifier = Modifier.testTag("announcement-tab-${category.name.lowercase()}")
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .fitLiquidGlassSurface(
+                    shape = RoundedCornerShape(50),
+                    blurRadius = 4.dp,
+                    refractionHeight = 14.dp,
+                    refractionAmount = 24.dp,
+                    shadowRadius = 10.dp,
+                    shadowOffsetY = 2.dp
                 )
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AnnouncementCategory.entries.forEach { category ->
+                val selected = state.category == category
+                val tabShape = RoundedCornerShape(50)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 38.dp)
+                        .clip(tabShape)
+                        .then(
+                            if (selected) Modifier.background(MaterialTheme.colorScheme.primary, tabShape)
+                            else Modifier
+                        )
+                        .selectable(
+                            selected = selected,
+                            onClick = { onSelectCategory(category) },
+                            role = Role.Tab
+                        )
+                        .testTag("announcement-tab-${category.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        category.label,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
         if (state.loading) {
@@ -160,10 +207,11 @@ fun AnnouncementScreenContent(
                             }
                         } else if (state.hasMore) {
                             item("more") {
-                                OutlinedButton(
+                                LiquidGlassButton(
+                                    text = "加载更多",
                                     onClick = onLoadMore,
                                     modifier = Modifier.fillMaxWidth().testTag("announcement-load-more")
-                                ) { Text("加载更多") }
+                                )
                             }
                         } else if (state.rows.isNotEmpty() && !state.fromCache) {
                             item("end") {
@@ -219,26 +267,50 @@ private fun MessagePanel(
     onAction: () -> Unit,
     tag: String
 ) {
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).testTag(tag),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.errorContainer
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag(tag)
+            .fitLiquidGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                blurRadius = 4.dp,
+                refractionHeight = 16.dp,
+                refractionAmount = 26.dp,
+                surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
-            Text(detail, color = MaterialTheme.colorScheme.onErrorContainer)
-            TextButton(onClick = onAction) { Text(action) }
-        }
+        Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+        Text(detail, color = MaterialTheme.colorScheme.onErrorContainer)
+        LiquidGlassButton(text = action, onClick = onAction, compact = true)
     }
 }
 
 @Composable
 private fun AnnouncementCard(row: AnnouncementRow, onClick: () -> Unit) {
     val item = row.announcement
-    Card(
-        Modifier.fillMaxWidth().testTag("announcement-item-${item.id}").clickable(onClick = onClick)
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("announcement-item-${item.id}")
+            .fitLiquidGlassSurface(
+                shape = shape,
+                blurRadius = 6.dp,
+                refractionHeight = 20.dp,
+                refractionAmount = 34.dp,
+                depthEffect = true,
+                shadowRadius = 14.dp,
+                shadowOffsetY = 4.dp,
+                surfaceColor = if (item.pinned) MaterialTheme.colorScheme.error.copy(alpha = 0.10f) else null
+            )
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(typeIcon(item.type), style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.padding(horizontal = 4.dp))
@@ -276,7 +348,6 @@ private fun AnnouncementCard(row: AnnouncementRow, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-        }
     }
 }
 
@@ -287,50 +358,53 @@ private fun AnnouncementDetailDialog(
     onClose: () -> Unit
 ) {
     val item = state.announcement
-    Dialog(onDismissRequest = onClose) {
-        Surface(
-            Modifier.fillMaxWidth().widthIn(max = 560.dp).testTag("announcement-detail"),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface
+    GlassDialog(visible = true, onDismissRequest = onClose) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp)
+                .testTag("announcement-detail"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(typeIcon(item.type), style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.padding(horizontal = 4.dp))
-                    Text(
-                        item.title,
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (item.pinned) Text("置顶", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
-                Text("${item.typeText} · ${AnnouncementPresentation.date(item.publishTime)}")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(typeIcon(item.type), style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.padding(horizontal = 4.dp))
                 Text(
-                    "浏览次数 ${item.viewCount} · ${if (state.opened) "已浏览" else "未浏览"}",
-                    modifier = Modifier.testTag("announcement-detail-views")
+                    item.title,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
                 )
-                if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (state.error != null) {
-                    MessagePanel(
-                        title = if (state.fromCache) "详情未更新，显示已缓存或列表内容（非实时）" else "详情加载失败",
-                        detail = state.error,
-                        action = "重试详情",
-                        onAction = onRetry,
-                        tag = "announcement-detail-error"
-                    )
-                }
-                Text(
-                    item.content.ifBlank { "暂无正文" },
-                    modifier = Modifier.testTag("announcement-detail-content"),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                item.publishAdminName?.let { Text("发布者：$it", style = MaterialTheme.typography.bodySmall) }
-                Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
+                if (item.pinned) Text("置顶", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
             }
+            Text("${item.typeText} · ${AnnouncementPresentation.date(item.publishTime)}")
+            Text(
+                "浏览次数 ${item.viewCount} · ${if (state.opened) "已浏览" else "未浏览"}",
+                modifier = Modifier.testTag("announcement-detail-views")
+            )
+            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.error != null) {
+                MessagePanel(
+                    title = if (state.fromCache) "详情未更新，显示已缓存或列表内容（非实时）" else "详情加载失败",
+                    detail = state.error,
+                    action = "重试详情",
+                    onAction = onRetry,
+                    tag = "announcement-detail-error"
+                )
+            }
+            Text(
+                item.content.ifBlank { "暂无正文" },
+                modifier = Modifier.testTag("announcement-detail-content"),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            item.publishAdminName?.let { Text("发布者：$it", style = MaterialTheme.typography.bodySmall) }
+            LiquidGlassButton(
+                text = "关闭",
+                onClick = onClose,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

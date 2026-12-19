@@ -21,36 +21,21 @@ data class VisualEffectsPlan(
 )
 
 /**
- * Resolves the user's visual choices together with platform accessibility signals.
- * A visual preference only changes presentation; it never gates an action or its data.
+ * Resolves the liquid glass presentation.
+ *
+ * Liquid glass is FitNote's only visual style: there is no user-facing switch and legacy
+ * `liquidGlassEnabled` values in old backups are ignored. Only system-level readability
+ * signals (reduce transparency / high contrast) degrade glass to an opaque surface.
+ * Reduced motion no longer disables glass because the glass itself is static.
  */
 object VisualPreferences {
     fun resolve(settings: ThemeSettings, system: SystemVisualState): VisualEffectsPlan {
-        val useBackdrop: Boolean
-        val reason: GlassFallbackReason
-        when {
-            system.reduceTransparency || system.highContrast -> {
-                useBackdrop = false
-                reason = GlassFallbackReason.REDUCED_TRANSPARENCY
-            }
-            !settings.liquidGlassEnabled -> {
-                useBackdrop = false
-                reason = GlassFallbackReason.USER_DISABLED
-            }
-            settings.glassAutoDegrade && system.reduceMotion -> {
-                useBackdrop = false
-                reason = GlassFallbackReason.REDUCED_MOTION
-            }
-            else -> {
-                useBackdrop = true
-                reason = GlassFallbackReason.NONE
-            }
-        }
+        val degraded = system.reduceTransparency || system.highContrast
         return VisualEffectsPlan(
-            useBackdrop = useBackdrop,
+            useBackdrop = !degraded,
             useBubbleFill = settings.bubbleFill,
-            useOpaqueFallback = !useBackdrop,
-            fallbackReason = reason
+            useOpaqueFallback = degraded,
+            fallbackReason = if (degraded) GlassFallbackReason.REDUCED_TRANSPARENCY else GlassFallbackReason.NONE
         )
     }
 }

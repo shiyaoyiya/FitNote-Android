@@ -97,14 +97,31 @@ class TrainingCatalogUseCases(
         notify("已从当前动作库移除，历史记录保留")
     }
 
-    suspend fun saveTemplate(id: String?, name: String, color: String, links: List<Pair<String, Int>>) {
-        try {
-            templates.save(id, name, color, links.map { (actionId, sets) -> TemplateLinkDraft(actionId, sets) })
-            notify("模板已保存")
+    suspend fun saveTemplate(
+        id: String?,
+        name: String,
+        color: String,
+        links: List<Pair<String, Int>>,
+        quiet: Boolean = false
+    ): String? {
+        return try {
+            val savedId = templates.save(id, name, color, links.map { (actionId, sets) -> TemplateLinkDraft(actionId, sets) })
+            if (!quiet) notify("模板已保存")
+            savedId
         } catch (error: IllegalArgumentException) {
             notify(error.message ?: "模板保存失败")
+            null
         } catch (error: IllegalStateException) {
             notify(error.message ?: "模板保存失败")
+            null
+        }
+    }
+
+    suspend fun reorderTemplates(orderedIds: List<String>) {
+        try {
+            templates.reorder(orderedIds)
+        } catch (error: RuntimeException) {
+            notify(error.message ?: "模板排序失败")
         }
     }
 

@@ -12,22 +12,88 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+@Suppress("UNUSED_PARAMETER")
 class AndroidAccountSettingsStore(context: Context) : AccountSettingsStore {
+    // 服务器地址写死为默认地址，不再读取本地历史配置。
+    override fun readServerUrl(): String = AccountUrl.DEFAULT_SERVER
+
+    override fun writeServerUrl(serverUrl: String) = Unit
+}
+
+data class RememberedCredential(
+    val username: String,
+    val password: String? = null
+)
+
+/**
+ * Remembers the login form's username/password (when the user chooses so) with the same
+ * Keystore AES-GCM protection as the session, stored in [AndroidSecureSessionStore.PREFS_NAME]
+ * so the existing cloud-backup/device-transfer exclusions apply to it as well.
+ */
+class AndroidRememberedCredentialStore(
+    context: Context,
+    private val gson: Gson = Gson()
+) {
     private val preferences = context.applicationContext.getSharedPreferences(
-        "fitnote_account_preferences",
+        AndroidSecureSessionStore.PREFS_NAME,
         Context.MODE_PRIVATE
     )
 
-    override fun readServerUrl(): String =
-        preferences.getString(KEY_SERVER_URL, null)?.takeIf { it.isNotBlank() }
-            ?: AccountUrl.DEFAULT_SERVER
+    @Synchronized
+    fun read(): RememberedCredential? {
+        val encoded = preferences.getString(KEY_REMEMBERED, null) ?: return null
+        return runCatching {
+            val parts = encoded.split(':', limit = 2)
+            require(parts.size == 2)
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+            val clear = cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
+            gson.fromJson(clear, RememberedCredential::class.java)
+        }.getOrElse {
+            clear()
+            null
+        }
+    }
 
-    override fun writeServerUrl(serverUrl: String) {
-        preferences.edit { putString(KEY_SERVER_URL, serverUrl) }
+    @Synchronized
+    fun write(credential: RememberedCredential) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val ciphertext = cipher.doFinal(gson.toJson(credential).toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+            ":" + Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+        preferences.edit(commit = true) { putString(KEY_REMEMBERED, encoded) }
+    }
+
+    @Synchronized
+    fun clear() {
+        preferences.edit(commit = true) { remove(KEY_REMEMBERED) }
+    }
+
+    private fun secretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(
+                KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+            )
+            generateKey()
+        }
     }
 
     private companion object {
-        const val KEY_SERVER_URL = "server_url"
+        const val KEY_REMEMBERED = "remembered_credential"
+        const val KEY_ALIAS = "fitnote.account.remember.v1"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 }
 
