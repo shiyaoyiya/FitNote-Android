@@ -19,6 +19,9 @@ public interface SharedTemplateService {
 
     String download(Long id);
 
+    /** 按分享码下载（登录后可用；私密链接待审核态或已上架态均可导入）。 */
+    String downloadByCode(String shareCode);
+
     List<TagVO> tagList();
 
     void setOfficial(Long id, OfficialDTO dto);

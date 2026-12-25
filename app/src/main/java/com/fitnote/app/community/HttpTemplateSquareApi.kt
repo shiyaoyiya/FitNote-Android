@@ -90,6 +90,95 @@ class HttpTemplateSquareApi(
         }
     }
 
+    override suspend fun detailByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String?,
+        timeoutMillis: Int
+    ): ApiResult<SquareTemplateDetail> {
+        val code = shareCode.trim()
+        if (code.isEmpty()) return failure(ApiFailureKind.INVALID_ADDRESS, "分享码无效")
+        val url = "$serverUrl/api/template/share/${encode(code)}"
+        val token = bearerToken?.takeIf { it.isNotBlank() }
+        val initial = envelope(url, timeoutMillis, token)
+        val result = if (initial is ApiResult.Failure &&
+            initial.kind == ApiFailureKind.UNAUTHORIZED &&
+            token != null
+        ) {
+            envelope(url, timeoutMillis)
+        } else {
+            initial
+        }
+        return when (result) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> when (val parsed = parseDetail(result.value.data)) {
+                is ApiResult.Failure -> parsed
+                is ApiResult.Success -> ApiResult.Success(parsed.value.copy(shareCode = code))
+            }
+        }
+    }
+
+    override suspend fun report(
+        serverUrl: String,
+        bearerToken: String,
+        targetId: Long,
+        reason: Int,
+        detail: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> {
+        if (targetId <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "模板编号无效")
+        if (bearerToken.isBlank()) return failure(ApiFailureKind.UNAUTHORIZED, "请先登录后再举报")
+        val body = JsonObject().apply {
+            addProperty("targetType", "template")
+            addProperty("targetId", targetId)
+            addProperty("reason", reason)
+            if (detail.isNotBlank()) addProperty("detail", detail.trim())
+        }.toString()
+        return when (
+            val result = envelope(
+                url = "${serverUrl.trimEnd('/')}/api/template/report",
+                timeoutMillis = timeoutMillis,
+                bearerToken = bearerToken,
+                method = "POST",
+                body = body
+            )
+        ) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> ApiResult.Success(Unit)
+        }
+    }
+
+    override suspend fun downloadByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<String> {
+        val code = shareCode.trim()
+        if (code.isEmpty()) return failure(ApiFailureKind.INVALID_ADDRESS, "分享码无效")
+        if (bearerToken.isBlank()) {
+            return failure(ApiFailureKind.UNAUTHORIZED, "请先登录后再下载模板")
+        }
+        val url = "${serverUrl.trimEnd('/')}/api/template/share/${encode(code)}/download"
+        return when (val result = envelope(url, timeoutMillis, bearerToken)) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> {
+                val data = result.value.data
+                val payload = when {
+                    data == null || data.isJsonNull -> null
+                    data.isJsonPrimitive && data.asJsonPrimitive.isString -> data.asString
+                    data.isJsonObject || data.isJsonArray -> data.toString()
+                    else -> null
+                }
+                if (payload.isNullOrBlank()) {
+                    failure(ApiFailureKind.INVALID_RESPONSE, "服务器未返回可导入的模板数据")
+                } else {
+                    ApiResult.Success(payload)
+                }
+            }
+        }
+    }
+
     override suspend fun download(
         serverUrl: String,
         id: Long,
@@ -187,13 +276,15 @@ class HttpTemplateSquareApi(
         url: String,
         timeoutMillis: Int,
         bearerToken: String? = null,
-        method: String = "GET"
+        method: String = "GET",
+        body: String? = null
     ): ApiResult<Envelope> {
         val response = try {
             transport.execute(
                 AccountHttpRequest(
                     method = method,
                     url = url,
+                    body = body,
                     bearerToken = bearerToken,
                     timeoutMillis = timeoutMillis.coerceAtLeast(1)
                 )

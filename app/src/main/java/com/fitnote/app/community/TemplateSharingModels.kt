@@ -11,7 +11,13 @@ enum class ShareField {
 }
 
 enum class ShareFormMode {
+    /** 把本地模板首次分享到广场（服务端新建分享并送审）。 */
     PUBLISH,
+
+    /** 把已有私链分享申请上架广场（补齐展示信息后调用 publish，仅链接访问不受影响）。 */
+    PUBLISH_RECORD,
+
+    /** 修改已有分享的展示信息（保存后重新送审）。 */
     EDIT
 }
 

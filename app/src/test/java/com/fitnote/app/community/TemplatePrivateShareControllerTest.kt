@@ -152,10 +152,19 @@ class TemplatePrivateShareControllerTest {
 
         controller.publishRecord(51)
 
+        val form = controller.state.value.form
+        assertNotNull(form)
+        assertEquals(ShareFormMode.PUBLISH_RECORD, form!!.mode)
+        assertEquals(51L, form.recordId)
+        assertTrue(api.publishRequests.isEmpty())
+
+        controller.updateFields("上肢推", "推胸入门", "#378BFF", emptyList())
+        controller.submitForm()
+
         val sent = api.publishRequests.single()
-        assertEquals("上肢推", sent.name)
-        assertEquals("上肢推", sent.description)
+        assertEquals("推胸入门", sent.description)
         assertEquals("#378BFF", sent.coverColor)
+        assertNull(controller.state.value.form)
         assertTrue(controller.state.value.message.orEmpty().contains("广场"))
     }
 }

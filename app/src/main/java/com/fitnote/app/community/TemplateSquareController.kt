@@ -279,7 +279,131 @@ class TemplateSquareController(
     suspend fun retryDetail() {
         val detail = _state.value.detail ?: return
         if (detail.loading) return
-        openDetail(detail.summary.id)
+        val code = detail.shareCode
+        if (code != null && detail.summary.id <= 0L) openDetailByCode(code) else openDetail(detail.summary.id)
+    }
+
+    /** 通过分享码打开模板详情（私链无需登录也能看；导入仍要求登录）。 */
+    suspend fun openDetailByCode(shareCode: String) {
+        val code = shareCode.trim()
+        if (code.isEmpty()) return
+        val generation = ++detailGeneration
+        val placeholder = SquareTemplate(
+            id = 0L,
+            name = "分享的模板",
+            description = "",
+            coverColor = "",
+            actionCount = 0,
+            totalSets = 0,
+            isOfficial = 0,
+            sortWeight = 0,
+            viewCount = 0,
+            collectCount = 0,
+            downloadCount = 0,
+            createTime = null,
+            userName = null,
+            tags = emptyList()
+        )
+        _state.value = _state.value.copy(
+            shareLinkError = null,
+            reportMessage = null,
+            detail = TemplateSquareDetailState(
+                summary = placeholder,
+                loading = true,
+                fromCache = false,
+                error = null,
+                shareCode = code
+            )
+        )
+        when (val result = api.detailByCode(serverUrl, code, bearerToken, timeoutMillis)) {
+            is ApiResult.Success -> {
+                if (generation != detailGeneration) return
+                val fresh = result.value.copy(shareCode = code)
+                _state.value = _state.value.copy(
+                    detail = TemplateSquareDetailState(
+                        summary = fresh.summary,
+                        actions = fresh.actions,
+                        totalSets = fresh.totalSets,
+                        templateData = fresh.templateData,
+                        collected = fresh.collected,
+                        loading = false,
+                        fromCache = false,
+                        error = null,
+                        shareCode = code
+                    ),
+                    shareLinkError = null
+                )
+            }
+
+            is ApiResult.Failure -> {
+                if (generation != detailGeneration) return
+                _state.value = _state.value.copy(
+                    detail = null,
+                    shareLinkError = result.message.ifBlank { "分享已失效" }
+                )
+            }
+        }
+    }
+
+    fun clearShareLinkError() {
+        _state.value = _state.value.copy(shareLinkError = null)
+    }
+
+    fun requestReport(id: Long, name: String) {
+        if (id <= 0L) return
+        if (bearerToken == null || userId == null) {
+            _state.value = _state.value.copy(reportMessage = "请先登录后再举报")
+            return
+        }
+        _state.value = _state.value.copy(
+            reportTargetId = id,
+            reportTargetName = name,
+            reportSubmitting = false,
+            reportError = null
+        )
+    }
+
+    fun cancelReport() {
+        _state.value = _state.value.copy(
+            reportTargetId = null,
+            reportTargetName = "",
+            reportSubmitting = false,
+            reportError = null
+        )
+    }
+
+    suspend fun submitReport(reason: Int, detail: String) {
+        val current = _state.value
+        val targetId = current.reportTargetId ?: return
+        if (current.reportSubmitting) return
+        val token = bearerToken
+        if (token == null || userId == null) {
+            _state.value = current.copy(reportError = "请先登录后再举报")
+            return
+        }
+        _state.value = current.copy(reportSubmitting = true, reportError = null)
+        when (val result = api.report(serverUrl, token, targetId, reason, detail.trim().take(200), timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    reportTargetId = null,
+                    reportTargetName = "",
+                    reportSubmitting = false,
+                    reportError = null,
+                    reportMessage = "举报已提交，我们会尽快处理"
+                )
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    reportSubmitting = false,
+                    reportError = result.message.ifBlank { "举报提交失败，请稍后再试" }
+                )
+            }
+        }
+    }
+
+    fun clearReportMessage() {
+        _state.value = _state.value.copy(reportMessage = null)
     }
 
     /**
@@ -722,7 +846,9 @@ class TemplateSquareController(
         actions = actions,
         totalSets = totalSets,
         collected = collected,
-        templateData = templateData
+        templateData = templateData,
+        // 保留分享码：通过链接打开的详情导入时必须走 /share/{code}/download，不能用广场 id 下载
+        shareCode = shareCode
     )
 
     private sealed interface LoadResult {

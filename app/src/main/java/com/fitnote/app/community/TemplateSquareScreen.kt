@@ -67,6 +67,10 @@ import com.fitnote.app.ui.components.GlassPanel
 import com.fitnote.app.ui.components.GlassSearchField
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.NoticeDialog
+import com.fitnote.app.ui.components.ReportDialog
+import com.fitnote.app.ui.components.ReportMenuButton
+import com.fitnote.app.ui.components.TransientMessagePill
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import androidx.compose.ui.platform.LocalFocusManager
@@ -88,6 +92,7 @@ import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 
 @Composable
@@ -110,6 +115,15 @@ fun TemplateSquareRoute(
         vm.bindAccount(accountState.serverUrl, accountState.session)
     }
     LaunchedEffect(vm) { vm.onSquareShown() }
+    // 深链 fitnote://share/template/{code}：切到模板广场后按分享码打开详情，未登录也可查看，导入时再要求登录。
+    val pendingLink by ShareDeepLink.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingLink) {
+        val link = pendingLink
+        if (link != null && link.kind == ShareDeepLink.Kind.TEMPLATE) {
+            vm.openDetailByCode(link.code)
+            ShareDeepLink.clear(link)
+        }
+    }
     TemplateSquareScreen(
         state = state,
         sourceServer = sourceServer,
@@ -128,6 +142,11 @@ fun TemplateSquareRoute(
         onRequestImport = vm::requestImport,
         onConfirmImport = vm::confirmImport,
         onCancelImport = vm::cancelImport,
+        onRequestReport = vm::requestReport,
+        onCancelReport = vm::cancelReport,
+        onSubmitReport = vm::submitReport,
+        onClearReportMessage = vm::clearReportMessage,
+        onDismissShareLinkError = vm::clearShareLinkError,
         embedded = embedded,
         selectedTab = selectedTab,
         onSelectTab = onSelectTab,
@@ -156,6 +175,11 @@ fun TemplateSquareScreen(
     onRequestImport: () -> Unit,
     onConfirmImport: () -> Unit,
     onCancelImport: () -> Unit,
+    onRequestReport: (Long, String) -> Unit = { _, _ -> },
+    onCancelReport: () -> Unit = {},
+    onSubmitReport: (Int, String) -> Unit = { _, _ -> },
+    onClearReportMessage: () -> Unit = {},
+    onDismissShareLinkError: () -> Unit = {},
     embedded: Boolean = false,
     selectedTab: Int = 1,
     onSelectTab: (Int) -> Unit = {},
@@ -302,7 +326,11 @@ fun TemplateSquareScreen(
                                 squareEnterGate.takeForComposition()
                             }
                             StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = squareEnterGate) {
-                                TemplateSquareCard(template) { onOpenDetail(template.id) }
+                                TemplateSquareCard(
+                                    template = template,
+                                    onReport = { if (signedIn) onRequestReport(template.id, template.name) else onLogin() },
+                                    onClick = { onOpenDetail(template.id) }
+                                )
                             }
                         }
                         if (state.loadMoreError != null) {
@@ -462,31 +490,79 @@ fun TemplateSquareScreen(
                     .testTag("template-square-manage-sharing")
             )
         }
+        state.reportMessage?.let { message ->
+            TransientMessagePill(
+                message = message,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomInset + 78.dp)
+                    .testTag("square-report-message")
+            )
+        }
+    }
+    LaunchedEffect(state.reportMessage) {
+        if (state.reportMessage != null) {
+            delay(2400)
+            onClearReportMessage()
+        }
     }
 
-    // GlassDialogHost keeps a single dialog; the import preview takes priority and the detail
-    // dialog re-enters composition (and re-registers itself) when the preview closes.
+    // GlassDialogHost keeps a single dialog: 举报弹层 → 导入预览 → 链接错误提示 → 详情。
+    // 前一层关闭后详情弹窗会重新进入组合并重新注册，所以这里用 if/else 而不是叠加多个 GlassDialog。
     val importPreview = state.importPreview
-    if (importPreview != null) {
-        CommunityImportPreviewDialog(
-            preview = importPreview,
-            importing = state.importing,
-            onConfirm = onConfirmImport,
-            onCancel = onCancelImport
-        )
-    } else {
-        state.detail?.let { detail ->
-            TemplateSquareDetailDialog(
-                state = detail,
+    val reportTargetId = state.reportTargetId
+    when {
+        reportTargetId != null -> {
+            ReportDialog(
+                targetName = state.reportTargetName,
+                submitting = state.reportSubmitting,
+                error = state.reportError,
+                onDismiss = onCancelReport,
+                onSubmit = onSubmitReport,
+                testTag = "square-report-dialog"
+            )
+        }
+
+        importPreview != null -> {
+            CommunityImportPreviewDialog(
+                preview = importPreview,
                 importing = state.importing,
                 importError = state.importError,
-                importMessage = state.importMessage,
-                signedIn = signedIn,
-                onRetry = onRetryDetail,
-                onClose = onCloseDetail,
-                onLogin = onLogin,
-                onRequestImport = onRequestImport
+                onConfirm = onConfirmImport,
+                onCancel = onCancelImport
             )
+        }
+
+        state.detail == null && state.shareLinkError != null -> {
+            NoticeDialog(
+                title = "无法打开分享",
+                message = state.shareLinkError,
+                onDismiss = onDismissShareLinkError,
+                testTag = "square-share-link-error"
+            )
+        }
+
+        else -> {
+            state.detail?.let { detail ->
+                TemplateSquareDetailDialog(
+                    state = detail,
+                    importing = state.importing,
+                    importError = state.importError,
+                    importMessage = state.importMessage,
+                    signedIn = signedIn,
+                    onRetry = onRetryDetail,
+                    onClose = onCloseDetail,
+                    onLogin = onLogin,
+                    onRequestImport = onRequestImport,
+                    onReport = {
+                        if (signedIn) {
+                            onRequestReport(detail.summary.id, detail.summary.name)
+                        } else {
+                            onLogin()
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -525,7 +601,7 @@ private fun SquareTagDropdown(
 private const val ALL_TAGS_VALUE = "__all__"
 
 @Composable
-private fun TemplateSquareCard(template: SquareTemplate, onClick: () -> Unit) {
+private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, onClick: () -> Unit) {
     GlassPanel(
         modifier = Modifier.fillMaxWidth().testTag("square-item-${template.id}"),
         onClick = onClick,
@@ -571,6 +647,11 @@ private fun TemplateSquareCard(template: SquareTemplate, onClick: () -> Unit) {
                     )
                 }
             }
+            ReportMenuButton(
+                onReport = onReport,
+                testTag = "square-report-${template.id}",
+                menuTestTag = "square-report-menu-${template.id}"
+            )
         }
         Text(
             template.description.ifBlank { "暂无说明" },
@@ -607,7 +688,8 @@ private fun TemplateSquareDetailDialog(
     onRetry: () -> Unit,
     onClose: () -> Unit,
     onLogin: () -> Unit,
-    onRequestImport: () -> Unit
+    onRequestImport: () -> Unit,
+    onReport: () -> Unit
 ) {
     val item = state.summary
     val colors = MaterialTheme.colorScheme
@@ -651,6 +733,13 @@ private fun TemplateSquareDetailDialog(
                     ) {
                         Text("官方", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
+                }
+                if (item.id > 0L) {
+                    ReportMenuButton(
+                        onReport = onReport,
+                        testTag = "square-detail-report",
+                        menuTestTag = "square-detail-report-menu"
+                    )
                 }
                 DialogCloseIcon(onClick = onClose, modifier = Modifier.testTag("square-detail-close"))
             }
@@ -762,6 +851,7 @@ private fun TemplateSquareDetailDialog(
 private fun CommunityImportPreviewDialog(
     preview: CommunityImportPreview,
     importing: Boolean,
+    importError: String?,
     onConfirm: () -> Unit,
     onCancel: () -> Unit
 ) {
@@ -839,6 +929,14 @@ private fun CommunityImportPreviewDialog(
             if (importing) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().testTag("square-import-progress"))
                 Text("正在下载并原子写入本地模板…", style = MaterialTheme.typography.bodySmall)
+            }
+            importError?.takeIf { it.isNotBlank() }?.let { error ->
+                Text(
+                    error,
+                    color = colors.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("square-import-error")
+                )
             }
             Row(
                 Modifier.fillMaxWidth(),

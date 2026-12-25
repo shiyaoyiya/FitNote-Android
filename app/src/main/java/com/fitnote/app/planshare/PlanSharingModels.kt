@@ -2,7 +2,16 @@ package com.fitnote.app.planshare
 
 enum class ShareField { NAME, DESCRIPTION, COVER_COLOR, TAGS, SOURCE }
 
-enum class ShareFormMode { PUBLISH, EDIT }
+enum class ShareFormMode {
+    /** 从本地计划首次分享。 */
+    PUBLISH,
+
+    /** 把已有私链计划申请上架广场：补齐展示信息后调用 publish，仅链接访问不受影响。 */
+    PUBLISH_RECORD,
+
+    /** 修改已有分享的展示信息。 */
+    EDIT
+}
 
 /** 表单打开时冻结的本地计划快照（只读预览，之后本地计划再改不影响）。 */
 data class FrozenLocalPlan(

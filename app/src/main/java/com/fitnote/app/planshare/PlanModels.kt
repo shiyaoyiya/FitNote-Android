@@ -1,5 +1,6 @@
 package com.fitnote.app.planshare
 
+import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
 
 /** 计划广场独立标签词表（与模板标签分开维护）。 */
@@ -59,7 +60,9 @@ data class PlanDetailDay(
 
 data class PlanDetail(
     val summary: PlanSummary,
-    val days: List<PlanDetailDay>
+    val days: List<PlanDetailDay>,
+    /** 通过分享码打开时记录分享码，导入走 /share/{code}/download 以支持仅链接可见的分享。 */
+    val shareCode: String? = null
 )
 
 /** download 响应：摘要 + planData JSON 字符串。 */
@@ -182,6 +185,15 @@ interface PlanSquareApi {
         bearerToken: String?,
         timeoutMillis: Int
     ): ApiResult<PlanDetail>
+
+    /** 按分享码公开读取详情（私链 / 已上架链接通用，无需登录）。 */
+    suspend fun detailByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String?,
+        timeoutMillis: Int
+    ): ApiResult<PlanDetail> =
+        ApiResult.Failure(ApiFailureKind.INVALID_RESPONSE, "当前版本不支持通过分享链接打开计划")
 }
 
 /** 下载等需登录接口。收藏接口（/api/plan/collect）已下线，客户端不再定义收藏请求。 */
@@ -192,6 +204,26 @@ interface PlanCommunityApi {
         bearerToken: String,
         timeoutMillis: Int
     ): ApiResult<PlanDownload>
+
+    /** 按分享码下载（私链 / 已上架链接通用）。默认失败以兼容旧实现。 */
+    suspend fun downloadByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<PlanDownload> =
+        ApiResult.Failure(ApiFailureKind.INVALID_RESPONSE, "服务器未提供分享链接下载接口")
+
+    /** 举报计划（需登录）。reason: 1 广告引流 / 2 垃圾信息 / 3 不良信息 / 4 侵权抄袭 / 5 其他。 */
+    suspend fun report(
+        serverUrl: String,
+        bearerToken: String,
+        targetId: Long,
+        reason: Int,
+        detail: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> =
+        ApiResult.Failure(ApiFailureKind.UNAUTHORIZED, "当前版本不支持举报")
 }
 
 /** 我的分享 / 发布 / 改展示信息 / 下架 / 重提 等登录态写接口。 */

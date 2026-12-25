@@ -38,7 +38,8 @@ data class TemplateSquareDetailState(
     val collected: Boolean = false,
     val loading: Boolean,
     val fromCache: Boolean,
-    val error: String?
+    val error: String?,
+    val shareCode: String? = null
 )
 
 data class TemplateSquareUiState(
@@ -65,7 +66,15 @@ data class TemplateSquareUiState(
     val importMessage: String? = null,
     val collectionBusy: Boolean = false,
     val collectionError: String? = null,
-    val endReached: Boolean = false
+    val endReached: Boolean = false,
+    /** 举报弹层：目标与提交状态。 */
+    val reportTargetId: Long? = null,
+    val reportTargetName: String = "",
+    val reportSubmitting: Boolean = false,
+    val reportError: String? = null,
+    val reportMessage: String? = null,
+    /** 通过分享链接打开失败时的提示（如已失效 / 复核中）。 */
+    val shareLinkError: String? = null
 ) {
     val hasMore: Boolean
         get() = loadedPage > 0 && !endReached && templates.size.toLong() < total

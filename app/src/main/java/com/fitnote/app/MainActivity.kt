@@ -44,6 +44,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.community.ShareDeepLink
 import com.fitnote.app.data.SettingsStore
 import com.fitnote.app.data.ThemeModeCache
 import com.fitnote.app.domain.SystemVisualState
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
         applyWindowBackground(launchDark)
         enableEdgeToEdge()
         pendingWorkoutDate.value = workoutDateFromIntent(intent)
+        handleShareLink(intent)
         // 冷启动路径上不做任何阻塞式读取：主题缓存缺失时在后台补齐，首帧先用系统主题。
         if (cachedMode == null) {
             lifecycleScope.launch(Dispatchers.IO) {
@@ -223,6 +225,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingWorkoutDate.value = workoutDateFromIntent(intent)
+        handleShareLink(intent)
+    }
+
+    /** 站外分享链接 fitnote://share/{template|plan}/{code}：写入待处理目标，由根界面切到模板页并打开详情。 */
+    private fun handleShareLink(intent: Intent?) {
+        val target = ShareDeepLink.parse(intent?.dataString) ?: return
+        ShareDeepLink.request(target)
     }
 
     /** 通知提醒直接打开对应日期的训练页；悬浮窗点按则回到这次休息所属训练日的训练页并自动展开休息倒计时弹窗。 */

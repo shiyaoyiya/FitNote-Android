@@ -48,12 +48,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.community.ShareDeepLink
+import kotlinx.coroutines.delay
 import com.fitnote.app.ui.components.GlassDropdown
 import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.GlassPanel
 import com.fitnote.app.ui.components.GlassSearchField
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.NoticeDialog
+import com.fitnote.app.ui.components.ReportDialog
+import com.fitnote.app.ui.components.ReportMenuButton
+import com.fitnote.app.ui.components.TransientMessagePill
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.ProgressiveBlurFade
@@ -90,6 +96,15 @@ fun PlanSquareRoute(
         vm.bindAccount(accountState.serverUrl, accountState.session)
     }
     LaunchedEffect(vm) { vm.onSquareShown() }
+    // 深链 fitnote://share/plan/{code}：切到计划广场后按分享码打开详情，未登录也可查看，导入时再要求登录。
+    val pendingLink by ShareDeepLink.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingLink) {
+        val link = pendingLink
+        if (link != null && link.kind == ShareDeepLink.Kind.PLAN) {
+            vm.openDetailByCode(link.code)
+            ShareDeepLink.clear(link)
+        }
+    }
     PlanSquareScreen(
         state = state,
         signedIn = accountState.session is SessionState.Authenticated,
@@ -107,6 +122,11 @@ fun PlanSquareRoute(
         onConfirmImport = vm::confirmImport,
         onCancelImport = vm::cancelImport,
         onDismissImportMessage = vm::clearImportMessage,
+        onRequestReport = vm::requestReport,
+        onCancelReport = vm::cancelReport,
+        onSubmitReport = vm::submitReport,
+        onClearReportMessage = vm::clearReportMessage,
+        onDismissShareLinkError = vm::clearShareLinkError,
         embedded = embedded,
         selectedTab = selectedTab,
         onSelectTab = onSelectTab,
@@ -135,6 +155,11 @@ fun PlanSquareScreen(
     onCancelImport: () -> Unit,
     // 导入完成提示弹窗「好的」：只关提示本身（不能复用 cancelImport，它清的是 importPreview）
     onDismissImportMessage: () -> Unit,
+    onRequestReport: (Long, String) -> Unit = { _, _ -> },
+    onCancelReport: () -> Unit = {},
+    onSubmitReport: (Int, String) -> Unit = { _, _ -> },
+    onClearReportMessage: () -> Unit = {},
+    onDismissShareLinkError: () -> Unit = {},
     embedded: Boolean = false,
     selectedTab: Int = 2,
     onSelectTab: (Int) -> Unit = {},
@@ -146,8 +171,9 @@ fun PlanSquareScreen(
     var searchInput by rememberSaveable { mutableStateOf(state.query.keyword) }
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
     // 详情/导入确认/导入完成弹窗打开时，系统返回键先关弹窗而不是退出页面（与模板广场一致）。
-    BackHandler(enabled = state.importPreview != null || state.importMessage != null || state.detail != null) {
+    BackHandler(enabled = state.reportTargetId != null || state.importPreview != null || state.importMessage != null || state.detail != null) {
         when {
+            state.reportTargetId != null -> onCancelReport()
             state.importPreview != null -> onCancelImport()
             state.importMessage != null -> onDismissImportMessage()
             state.detail != null -> onCloseDetail()
@@ -217,7 +243,11 @@ fun PlanSquareScreen(
                     else -> itemsIndexed(state.plans, key = { _, plan -> plan.id }) { index, plan ->
                         val playEnter = remember(enterGate, plan.id) { enterGate.takeForComposition() }
                         StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = enterGate) {
-                            PlanSquareCard(plan) { onOpenDetail(plan.id) }
+                            PlanSquareCard(
+                                plan = plan,
+                                onReport = { if (signedIn) onRequestReport(plan.id, plan.name) else onLogin() },
+                                onClick = { onOpenDetail(plan.id) }
+                            )
                         }
                     }
                 }
@@ -359,11 +389,30 @@ fun PlanSquareScreen(
             }
         }
 
-        // GlassDialogHost 只承载一个模态弹窗：优先级 导入确认 > 导入完成提示 > 计划详情。
-        // 导入确认/完成弹窗关掉后，计划详情弹窗会重新进入组合并重新注册，形成 详情 → 确认 → 完成 → 详情 的回退链。
+        state.reportMessage?.let { message ->
+            TransientMessagePill(
+                message = message,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomInset + 78.dp)
+                    .testTag("plan-report-message")
+            )
+        }
+
+        // GlassDialogHost 只承载一个模态弹窗：优先级 举报 > 导入确认 > 导入完成提示 > 链接错误 > 计划详情。
+        // 前一层关掉后，计划详情弹窗会重新进入组合并重新注册，形成 详情 → 确认 → 完成 → 详情 的回退链。
         val importPreview = state.importPreview
         val importMessage = state.importMessage
         when {
+            state.reportTargetId != null -> ReportDialog(
+                targetName = state.reportTargetName,
+                submitting = state.reportSubmitting,
+                error = state.reportError,
+                onDismiss = onCancelReport,
+                onSubmit = onSubmitReport,
+                testTag = "plan-report-dialog"
+            )
+
             importPreview != null -> PlanImportDialog(
                 state = state,
                 onConfirm = onConfirmImport,
@@ -375,6 +424,13 @@ fun PlanSquareScreen(
                 onDismiss = onDismissImportMessage
             )
 
+            state.detail == null && state.shareLinkError != null -> NoticeDialog(
+                title = "无法打开分享",
+                message = state.shareLinkError,
+                onDismiss = onDismissShareLinkError,
+                testTag = "plan-share-link-error"
+            )
+
             else -> state.detail?.let { detail ->
                 PlanDetailDialog(
                     detail = detail,
@@ -384,15 +440,28 @@ fun PlanSquareScreen(
                     onClose = onCloseDetail,
                     onRetry = onRetryDetail,
                     onLogin = onLogin,
-                    onRequestImport = onRequestImport
+                    onRequestImport = onRequestImport,
+                    onReport = {
+                        if (signedIn) {
+                            onRequestReport(detail.summary.id, detail.summary.name)
+                        } else {
+                            onLogin()
+                        }
+                    }
                 )
             }
+        }
+    }
+    LaunchedEffect(state.reportMessage) {
+        if (state.reportMessage != null) {
+            delay(2400)
+            onClearReportMessage()
         }
     }
 }
 
 @Composable
-private fun PlanSquareCard(plan: PlanSummary, onClick: () -> Unit) {
+private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     GlassPanel(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag("plan-square-item-${plan.id}")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -410,6 +479,12 @@ private fun PlanSquareCard(plan: PlanSummary, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
             Text(plan.modeLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Spacer(Modifier.width(2.dp))
+            ReportMenuButton(
+                onReport = onReport,
+                testTag = "plan-report-${plan.id}",
+                menuTestTag = "plan-report-menu-${plan.id}"
+            )
         }
         if (plan.description.isNotBlank()) {
             Text(

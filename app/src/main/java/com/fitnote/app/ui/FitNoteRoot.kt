@@ -75,6 +75,7 @@ import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.GlassDialogHost
 import com.fitnote.app.ui.components.GlassSheetHost
 import com.fitnote.app.ui.components.LocalWorkoutShare
+import com.fitnote.app.ui.components.WorkoutShareContainer
 import com.fitnote.app.ui.components.WorkoutShareOverlay
 import com.fitnote.app.ui.components.WorkoutShareState
 import com.fitnote.app.ui.components.GlassTabBarInset
@@ -816,19 +817,28 @@ fun FitNoteRoot(
         if (s.reversing || !s.anchorReady || workoutShare.session !== s) return@LaunchedEffect
         s.forwardStarted = true
         s.forwardJob = launch {
-            // 旧日历内容与新训练页底同帧切换：两页环境光底完全一致，直接切底看不出变化，
-            // 但不会出现「旧页已淡出、新页底还是透明」的空白帧，也不会让两页内容互相叠在一起。
-            workoutShare.calendarAlpha.snapTo(0f)
-            s.backdropAlpha.snapTo(1f)
-            // 页面框架与内容从标题起飞同帧就开始错峰入场（不再等标题飞到顶栏才出现），
-            // 飞行文字在上层同步移动，二者同时进行而不是前后脱节。
-            s.contentStarted = true
+            // —— 三段并行：面（容器展开）/ 点（标题飞行）/ 体（内容错峰） ——
+            // 面：容器表面从源日期格/今日胶囊展开到全屏（无回弹减速），不再整页硬切：
+            // 日历在底下随容器长大淡出（不再一帧 snapTo 0），环境底在容器接近铺满前淡入
+            //（两页环境光底完全一致，直接交叉淡化无缝）。
+            launch { workoutShare.calendarAlpha.animateTo(0f, tween(Motion.SharedCalendarFade)) }
             launch {
+                delay((Motion.SharedContainer * 0.45f).toLong())
+                s.backdropAlpha.animateTo(1f, tween(Motion.SharedBackdropFade))
+            }
+            launch { s.containerProgress.animateTo(1f, Motion.tweenSharedContainer()) }
+            // 体：容器进度到阈值后才触发首批内容错峰入场，避免卡片跑到尚未铺满的容器外面；
+            // 之前页面与飞行文字同帧展开的做法保留在「标题先飞、内容略晚一点接上」。
+            launch {
+                snapshotFlow { s.containerProgress.value }.first { it >= Motion.SharedContentStartAt }
+                if (s.reversing || s.reversedDone || workoutShare.session !== s) return@launch
+                s.contentStarted = true
                 // 首批元素组合完成后关闭错峰窗口：之后训练中途新增的动作卡等元素直接终态，不再参与入场。
                 withTimeoutOrNull(900) { snapshotFlow { s.anchorReady }.first { it } }
                 delay(240)
                 if (!s.reversing && !s.reversedDone) s.entryOpen = false
             }
+            // 点：标题同帧起飞，飞行文字画在根布局最上层。
             s.progress.animateTo(1f, Motion.springSharedElement())
             if (!s.reversing && !s.reversedDone) {
                 s.titleLanded = true
@@ -910,8 +920,19 @@ fun FitNoteRoot(
         if (topPagesCovered) return@LaunchedEffect
         if (route == "workout/{date}") {
             val s = workoutShare.session
-            if (s != null && !s.forwardStarted) {
-                withTimeoutOrNull(1800) { snapshotFlow { s.forwardStarted }.first { it } }
+            if (s != null) {
+                if (!s.forwardStarted) {
+                    withTimeoutOrNull(1800) { snapshotFlow { s.forwardStarted }.first { it } }
+                }
+                // 容器变换期间日历要留在底下被容器逐步盖住（淡出），等容器铺满再停止绘制顶部页；
+                // 反向期间路由已回到顶部页，不走这里。普通入口（无会话）仍走下面的通用滑入逻辑。
+                if (!s.reversedDone) {
+                    withTimeoutOrNull(1600) {
+                        snapshotFlow { s.containerProgress.value }.first { it >= 0.995f }
+                    }
+                }
+                topPagesCovered = true
+                return@LaunchedEffect
             }
         }
         val seq0 = pushSlideHost.claimSeq
@@ -954,6 +975,27 @@ fun FitNoteRoot(
                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
+            }
+        }
+    }
+    // 深链 fitnote://share/{template|plan}/{code}：先切到「模板」页，由 TemplateCenterScreen 切到对应广场子页并打开详情。
+    val pendingShareLink by com.fitnote.app.community.ShareDeepLink.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShareLink) {
+        if (pendingShareLink != null) {
+            // 冷启动首帧返回栈尚未建立（route 为 null），等导航就绪后再判断，避免请求被丢弃。
+            val currentRoute = snapshotFlow { nav.currentBackStackEntry?.destination?.route }
+                .filterNotNull()
+                .first()
+            if (currentRoute != "templates") {
+                // 深链可能来自沉浸页（如发布与管理分享）：不恢复旧栈，直接清到根再进入模板页，确保弹层落在模板广场上。
+                nav.navigate("templates") {
+                    popUpTo(nav.graph.findStartDestination().id) {
+                        inclusive = false
+                        saveState = false
+                    }
+                    launchSingleTop = true
+                    restoreState = false
+                }
             }
         }
     }
@@ -1330,6 +1372,13 @@ fun FitNoteRoot(
                         workoutShare = workoutShare,
                         covered = topPagesCovered
                     )
+                    // 日历→训练页容器表面（Container Transform 的「面」）：画在日历之上、训练页内容之下，
+                    // 随 containerProgress 从源日期格/今日胶囊展开到全屏并淡出交还环境底；
+                    // 进度只在绘制 lambda 里读取，逐帧不触发重组。
+                    val containerSession = workoutShare.session
+                    if (containerSession != null && containerSession.containerVisible) {
+                        WorkoutShareContainer(containerSession, Modifier.fillMaxSize())
+                    }
                     NavHost(
                         navController = nav,
                         startDestination = "calendar",
@@ -1576,10 +1625,12 @@ fun FitNoteRoot(
             enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 6 },
             exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 6 },
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().graphicsLayer {
-                // 共享元素前进期间新页已铺满：底栏原 120ms 淡出会在训练页上多停留几帧，
-                // 这里在标题起飞同帧直接隐藏；反向返回（reversing）照旧随日历淡入。
+                // 容器变换前进期间底栏与日历同步淡出（读 calendarAlpha，和日历整页同一个 180ms 节奏）；
+                // 反向返回照旧随日历淡入。
                 val s = workoutShare.session
-                alpha = if (s != null && s.forwardStarted && !s.reversing && !s.reversedDone) 0f else 1f
+                alpha = if (s != null && s.forwardStarted && !s.reversing && !s.reversedDone) {
+                    workoutShare.calendarAlpha.value.coerceIn(0f, 1f)
+                } else 1f
             }
         ) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {

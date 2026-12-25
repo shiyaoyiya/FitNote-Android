@@ -586,16 +586,29 @@ private fun PlanShareFormDialog(
     val descriptionError = form.fieldErrors[ShareField.DESCRIPTION]
     val colorError = form.fieldErrors[ShareField.COVER_COLOR]
     val tagError = form.fieldErrors[ShareField.TAGS]
+    val publishing = form.mode == ShareFormMode.PUBLISH
+    val publishingRecord = form.mode == ShareFormMode.PUBLISH_RECORD
     GlassDialog(visible = true, onDismissRequest = onCancel) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).testTag("plan-share-form"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                if (form.mode == ShareFormMode.PUBLISH) "发布计划分享" else "修改展示信息",
+                when {
+                    publishing -> "发布计划分享"
+                    publishingRecord -> "发布到广场"
+                    else -> "修改展示信息"
+                },
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleLarge
             )
+            if (publishingRecord) {
+                Text(
+                    "来源：${form.sourceName}。补齐展示信息后会显示在广场卡片与详情里，仅链接分享不受影响。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
 
             form.frozenSnapshot?.let { snapshot ->
                 GlassPanel(Modifier.fillMaxWidth()) {
@@ -682,6 +695,14 @@ private fun PlanShareFormDialog(
                 }
             }
 
+            if (publishingRecord) {
+                Text(
+                    "提交后进入审核（机审可直接上架，存疑进人工队列）；仅链接分享不受影响。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+
             form.serverError?.let {
                 Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -694,7 +715,7 @@ private fun PlanShareFormDialog(
                     enabled = !form.submitting
                 )
                 LiquidGlassButton(
-                    if (form.mode == ShareFormMode.PUBLISH) "提交分享" else "保存修改",
+                    if (form.mode == ShareFormMode.PUBLISH) "提交分享" else if (form.mode == ShareFormMode.PUBLISH_RECORD) "提交发布" else "保存修改",
                     onClick = onSubmit,
                     modifier = Modifier.weight(1f).testTag("plan-share-submit"),
                     enabled = !form.submitting

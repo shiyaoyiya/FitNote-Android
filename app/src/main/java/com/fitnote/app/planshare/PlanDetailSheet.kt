@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.ReportMenuButton
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.fitnote.app.ui.colorFromHex
 
@@ -46,7 +47,8 @@ fun PlanDetailDialog(
     onClose: () -> Unit,
     onRetry: () -> Unit,
     onLogin: () -> Unit,
-    onRequestImport: () -> Unit
+    onRequestImport: () -> Unit,
+    onReport: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
@@ -102,7 +104,14 @@ fun PlanDetailDialog(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                // 关闭按钮放在弹窗右上角（模式徽标右侧），底部不再保留关闭按钮。
+                // 更多（举报）与关闭按钮放在弹窗右上角（模式徽标右侧），底部不再保留关闭按钮。
+                if (summary.id > 0L) {
+                    ReportMenuButton(
+                        onReport = onReport,
+                        testTag = "plan-detail-report",
+                        menuTestTag = "plan-detail-report-menu"
+                    )
+                }
                 DialogCloseIcon(
                     onClick = onClose,
                     modifier = Modifier.testTag("plan-detail-close")

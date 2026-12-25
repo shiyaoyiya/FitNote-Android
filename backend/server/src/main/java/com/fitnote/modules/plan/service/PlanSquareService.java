@@ -19,5 +19,8 @@ public interface PlanSquareService {
 
     PlanDownloadVO download(Long id, Long userId);
 
+    /** 按分享码下载（登录后可用；私密链接待审核态或已上架态均可导入）。 */
+    PlanDownloadVO downloadByCode(String shareCode, Long userId);
+
     List<PlanTagVO> tagList();
 }

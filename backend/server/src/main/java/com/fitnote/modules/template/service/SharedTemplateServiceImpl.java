@@ -153,7 +153,7 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
         }
         int visibility = t.getVisibility() == null ? 1 : t.getVisibility();
         int status = t.getStatus() == null ? -1 : t.getStatus();
-        boolean accessible = (visibility == 0 && status == 0) || (visibility == 1 && status == 1);
+        boolean accessible = (status == 0 && (visibility == 0 || visibility == 1)) || (visibility == 1 && status == 1);
         if (!accessible) {
             if (status == 4) {
                 throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
@@ -179,6 +179,29 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
             throw new BusinessException(ResultCode.NOT_FOUND, "模板不存在或未上架");
         }
         countService.incrDownload(id);
+        return t.getTemplateData();
+    }
+
+    @Override
+    public String downloadByCode(String shareCode) {
+        if (!StringUtils.hasText(shareCode)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        SharedTemplate t = sharedTemplateMapper.selectOne(new LambdaQueryWrapper<SharedTemplate>()
+                .eq(SharedTemplate::getShareCode, shareCode.trim()));
+        if (t == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        int visibility = t.getVisibility() == null ? 1 : t.getVisibility();
+        int status = t.getStatus() == null ? -1 : t.getStatus();
+        boolean accessible = (status == 0 && (visibility == 0 || visibility == 1)) || (visibility == 1 && status == 1);
+        if (!accessible) {
+            if (status == 4) {
+                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
+            }
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        countService.incrDownload(t.getId());
         return t.getTemplateData();
     }
 

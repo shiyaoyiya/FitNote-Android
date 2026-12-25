@@ -52,6 +52,15 @@ public class PlanSquareController {
         return Result.ok(planSquareService.detail(id, currentUserId, isAdmin));
     }
 
+    @RequestMapping(value = "/share/{shareCode}/download", method = {RequestMethod.GET, RequestMethod.POST})
+    public Result<PlanDownloadVO> downloadByCode(@PathVariable String shareCode) {
+        DualUserPrincipal principal = SecurityUtils.getCurrentUserNullable();
+        if (principal == null || !"USER".equals(principal.getType())) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "请先登录后再使用这份计划");
+        }
+        return Result.ok(planSquareService.downloadByCode(shareCode, principal.getId()));
+    }
+
     @GetMapping("/square/{id}/download")
     public Result<PlanDownloadVO> downloadGet(@PathVariable Long id) {
         return doDownload(id);

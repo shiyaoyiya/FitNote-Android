@@ -233,6 +233,7 @@ class TemplateSharingController(
         )
         when (form.mode) {
             ShareFormMode.PUBLISH -> submitPublish(form.copy(submitting = true), token)
+            ShareFormMode.PUBLISH_RECORD -> submitPublishRecord(form.copy(submitting = true), token)
             ShareFormMode.EDIT -> submitUpdate(form.copy(submitting = true), token)
         }
     }
@@ -258,6 +259,39 @@ class TemplateSharingController(
                     form = null,
                     lastPublished = result.value,
                     message = "已提交分享，等待审核",
+                    messageIsError = false
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> showFormFailure(form, result)
+        }
+    }
+
+    private suspend fun submitPublishRecord(form: TemplateShareForm, token: String) {
+        val recordId = form.recordId ?: return
+        val result = api.publish(
+            serverUrl = serverUrl,
+            bearerToken = token,
+            id = recordId,
+            request = SharedTemplateUpdate(
+                name = form.name.trim(),
+                description = form.description.trim(),
+                coverColor = form.coverColor.trim().uppercase(),
+                tagIds = form.tagIds
+            ),
+            timeoutMillis = timeoutMillis
+        )
+        when (result) {
+            is ApiResult.Success -> {
+                val message = if (result.value.moderation == "PASS") {
+                    "已发布到广场"
+                } else {
+                    "已提交广场审核，审核期间链接仍可正常分享"
+                }
+                _state.value = _state.value.copy(
+                    form = null,
+                    message = message,
                     messageIsError = false
                 )
                 loadFirstSharePage(_state.value.keyword, keepExisting = true)
@@ -509,44 +543,31 @@ class TemplateSharingController(
         }
     }
 
-    /** 把已有（私链）分享申请上架广场：秒过直接上架，存疑进人工队列，不影响私链使用。 */
+    /** 把已有（私链）分享申请上架广场：先补全展示信息表单，提交后秒过直接上架、存疑进人工队列，不影响私链使用。 */
     suspend fun publishRecord(recordId: Long) {
         val current = _state.value
-        val token = bearerToken ?: return
+        if (bearerToken == null) {
+            _state.value = current.copy(message = "请先登录账号再发布到广场", messageIsError = true)
+            return
+        }
         val record = current.shares.firstOrNull { it.id == recordId } ?: return
-        if (current.busyShareId != null) return
-        _state.value = current.copy(busyShareId = recordId, message = null, messageIsError = false)
-        val result = api.publish(
-            serverUrl = serverUrl,
-            bearerToken = token,
-            id = recordId,
-            request = SharedTemplateUpdate(
+        _state.value = current.copy(
+            form = TemplateShareForm(
+                mode = ShareFormMode.PUBLISH_RECORD,
+                recordId = record.id,
+                sourceTemplateId = null,
+                sourceName = record.name,
+                actionCount = record.actionCount,
+                totalSets = record.totalSets,
+                templateData = null,
                 name = record.name,
-                description = record.description.ifBlank { record.name },
+                description = record.description,
                 coverColor = record.coverColor.ifBlank { "#378BFF" },
                 tagIds = record.tags.map { it.id }
             ),
-            timeoutMillis = timeoutMillis
+            message = null,
+            messageIsError = false
         )
-        when (result) {
-            is ApiResult.Success -> {
-                val message = if (result.value.moderation == "PASS") {
-                    "已发布到广场"
-                } else {
-                    "已提交广场审核，审核期间链接仍可正常分享"
-                }
-                _state.value = _state.value.copy(busyShareId = null, message = message, messageIsError = false)
-                loadFirstSharePage(_state.value.keyword, keepExisting = true)
-            }
-
-            is ApiResult.Failure -> {
-                _state.value = _state.value.copy(
-                    busyShareId = null,
-                    message = result.message,
-                    messageIsError = true
-                )
-            }
-        }
     }
 
     /** 从广场撤回：链接保留、原分享码继续有效。 */
@@ -755,6 +776,9 @@ class TemplateSharingController(
             if (form.actionCount < 1) put(ShareField.SOURCE, "模板至少需要 1 个动作")
             if (form.totalSets < 1) put(ShareField.SOURCE, "模板总组数至少为 1")
             if (form.templateData.isNullOrBlank()) put(ShareField.SOURCE, "模板内容为空，无法发布")
+        }
+        if (form.mode == ShareFormMode.PUBLISH_RECORD && (form.recordId == null || form.recordId <= 0L)) {
+            put(ShareField.SOURCE, "分享记录无效，请刷新后重试")
         }
     }
 

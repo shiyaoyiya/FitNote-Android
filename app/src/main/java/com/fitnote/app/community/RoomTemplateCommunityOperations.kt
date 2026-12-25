@@ -48,8 +48,13 @@ class RoomTemplateCommunityOperations(
         if (preview.serverUrl != source || preview.remoteTemplateId != detail.summary.id) {
             return invalid("导入预览已过期，请关闭后重新打开模板")
         }
+        val shareCode = detail.shareCode?.trim()?.takeIf { it.isNotEmpty() }
         val downloaded = when (
-            val result = api.download(source, detail.summary.id, accessToken, TIMEOUT_MILLIS)
+            val result = if (shareCode != null) {
+                api.downloadByCode(source, shareCode, accessToken, TIMEOUT_MILLIS)
+            } else {
+                api.download(source, detail.summary.id, accessToken, TIMEOUT_MILLIS)
+            }
         ) {
             is ApiResult.Failure -> return result
             is ApiResult.Success -> result.value

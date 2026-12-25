@@ -775,6 +775,7 @@ private fun ShareFormDialog(
     onSubmit: () -> Unit
 ) {
     val publishing = form.mode == ShareFormMode.PUBLISH
+    val publishingRecord = form.mode == ShareFormMode.PUBLISH_RECORD
     GlassDialog(visible = true, onDismissRequest = { if (!form.submitting) onCancel() }) {
             Column(
                 Modifier
@@ -785,13 +786,20 @@ private fun ShareFormDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    if (publishing) "发布本地模板" else "编辑分享",
+                    when {
+                        publishing -> "发布本地模板"
+                        publishingRecord -> "发布到广场"
+                        else -> "编辑分享"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    if (publishing) "来源：${form.sourceName} · ${form.actionCount} 个动作 · ${form.totalSets} 组"
-                    else "分享编号 ${form.recordId}。保存后回到待审核，避免未经审核的修改直接出现在广场。",
+                    when {
+                        publishing -> "来源：${form.sourceName} · ${form.actionCount} 个动作 · ${form.totalSets} 组"
+                        publishingRecord -> "来源：${form.sourceName} · ${form.actionCount} 个动作 · ${form.totalSets} 组。补齐展示信息后会显示在广场卡片与详情里，仅链接分享不受影响。"
+                        else -> "分享编号 ${form.recordId}。保存后回到待审核，避免未经审核的修改直接出现在广场。"
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 GlassInputField(
@@ -876,9 +884,10 @@ private fun ShareFormDialog(
                         )
                     }
                 }
-                if (publishing) {
+                if (publishing || publishingRecord) {
                     Text(
-                        "提交后进入待审核。服务失败时不会写入本地模板，也不会改动训练事实。",
+                        if (publishingRecord) "提交后进入审核（机审可直接上架，存疑进人工队列）；仅链接分享与已发链接不受影响。"
+                        else "提交后进入待审核。服务失败时不会写入本地模板，也不会改动训练事实。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -896,7 +905,7 @@ private fun ShareFormDialog(
                     LiquidGlassButton(
                         text = when {
                             form.submitting -> "正在提交…"
-                            publishing -> "提交发布"
+                            publishing || publishingRecord -> "提交发布"
                             else -> "保存并重新审核"
                         },
                         onClick = onSubmit,

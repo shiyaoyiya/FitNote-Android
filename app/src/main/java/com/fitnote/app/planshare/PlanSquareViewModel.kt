@@ -74,8 +74,14 @@ class PlanSquareViewModel(app: Application) : AndroidViewModel(app) {
     fun loadMore() = viewModelScope.launch { controller.loadMore() }
     fun retryTags() = viewModelScope.launch { controller.retryTags() }
     fun openDetail(id: Long) = viewModelScope.launch { controller.openDetail(id) }
+    fun openDetailByCode(shareCode: String) = viewModelScope.launch { controller.openDetailByCode(shareCode) }
     fun retryDetail() = viewModelScope.launch { controller.retryDetail() }
     fun closeDetail() = controller.closeDetail()
+    fun requestReport(id: Long, name: String) = controller.requestReport(id, name)
+    fun cancelReport() = controller.cancelReport()
+    fun submitReport(reason: Int, detail: String) = viewModelScope.launch { controller.submitReport(reason, detail) }
+    fun clearReportMessage() = controller.clearReportMessage()
+    fun clearShareLinkError() = controller.clearShareLinkError()
     fun requestImport() = viewModelScope.launch { controller.requestImport() }
     fun confirmImport() = viewModelScope.launch { controller.confirmImport() }
     fun cancelImport() = controller.cancelImport()

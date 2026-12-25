@@ -97,6 +97,15 @@ interface TemplateCommunityApi {
         timeoutMillis: Int
     ): ApiResult<String>
 
+    /** 按分享码下载（私链 / 已上架链接通用）。默认失败以兼容旧实现。 */
+    suspend fun downloadByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<String> =
+        ApiResult.Failure(ApiFailureKind.INVALID_RESPONSE, "服务器未提供分享链接下载接口")
+
     suspend fun collect(
         serverUrl: String,
         id: Long,

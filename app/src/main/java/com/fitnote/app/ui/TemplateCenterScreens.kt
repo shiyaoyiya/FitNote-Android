@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.account.AccountUiState
+import com.fitnote.app.community.ShareDeepLink
 import com.fitnote.app.community.TemplateSquareRoute
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.TemplateActionEntity
@@ -119,6 +120,15 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
     val localActionCounts = remember(templateActions) { templateActions.groupingBy { it.templateId }.eachCount() }
     LaunchedEffect(pendingExchange) {
         if (pendingExchange != null) exchangeOpen = false
+    }
+    // 深链打开：模板链接切到模板广场子页，计划链接切到计划广场子页；具体打开详情由对应广场 Route 消费。
+    val pendingShareLink by ShareDeepLink.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShareLink?.kind) {
+        when (pendingShareLink?.kind) {
+            ShareDeepLink.Kind.TEMPLATE -> tab = 1
+            ShareDeepLink.Kind.PLAN -> tab = 2
+            null -> Unit
+        }
     }
     // 两个子页共用同一块 backdrop：切换时不会出现“新的一帧 backdrop 还是空的”，
     // 顶栏的模糊渐变也因此不再闪一下。

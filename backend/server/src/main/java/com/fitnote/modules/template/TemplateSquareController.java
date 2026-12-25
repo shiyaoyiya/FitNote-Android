@@ -51,6 +51,12 @@ public class TemplateSquareController {
         return Result.ok(sharedTemplateService.tagList());
     }
 
+    @GetMapping("/share/{shareCode}/download")
+    public Result<String> downloadByCode(@PathVariable String shareCode) {
+        // 该路径不匹配 permitAll 的 /share/*，需登录态（由 Security 过滤器保证）
+        return Result.ok(sharedTemplateService.downloadByCode(shareCode));
+    }
+
     @GetMapping("/square/{id}/download")
     public Result<String> download(@PathVariable Long id) {
         // 公开 GET 受 permitAll，需手动校验登录态

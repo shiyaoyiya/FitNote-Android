@@ -75,6 +75,55 @@ class HttpPlanApi(
         }
     }
 
+    override suspend fun detailByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String?,
+        timeoutMillis: Int
+    ): ApiResult<PlanDetail> {
+        val code = shareCode.trim()
+        if (code.isEmpty()) return failure(ApiFailureKind.INVALID_ADDRESS, "分享码无效")
+        val url = "${serverUrl.trimEnd('/')}/api/plan/share/${encode(code)}"
+        val token = bearerToken?.takeIf { it.isNotBlank() }
+        val initial = envelope(url, timeoutMillis, token)
+        val result = if (initial is ApiResult.Failure &&
+            initial.kind == ApiFailureKind.UNAUTHORIZED && token != null
+        ) {
+            envelope(url, timeoutMillis)
+        } else {
+            initial
+        }
+        return when (result) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> when (val parsed = parseDetail(result.value.data)) {
+                is ApiResult.Failure -> parsed
+                is ApiResult.Success -> ApiResult.Success(parsed.value.copy(shareCode = code))
+            }
+        }
+    }
+
+    override suspend fun downloadByCode(
+        serverUrl: String,
+        shareCode: String,
+        bearerToken: String,
+        timeoutMillis: Int
+    ): ApiResult<PlanDownload> {
+        val code = shareCode.trim()
+        if (code.isEmpty()) return failure(ApiFailureKind.INVALID_ADDRESS, "分享码无效")
+        if (bearerToken.isBlank()) return failure(ApiFailureKind.UNAUTHORIZED, "请先登录后再使用这份计划")
+        return when (
+            val result = envelope(
+                "${serverUrl.trimEnd('/')}/api/plan/share/${encode(code)}/download",
+                timeoutMillis,
+                bearerToken,
+                method = "POST"
+            )
+        ) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> parseDownload(result.value.data)
+        }
+    }
+
     // endregion
 
     // region 下载
