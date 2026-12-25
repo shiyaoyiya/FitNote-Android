@@ -34,7 +34,7 @@ FitNote 是一款使用 Kotlin + Jetpack Compose 构建的离线优先健身训�
 1. 前往 [GitHub Releases](https://github.com/shiyaoyiya/FitNote-Android/releases/latest) 下载最新 APK。
 2. 也可以访问应用主页：[shiyaoyiya.github.io/fitnote](https://shiyaoyiya.github.io/fitnote/)，查看实拍截图、规格和更新日志。
 3. 安装包支持 Android 13（API 33）及以上。
-4. 正式包使用 release keystore 签名，后续版本需使用同一 keystore 签名才能覆盖升级。
+4. 从 v1.2.0 起正式包使用统一的 release keystore 签名（证书 `CN=FitNote`），后续版本可直接覆盖升级；v1.0.0 使用早期临时签名，已安装 v1.0.0 的设备请先在应用内导出备份，再卸载旧版安装 v1.2.0。
 
 ## 技术栈
 
