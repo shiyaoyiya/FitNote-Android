@@ -68,6 +68,8 @@ fun PlanSharingRoute(
     onBack: () -> Unit,
     onLogin: () -> Unit,
     autoPublish: Boolean = false,
+    initialFocusId: Long? = null,
+    initialFocusLabel: String = "",
     vm: PlanSharingViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -77,6 +79,14 @@ fun PlanSharingRoute(
     LaunchedEffect(vm) { vm.start() }
     LaunchedEffect(autoPublish) {
         if (autoPublish) vm.beginPublish()
+    }
+    // 从站内通知点进来：按通知里的计划名过滤，快速定位到被下架的那条分享。
+    LaunchedEffect(initialFocusId, initialFocusLabel, accountState.serverUrl, accountState.session) {
+        if (initialFocusId != null && initialFocusLabel.isNotBlank() &&
+            accountState.session is SessionState.Authenticated
+        ) {
+            vm.search(initialFocusLabel)
+        }
     }
     val clipboard = LocalClipboardManager.current
     PlanSharingScreen(
@@ -382,7 +392,7 @@ private fun MyShareCard(
         }
         record.rejectReason?.let { reason ->
             Text(
-                "驳回理由：$reason",
+                if (record.status == PlanShareStatus.OFFLINE) "下架原因：$reason" else "驳回理由：$reason",
                 color = colors.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("sharing-reject-reason-${record.id}")

@@ -325,6 +325,10 @@ class NotificationControllerTest {
             NotificationDestinations.plan(item(1, type = 5, relatedId = 12L, label = "备份"))
         )
         assertEquals(
+            NotificationTarget.PlanShare(13L, "计划分享"),
+            NotificationDestinations.plan(item(1, type = 6, relatedId = 13L, label = "计划分享"))
+        )
+        assertEquals(
             NotificationTarget.InboxFallback,
             NotificationDestinations.plan(item(1, type = 5, relatedId = null))
         )

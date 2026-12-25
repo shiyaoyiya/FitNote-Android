@@ -3,14 +3,17 @@
  * 页面：计划审核管理（PlanAudit）
  * 路由：/plan/audit（侧边栏目录下的「计划审核」菜单，权限标识 plan:audit）
  * 职责：审核 C 端用户分享上来的分化计划——
- *       顶部 Tab 按状态筛选；列表对待审核计划执行「通过」或「驳回」；
+ *       顶部 Tab 按状态筛选；列表对待审核计划执行「通过」或「驳回」，
+ *       对已通过计划执行「下架」（原因必填，作者端可见并收到站内通知）；
  *       详情弹窗完整预览封面、统计、标签、描述、逐日安排与原始快照 JSON。
  * 审核状态机：0 待审核 --通过--> 1 已通过（进入计划广场）
  *                       \--驳回--> 2 已驳回（带 rejectReason + rejectDays，作者端可见）
+ *            1 已通过 --管理员下架--> 3 已下架（带 rejectReason；作者可重提回 0 待审核）
  * 数据流：
  *   GET /admin/plan/audit/page      审核分页列表（status 筛选：undefined=全部）
  *   GET /admin/plan/audit/{id}        审核详情（含 days 与 planData）
  *   PUT /admin/plan/audit/{id}       审核操作：{status:1} 通过 / {status:2, rejectReason, rejectDays} 驳回
+ *   PUT /admin/plan/audit/{id}/offline  下架已通过计划：{rejectReason} 必填
  * ============================================================
  -->
 <template>
@@ -27,7 +30,7 @@
         >{{ opt.label }}</button>
       </div>
       <span class="spacer"></span>
-      <span class="hint">待审核的计划可点右侧按钮直接通过或驳回</span>
+      <span class="hint">待审核的计划可点右侧按钮通过或驳回；已通过的计划可下架</span>
     </div>
 
     <el-card shadow="never" class="list-card">
@@ -84,6 +87,12 @@
                     divided
                     v-hasPerm="'plan:audit'"
                   >驳回</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.status === 1"
+                    command="offline"
+                    divided
+                    v-hasPerm="'plan:audit'"
+                  >下架</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -171,12 +180,12 @@
             <text class="detail-desc-text">{{ detail.description }}</text>
           </div>
 
-          <div class="detail-row" v-if="detail.status === 2 && detail.rejectReason">
-            <text class="detail-row-label" style="color:#f56c6c">驳回原因</text>
+          <div class="detail-row" v-if="(detail.status === 2 || detail.status === 3) && detail.rejectReason">
+            <text class="detail-row-label" style="color:#f56c6c">{{ detail.status === 3 ? '下架原因' : '驳回原因' }}</text>
             <div class="detail-desc-text" style="color:#f56c6c">
               <span>{{ detail.rejectReason }}</span>
               <el-tag
-                v-for="d in detail.rejectDays || []"
+                v-for="d in (detail.status === 2 ? detail.rejectDays || [] : [])"
                 :key="d"
                 size="small"
                 type="danger"
@@ -244,12 +253,33 @@
         <el-button type="danger" :loading="submitting" @click="confirmReject" class="glass-btn">确认驳回</el-button>
       </template>
     </el-dialog>
+
+    <!-- 下架弹窗 -->
+    <el-dialog v-model="offlineVisible" title="下架计划" width="500px" class="glass-dialog">
+      <el-form ref="offlineFormRef" :model="offlineForm" :rules="offlineRules" label-position="top">
+        <el-form-item label="下架原因" prop="rejectReason">
+          <el-input
+            v-model="offlineForm.rejectReason"
+            type="textarea"
+            :rows="4"
+            maxlength="200"
+            show-word-limit
+            placeholder="请填写下架原因（作者端会展示该原因并收到站内通知）"
+            class="glass-input"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="offlineVisible = false" class="glass-btn">取消</el-button>
+        <el-button type="danger" :loading="submitting" @click="confirmOffline" class="glass-btn">确认下架</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { getAuditPlanList, getAuditPlanDetail, auditPlan } from '@/api/plan'
+import { getAuditPlanList, getAuditPlanDetail, auditPlan, offlinePlan } from '@/api/plan'
 
 // ===== 列表状态 =====
 const loading = ref(false)
@@ -333,6 +363,7 @@ function handleCommand(cmd, row) {
   if (cmd === 'detail') openDetail(row)
   else if (cmd === 'pass') handlePass(row)
   else if (cmd === 'reject') openReject(row)
+  else if (cmd === 'offline') openOffline(row)
 }
 
 function formatTime(t) {
@@ -406,6 +437,37 @@ async function confirmReject() {
     })
     ElMessage.success('已驳回')
     rejectVisible.value = false
+    fetchList()
+  } catch (e) {
+    // ignore（拦截器已提示）
+  } finally {
+    submitting.value = false
+  }
+}
+
+// ===== 下架弹窗 =====
+const offlineVisible = ref(false)
+const offlineFormRef = ref(null)
+const offlineForm = reactive({ id: null, rejectReason: '' })
+const offlineRules = {
+  rejectReason: [
+    { required: true, whitespace: true, message: '下架原因必填', trigger: 'blur' }
+  ]
+}
+
+function openOffline(row) {
+  offlineForm.id = row.id
+  offlineForm.rejectReason = ''
+  offlineVisible.value = true
+}
+
+async function confirmOffline() {
+  await offlineFormRef.value.validate()
+  submitting.value = true
+  try {
+    await offlinePlan(offlineForm.id, { rejectReason: offlineForm.rejectReason.trim() })
+    ElMessage.success('已下架')
+    offlineVisible.value = false
     fetchList()
   } catch (e) {
     // ignore（拦截器已提示）

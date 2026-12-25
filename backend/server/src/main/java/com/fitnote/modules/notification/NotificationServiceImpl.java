@@ -43,6 +43,13 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
+    public void notifyPlanOffline(Long userId, Long planId, String planName, String rejectReason) {
+        createNotification(userId, 6, "计划已下架",
+                "您分享的计划「" + (planName == null ? "" : planName) + "」已被管理员下架。原因：" + nvl(rejectReason),
+                planId, planName);
+    }
+
+    @Override
     public void notifyAnnouncement(Long announcementId, String title, String content) {
         if (announcementId == null) return;
         String safeTitle = title == null ? "" : title.trim();
@@ -245,6 +252,7 @@ public class NotificationServiceImpl implements NotificationService {
             case 3: return "反馈处理结果";
             case 4: return "系统公告";
             case 5: return "云端备份下载";
+            case 6: return "计划强制下架";
             default: return "系统消息";
         }
     }

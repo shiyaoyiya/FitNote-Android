@@ -4,6 +4,7 @@ import com.fitnote.app.account.ApiFailureKind
 
 sealed interface NotificationTarget {
     data class TemplateShare(val recordId: Long, val label: String?) : NotificationTarget
+    data class PlanShare(val recordId: Long, val label: String?) : NotificationTarget
     data class Feedback(val feedbackId: Long, val label: String?) : NotificationTarget
     data class CloudBackup(val backupId: Long, val label: String?) : NotificationTarget
     data object InboxFallback : NotificationTarget
@@ -37,6 +38,7 @@ object NotificationDestinations {
         return when (item.kind) {
             NotificationKind.TEMPLATE_REJECTED,
             NotificationKind.TEMPLATE_OFFLINE -> NotificationTarget.TemplateShare(id, item.relatedLabel)
+            NotificationKind.PLAN_OFFLINE -> NotificationTarget.PlanShare(id, item.relatedLabel)
             NotificationKind.FEEDBACK_RESULT -> NotificationTarget.Feedback(id, item.relatedLabel)
             NotificationKind.BACKUP_DOWNLOADED -> NotificationTarget.CloudBackup(id, item.relatedLabel)
             NotificationKind.UNKNOWN -> NotificationTarget.InboxFallback

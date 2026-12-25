@@ -8,9 +8,12 @@ import com.fitnote.app.community.HttpTemplateSharingApi
 import com.fitnote.app.community.TemplateSharingApi
 import com.fitnote.app.feedback.FeedbackApi
 import com.fitnote.app.feedback.HttpFeedbackApi
+import com.fitnote.app.planshare.HttpPlanApi
+import com.fitnote.app.planshare.PlanSharingApi
 
 class AndroidNotificationTargetResolver(
     private val templates: TemplateSharingApi = HttpTemplateSharingApi(),
+    private val plans: PlanSharingApi = HttpPlanApi(),
     private val feedback: FeedbackApi = HttpFeedbackApi(),
     private val backups: CloudBackupApi = HttpCloudBackupApi(),
     private val pageSize: Int = 20,
@@ -35,6 +38,27 @@ class AndroidNotificationTargetResolver(
         ) { page ->
             when (
                 val result = templates.mine(
+                    serverUrl,
+                    accessToken,
+                    page,
+                    pageSize,
+                    target.label.orEmpty(),
+                    timeoutMillis
+                )
+            ) {
+                is ApiResult.Failure -> result
+                is ApiResult.Success -> ApiResult.Success(
+                    result.value.total to result.value.records.map { it.id }
+                )
+            }
+        }.map(target)
+        is NotificationTarget.PlanShare -> lookup(
+            target.recordId,
+            target.label.orEmpty(),
+            "关联的计划分享已删除或不在当前账号下"
+        ) { page ->
+            when (
+                val result = plans.mine(
                     serverUrl,
                     accessToken,
                     page,

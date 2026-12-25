@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -114,9 +115,11 @@ interface FitNoteDao {
     suspend fun putAction(action: ActionEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putActions(actions: List<ActionEntity>)
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // 模板编辑必须用 UPSERT 而不是 INSERT OR REPLACE：REPLACE 会删旧行再插（rowid 变最大），
+    // 一旦历史数据 position 有重复，被编辑的模板就会掉到列表最下方。
+    @Upsert
     suspend fun putTemplate(template: TemplateEntity)
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun putTemplates(templates: List<TemplateEntity>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putTemplateAction(action: TemplateActionEntity)

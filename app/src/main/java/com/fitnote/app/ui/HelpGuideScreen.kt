@@ -83,8 +83,8 @@ internal val quickStartSteps = listOf(
     ),
     QuickStartStep(
         title = "完成并回看",
-        body = "每个动作都练满目标组数会自动完成，也可以手动结束训练。回日历能看到当天记录，统计页会更新组数和部位状态。",
-        shortBody = "练满自动完成，也可手动结束；日历和统计可回看",
+        body = "最后一张动作卡片收起（手动或自动）会自动完成，也可以手动结束训练。回日历能看到当天记录，统计页会更新组数和部位状态。",
+        shortBody = "最后一张卡收起即自动完成，也可手动结束；日历和统计可回看",
         iconRes = R.drawable.ic_tab_stats,
         art = GuideArt.DONE,
     ),

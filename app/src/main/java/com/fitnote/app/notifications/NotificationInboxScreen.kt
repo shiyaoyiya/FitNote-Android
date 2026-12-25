@@ -198,7 +198,7 @@ private fun SignedOutInbox(onLogin: () -> Unit) {
     ) {
         Text("登录后查看站内通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "模板审核、反馈回复和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
+            "模板/计划审核与下架、反馈回复和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         LiquidGlassButton(
@@ -279,7 +279,7 @@ private fun SignedInInbox(
     }
     if (state.items.isEmpty() && !state.loading && state.listError == null) {
         Text(
-            "暂无通知。模板审核结果、反馈回复和备份下载动态会显示在这里。",
+            "暂无通知。模板/计划审核与下架结果、反馈回复和备份下载动态会显示在这里。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(20.dp).testTag("notification-empty")
         )

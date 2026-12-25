@@ -373,6 +373,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun clearDayTraining(date: String, onResult: (Boolean) -> Unit = {}) =
         trainingDay.clearDayTraining(date, onResult)
     fun finishTraining(date: String = LocalDate.now().toString()) = trainingDay.finishTraining(date)
+    fun finishTrainingOnLastCardCollapsed(date: String = LocalDate.now().toString()) =
+        trainingDay.finishTrainingOnLastCardCollapsed(date)
     fun saveEntry(
         date: String,
         actionId: String,

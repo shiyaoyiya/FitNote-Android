@@ -39,8 +39,15 @@ class TemplateRepository(private val db: AppDatabase) {
                 it.name.trim().equals(cleanName, ignoreCase = true)
         }
         require(!duplicateName) { "已存在同名模板“$cleanName”，请换一个名称" }
+        // 旧备份导入 / 跨设备云备份合并可能让多个模板共用同一个 position；先按当前展示顺序
+        // （DAO 已按 position, rowid 排好）压紧成 0..n-1，让被编辑的模板保持原来的槽位。
+        val activeOrdered = allTemplates.filter { it.deletedAt == null }
+        val dense = activeOrdered.mapIndexed { index, template ->
+            if (template.position == index) template else template.copy(position = index)
+        }
+        if (dense != activeOrdered) dao.putTemplates(dense)
         val templateId = current?.id ?: "u:${UUID.randomUUID()}"
-        val position = current?.position ?: nextPosition(allTemplates)
+        val position = dense.firstOrNull { it.id == templateId }?.position ?: dense.size
         dao.putTemplate(
             TemplateEntity(
                 id = templateId,

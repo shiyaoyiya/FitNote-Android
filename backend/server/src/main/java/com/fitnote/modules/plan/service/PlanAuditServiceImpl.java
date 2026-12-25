@@ -8,7 +8,9 @@ import com.fitnote.common.PageVO;
 import com.fitnote.common.ResultCode;
 import com.fitnote.entity.SharedPlan;
 import com.fitnote.mapper.SharedPlanMapper;
+import com.fitnote.modules.notification.NotificationService;
 import com.fitnote.modules.plan.dto.PlanAuditDTO;
+import com.fitnote.modules.plan.dto.PlanOfflineDTO;
 import com.fitnote.modules.plan.vo.AuditPlanVO;
 import com.fitnote.modules.plan.vo.PlanDayVO;
 import com.fitnote.modules.plan.vo.PlanTagVO;
@@ -33,6 +35,7 @@ public class PlanAuditServiceImpl implements PlanAuditService {
     private final PlanLoadHelper loadHelper;
     private final PlanSnapshotValidator snapshotValidator;
     private final ObjectMapper objectMapper;
+    private final NotificationService notificationService;
 
     @Override
     public PageVO<AuditPlanVO> auditPage(Integer page, Integer size, Integer status) {
@@ -107,6 +110,35 @@ public class PlanAuditServiceImpl implements PlanAuditService {
             up.setRejectDaysJson(null);
         }
         sharedPlanMapper.updateById(up);
+    }
+
+    @Override
+    public void offline(Long id, PlanOfflineDTO dto, Long adminId) {
+        SharedPlan plan = sharedPlanMapper.selectById(id);
+        if (plan == null) throw new BusinessException(ResultCode.NOT_FOUND, "计划不存在");
+        // 仅已上架（status=1）计划可下架；待审核（0）/ 已驳回（2）/ 已下架（3）不允许此接口操作
+        if (plan.getStatus() == null || plan.getStatus() != 1) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "仅已上架的计划可下架");
+        }
+        String reason = dto == null || dto.getRejectReason() == null ? "" : dto.getRejectReason().trim();
+        if (reason.isEmpty()) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "下架原因必填");
+        }
+        SharedPlan up = new SharedPlan();
+        up.setId(id);
+        up.setStatus(3);
+        up.setRejectReason(reason);
+        up.setRejectDaysJson("[]");
+        up.setAuditAdminId(adminId);
+        up.setAuditTime(LocalDateTime.now());
+        sharedPlanMapper.updateById(up);
+
+        // 推送站内通知给计划分享人（失败不影响下架主流程）
+        try {
+            notificationService.notifyPlanOffline(plan.getUserId(), plan.getId(), plan.getName(), reason);
+        } catch (Exception e) {
+            log.warn("计划下架通知发送失败 planId={}: {}", id, e.getMessage());
+        }
     }
 
     private List<Integer> sanitizeRejectDays(List<Integer> rejectDays, Integer length) {

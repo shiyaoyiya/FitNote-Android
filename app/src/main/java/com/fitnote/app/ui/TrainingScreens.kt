@@ -354,6 +354,9 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                     date = date,
                     cardState = cardStateStore,
                     sideRestEnabled = settings.sideRestEnabled,
+                    // 当天训练页当前顺序里的最后一张动作卡：它收起（手动或自动）即视为今天的训练结束。
+                    isLastCard = date == today && cardIndex == cardItems.lastIndex,
+                    onLastCardCollapsed = { vm.finishTrainingOnLastCardCollapsed(date) },
                     onHistory = { nav.navigate("action-history/${Uri.encode(actionId)}") },
                     onAdd = { w, r, inputMode, side ->
                         val reps = r.toIntOrNull()?.takeIf { it > 0 }
@@ -404,7 +407,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                         Column(Modifier.weight(1f)) {
                             Text(if (resolution.state == SessionState.ACTIVE) "训练进行中" else "本次训练已完成", fontWeight = FontWeight.SemiBold)
                             Text(
-                                if (resolution.state == SessionState.ACTIVE) "可手动结束；计划动作全部练满目标组数后自动标记完成，组间休息计时中也保持训练中。"
+                                if (resolution.state == SessionState.ACTIVE) "可手动结束；最后一张动作卡片收起（手动或自动）后自动标记完成，组间休息计时中也保持训练中。"
                                 else "继续录入、修改或删除有效组会重新进入训练中。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1180,6 +1183,8 @@ private fun ActionEntryCard(
     date: String,
     cardState: WorkoutCardStateStore,
     sideRestEnabled: Boolean,
+    isLastCard: Boolean,
+    onLastCardCollapsed: () -> Unit,
     onHistory: () -> Unit,
     onAdd: (String, String, BodyweightMode, SetSide?) -> Boolean,
     onComplex: (List<Pair<String, String>>, BodyweightMode, SetSide?) -> Unit,
@@ -1243,6 +1248,8 @@ private fun ActionEntryCard(
             cardState.markAutoCollapsed(date, actionId)
             cardState.setCollapsed(date, actionId, true)
             expanded = false
+            // 最后一张卡练满自动收起＝今天训练结束；前面卡片没完成的组数也不再阻挡。
+            if (isLastCard) onLastCardCollapsed()
         }
     }
 
@@ -1381,6 +1388,8 @@ private fun ActionEntryCard(
                     val next = !expanded
                     expanded = next
                     cardState.setCollapsed(date, actionId, !next)
+                    // 最后一张动作卡手动收起＝今天训练结束（前面卡片剩多少组都不管）。
+                    if (!next && isLastCard) onLastCardCollapsed()
                 },
                 modifier = Modifier.testTag("workout-action-toggle-$actionId")
             ) { Text(if (expanded) "收起" else "展开") }

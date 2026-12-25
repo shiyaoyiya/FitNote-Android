@@ -14,3 +14,8 @@ export function getAuditPlanDetail(id) {
 export function auditPlan(id, data) {
   return request({ url: `/admin/plan/audit/${id}`, method: 'put', data })
 }
+
+// 下架已通过的计划：status 1 → 3（rejectReason 必填，作者端可见并推送站内通知）
+export function offlinePlan(id, data) {
+  return request({ url: `/admin/plan/audit/${id}/offline`, method: 'put', data })
+}

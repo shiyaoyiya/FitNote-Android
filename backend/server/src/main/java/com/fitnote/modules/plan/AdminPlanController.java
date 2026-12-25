@@ -3,6 +3,7 @@ package com.fitnote.modules.plan;
 import com.fitnote.common.PageVO;
 import com.fitnote.common.Result;
 import com.fitnote.modules.plan.dto.PlanAuditDTO;
+import com.fitnote.modules.plan.dto.PlanOfflineDTO;
 import com.fitnote.modules.plan.service.PlanAuditService;
 import com.fitnote.modules.plan.vo.AuditPlanVO;
 import com.fitnote.security.SecurityUtils;
@@ -36,6 +37,14 @@ public class AdminPlanController {
     @PreAuthorize("hasPermission('', 'plan:audit')")
     public Result<?> audit(@PathVariable Long id, @Valid @RequestBody PlanAuditDTO dto) {
         planAuditService.audit(id, dto, SecurityUtils.getAdminIdOrThrow());
+        return Result.ok();
+    }
+
+    /** 下架已通过的计划（status 1 → 3），下架原因必填并通知作者。 */
+    @PutMapping("/audit/{id}/offline")
+    @PreAuthorize("hasPermission('', 'plan:audit')")
+    public Result<?> offline(@PathVariable Long id, @Valid @RequestBody PlanOfflineDTO dto) {
+        planAuditService.offline(id, dto, SecurityUtils.getAdminIdOrThrow());
         return Result.ok();
     }
 }

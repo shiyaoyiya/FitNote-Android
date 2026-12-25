@@ -27,6 +27,8 @@ public class Notification {
      * 2=模板强制下架（template_offline）
      * 3=反馈处理结果（feedback_handled）
      * 4=系统公告（system）
+     * 5=云端备份下载（backup_downloaded）
+     * 6=计划强制下架（plan_offline）
      */
     private Integer type;
     /** 通知标题 */

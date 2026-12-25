@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS backup_record (
 CREATE TABLE IF NOT EXISTS user_notification (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   user_id BIGINT NOT NULL, INDEX idx_un_user(user_id),
-  type TINYINT NOT NULL DEFAULT 4 COMMENT '1模板审核驳回 2模板强制下架 3反馈处理结果 4系统公告',
+  type TINYINT NOT NULL DEFAULT 4 COMMENT '1模板审核驳回 2模板强制下架 3反馈处理结果 4系统公告 5云端备份下载 6计划强制下架',
   title VARCHAR(100) NOT NULL,
   content TEXT,
   related_id BIGINT,

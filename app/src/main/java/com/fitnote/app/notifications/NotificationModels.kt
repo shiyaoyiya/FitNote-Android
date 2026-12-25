@@ -7,6 +7,7 @@ enum class NotificationKind(val code: Int, val defaultLabel: String) {
     TEMPLATE_OFFLINE(2, "模板强制下架"),
     FEEDBACK_RESULT(3, "反馈处理结果"),
     BACKUP_DOWNLOADED(5, "云端备份下载"),
+    PLAN_OFFLINE(6, "计划强制下架"),
     UNKNOWN(-1, "系统消息");
 
     companion object {

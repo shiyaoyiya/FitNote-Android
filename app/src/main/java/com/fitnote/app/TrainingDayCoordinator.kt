@@ -83,6 +83,8 @@ internal class TrainingDayCoordinator(
         }
 
     fun finishTraining(date: String = LocalDate.now().toString()) = sessions.finishTraining(date)
+    fun finishTrainingOnLastCardCollapsed(date: String = LocalDate.now().toString()) =
+        sessions.finishTrainingOnLastCardCollapsed(date)
     fun saveEntry(
         date: String,
         actionId: String,

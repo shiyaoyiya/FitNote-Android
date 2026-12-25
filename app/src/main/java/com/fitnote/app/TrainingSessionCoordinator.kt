@@ -97,6 +97,47 @@ internal class TrainingSessionCoordinator(
         notify("训练已结束")
     }
 
+    /**
+     * 最后一张动作卡片收起（手动点收起，或练满目标组数自动收起）时调用：
+     * 只要当天已有至少 1 组有效记录就立即结束训练；前面动作卡片收没收起、还剩几组都不再阻挡。
+     * 当天 0 组有效记录时不动（保持待训练），已持久化完成或非今天的日期直接忽略。
+     */
+    fun finishTrainingOnLastCardCollapsed(date: String = today()) = scope.launch(Dispatchers.IO) {
+        if (date != today()) return@launch
+        val now = System.currentTimeMillis()
+        var finishedDay: DayEntity? = null
+        db.withTransaction {
+            val existing = dao.days().firstOrNull { it.date == date } ?: return@withTransaction
+            val facts = databaseSessionFacts(existing)
+            if (facts.validSets <= 0) return@withTransaction
+            val resolution = TrainingRules.resolveSession(
+                facts,
+                now,
+                idleMinutes = configuredIdleMinutes(),
+                restTimerActive = restTimerRunning(now)
+            )
+            val updated = when (resolution.state) {
+                SessionState.ACTIVE -> existing.copy(
+                    startedAt = existing.startedAt ?: now,
+                    finishedAt = now
+                )
+                SessionState.COMPLETED -> {
+                    if (existing.finishedAt != null) return@withTransaction
+                    existing.copy(finishedAt = resolution.endedAt ?: now)
+                }
+                else -> return@withTransaction
+            }
+            dao.putDay(updated)
+            finishedDay = updated
+        }
+        val day = finishedDay ?: return@launch
+        val key = "${date}:${day.startedAt ?: now}:manual"
+        if (dao.backupRecords().none { it.sessionKey == key && it.success }) {
+            localBackups.saveAutoBackup(key)
+        }
+        notify("训练已结束")
+    }
+
     fun startRest(seconds: Int? = null, label: String? = null, date: String? = null) = scope.launch(Dispatchers.IO) {
         val duration = (seconds ?: defaultRestSeconds()).coerceIn(15, 600)
         val end = System.currentTimeMillis() + duration * 1000L

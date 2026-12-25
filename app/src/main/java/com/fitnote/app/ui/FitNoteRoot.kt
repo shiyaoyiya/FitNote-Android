@@ -1447,6 +1447,10 @@ fun FitNoteRoot(
                                             "template-sharing?focus=${target.recordId}" +
                                                 "&label=${android.net.Uri.encode(target.label.orEmpty())}"
                                         ) { launchSingleTop = true }
+                                        is NotificationTarget.PlanShare -> nav.navigate(
+                                            "plan-sharing?focus=${target.recordId}" +
+                                                "&label=${android.net.Uri.encode(target.label.orEmpty())}"
+                                        ) { launchSingleTop = true }
                                         is NotificationTarget.Feedback -> nav.navigate(
                                             "feedback?focus=${target.feedbackId}"
                                         ) { launchSingleTop = true }
@@ -1481,9 +1485,11 @@ fun FitNoteRoot(
                         }
                     }
                     composable(
-                        "plan-sharing?autoPublish={autoPublish}",
+                        "plan-sharing?autoPublish={autoPublish}&focus={focus}&label={label}",
                         arguments = listOf(
-                            navArgument("autoPublish") { type = NavType.BoolType; defaultValue = false }
+                            navArgument("autoPublish") { type = NavType.BoolType; defaultValue = false },
+                            navArgument("focus") { type = NavType.LongType; defaultValue = -1L },
+                            navArgument("label") { type = NavType.StringType; defaultValue = "" }
                         )
                     ) { back ->
                         ImmersivePage(dark, selfManagedTopChrome = true) {
@@ -1491,7 +1497,9 @@ fun FitNoteRoot(
                                 accountState = accountState,
                                 onBack = { nav.popBackStack() },
                                 onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                                autoPublish = back.arguments?.getBoolean("autoPublish") == true
+                                autoPublish = back.arguments?.getBoolean("autoPublish") == true,
+                                initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
+                                initialFocusLabel = back.arguments?.getString("label").orEmpty()
                             )
                         }
                     }

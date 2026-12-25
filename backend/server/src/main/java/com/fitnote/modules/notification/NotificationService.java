@@ -31,6 +31,16 @@ public interface NotificationService {
     void notifyTemplateOffline(Long userId, Long templateId, String templateName, String rejectReason);
 
     /**
+     * 计划被管理员强制下架时给分享人发送通知（type=6）。
+     *
+     * @param userId       分享人（sys_user.id）；为空则跳过
+     * @param planId       shared_plan.id
+     * @param planName     计划名（用于通知标题）
+     * @param rejectReason 下架原因（写入通知正文）
+     */
+    void notifyPlanOffline(Long userId, Long planId, String planName, String rejectReason);
+
+    /**
      * 后台发布系统公告后，给所有正常状态的用户发一条站内通知（type=4）。
      * 同一条公告对同一用户只发一次（撤回后重新发布也不会重复推送）。
      *
