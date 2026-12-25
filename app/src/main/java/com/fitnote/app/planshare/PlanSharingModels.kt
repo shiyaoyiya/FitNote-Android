@@ -44,7 +44,10 @@ data class PlanSharingUiState(
     val busyShareId: Long? = null,
     val message: String? = null,
     val messageIsError: Boolean = false,
-    val lastPublished: PublishedPlan? = null
+    val lastPublished: PublishedPlan? = null,
+    /** 非空时展示私链分享弹层（复制链接 / 复制文本 / 失效 / 重新生成）。 */
+    val privateShare: PrivatePlanLink? = null,
+    val privateShareBusy: Boolean = false
 ) {
     val requiresLogin: Boolean
         get() = !signedIn

@@ -50,6 +50,41 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
+    public void notifyPlanRejected(Long userId, Long planId, String planName, String rejectReason) {
+        createNotification(userId, 7, "计划审核未通过",
+                "您分享的计划「" + (planName == null ? "" : planName) + "」未通过审核。原因：" + nvl(rejectReason),
+                planId, planName);
+    }
+
+    @Override
+    public void notifyShareReportedHidden(Long userId, Long targetId, String targetName, String targetType) {
+        createNotification(userId, 8, "分享被举报，已暂停展示",
+                "您分享的" + kindLabel(targetType) + "「" + (targetName == null ? "" : targetName)
+                        + "」被多位用户举报，已暂停展示并进入复核。复核结果会通过通知告知你。",
+                targetId, targetName);
+    }
+
+    @Override
+    public void notifyShareRestored(Long userId, Long targetId, String targetName, String targetType) {
+        createNotification(userId, 9, "复核完成，分享已恢复展示",
+                "您分享的" + kindLabel(targetType) + "「" + (targetName == null ? "" : targetName)
+                        + "」经复核未发现违规，已恢复展示。",
+                targetId, targetName);
+    }
+
+    @Override
+    public void notifyShareApproved(Long userId, Long targetId, String targetName, String targetType) {
+        createNotification(userId, 10, "分享已通过审核",
+                "您分享的" + kindLabel(targetType) + "「" + (targetName == null ? "" : targetName)
+                        + "」已通过审核，现在可以在广场中被看到。",
+                targetId, targetName);
+    }
+
+    private String kindLabel(String targetType) {
+        return "plan".equals(targetType) ? "计划" : "模板";
+    }
+
+    @Override
     public void notifyAnnouncement(Long announcementId, String title, String content) {
         if (announcementId == null) return;
         String safeTitle = title == null ? "" : title.trim();
@@ -253,6 +288,10 @@ public class NotificationServiceImpl implements NotificationService {
             case 4: return "系统公告";
             case 5: return "云端备份下载";
             case 6: return "计划强制下架";
+            case 7: return "计划审核驳回";
+            case 8: return "分享被举报隐藏";
+            case 9: return "分享复核恢复";
+            case 10: return "分享已上架";
             default: return "系统消息";
         }
     }

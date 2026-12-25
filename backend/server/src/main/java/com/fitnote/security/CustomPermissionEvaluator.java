@@ -53,7 +53,14 @@ public class CustomPermissionEvaluator implements org.springframework.security.a
             return true;
         }
         // 计划审核沿用模板审核的角色集：持有 template:audit 的账号同样拥有 plan:audit
-        return "plan:audit".equals(perm) && perms.contains("template:audit");
+        if ("plan:audit".equals(perm) && perms.contains("template:audit")) {
+            return true;
+        }
+        // 举报管理 / 机审词表沿用模板审核的角色集
+        if (("share:report".equals(perm) || "share:term".equals(perm)) && perms.contains("template:audit")) {
+            return true;
+        }
+        return false;
     }
 
     @Override

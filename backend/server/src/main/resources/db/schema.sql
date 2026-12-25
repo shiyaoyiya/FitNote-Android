@@ -121,7 +121,10 @@ CREATE TABLE IF NOT EXISTS shared_template (
   action_count INT DEFAULT 0,
   total_sets INT DEFAULT 0,
   template_data JSON NOT NULL,
-  status TINYINT NOT NULL DEFAULT 0 COMMENT '0待审 1通过 2驳回',
+  status TINYINT NOT NULL DEFAULT 0 COMMENT '0待审 1通过 2驳回 3下架 4被举报隐藏',
+  visibility TINYINT NOT NULL DEFAULT 1 COMMENT '0仅链接可见 1广场可见',
+  share_code VARCHAR(16),
+  share_url VARCHAR(255),
   reject_reason VARCHAR(512),
   audit_admin_id BIGINT,
   audit_time DATETIME,
@@ -132,7 +135,8 @@ CREATE TABLE IF NOT EXISTS shared_template (
   download_count INT DEFAULT 0,
   deleted TINYINT(1) NOT NULL DEFAULT 0, INDEX idx_st_status(status),
   create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_st_share_code(share_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------- 7 template_tag -------
@@ -214,7 +218,8 @@ CREATE TABLE IF NOT EXISTS shared_plan (
   total_sets INT DEFAULT 0,
   day_strip_json JSON,
   plan_data JSON NOT NULL,
-  status TINYINT NOT NULL DEFAULT 0 COMMENT '0待审 1通过 2驳回 3下架',
+  status TINYINT NOT NULL DEFAULT 0 COMMENT '0待审 1通过 2驳回 3下架 4被举报隐藏',
+  visibility TINYINT NOT NULL DEFAULT 1 COMMENT '0仅链接可见 1广场可见',
   reject_reason VARCHAR(512),
   reject_days_json JSON,
   audit_admin_id BIGINT,
@@ -253,5 +258,36 @@ CREATE TABLE IF NOT EXISTS shared_plan_collect (
   plan_id BIGINT NOT NULL, INDEX idx_spc_p(plan_id),
   UNIQUE KEY uk_spc (user_id, plan_id),
   create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------- 5. share_report 举报记录 -------
+CREATE TABLE IF NOT EXISTS share_report (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  target_type VARCHAR(16) NOT NULL COMMENT 'template / plan',
+  target_id BIGINT NOT NULL,
+  reporter_user_id BIGINT NOT NULL,
+  reason TINYINT NOT NULL COMMENT '1广告引流 2垃圾信息 3不良信息 4侵权抄袭 5其他',
+  detail VARCHAR(200),
+  status TINYINT NOT NULL DEFAULT 0 COMMENT '0待处理 1确认违规 2不违规',
+  handle_admin_id BIGINT,
+  handle_time DATETIME,
+  create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_sr_target_reporter (target_type, target_id, reporter_user_id),
+  INDEX idx_sr_target (target_type, target_id, create_time),
+  INDEX idx_sr_reporter (reporter_user_id, status),
+  INDEX idx_sr_status (status, create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------- 6. moderation_term 机审词表 -------
+CREATE TABLE IF NOT EXISTS moderation_term (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  word VARCHAR(64) NOT NULL,
+  level VARCHAR(16) NOT NULL COMMENT 'block 硬拦截 / warn 转人工',
+  category VARCHAR(32) DEFAULT '通用',
+  enabled TINYINT NOT NULL DEFAULT 1,
+  create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_mt_word_level (word, level)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

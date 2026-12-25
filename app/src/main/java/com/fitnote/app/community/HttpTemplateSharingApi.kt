@@ -144,6 +144,153 @@ class HttpTemplateSharingApi(
         )
     }
 
+    override suspend fun sharePrivate(
+        serverUrl: String,
+        bearerToken: String,
+        request: ShareTemplateRequest,
+        timeoutMillis: Int
+    ): ApiResult<PrivateLinkShare> {
+        val body = JsonObject().apply {
+            addProperty("name", request.name)
+            addProperty("description", request.description)
+            addProperty("coverColor", request.coverColor)
+            addProperty("actionCount", request.actionCount)
+            addProperty("totalSets", request.totalSets)
+            addProperty("templateData", request.templateData)
+            add("tagIds", JsonArray().apply { request.tagIds.forEach(::add) })
+        }
+        return when (
+            val result = envelope(
+                "POST", "$serverUrl/api/template/share/private", bearerToken, timeoutMillis, body
+            )
+        ) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> parsePrivateLink(result.value.data, request.name, request.actionCount, request.totalSets)
+        }
+    }
+
+    override suspend fun publish(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        request: SharedTemplateUpdate,
+        timeoutMillis: Int
+    ): ApiResult<TemplatePublishResult> {
+        if (id <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "分享编号无效")
+        val body = JsonObject().apply {
+            addProperty("name", request.name)
+            addProperty("description", request.description)
+            addProperty("coverColor", request.coverColor)
+            add("tagIds", JsonArray().apply { request.tagIds.forEach(::add) })
+        }
+        return when (
+            val result = envelope(
+                "POST", "$serverUrl/api/template/share/$id/publish", bearerToken, timeoutMillis, body
+            )
+        ) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> {
+                val root = result.value.data?.takeIf { it.isJsonObject }?.asJsonObject
+                if (root == null) {
+                    failure(ApiFailureKind.INVALID_RESPONSE, "上架响应格式无效")
+                } else {
+                    ApiResult.Success(
+                        TemplatePublishResult(
+                            id = root.positiveLong("id") ?: id,
+                            status = root.int("status") ?: 0,
+                            moderation = root.string("moderation") ?: "MANUAL"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun unpublish(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<Unit> {
+        if (id <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "分享编号无效")
+        return unitResult(envelope("POST", "$serverUrl/api/template/share/$id/unpublish", bearerToken, timeoutMillis))
+    }
+
+    override suspend fun revoke(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<Unit> {
+        if (id <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "分享编号无效")
+        return unitResult(envelope("POST", "$serverUrl/api/template/share/$id/revoke", bearerToken, timeoutMillis))
+    }
+
+    override suspend fun regenerateLink(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<PrivateLinkShare> {
+        if (id <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "分享编号无效")
+        return when (
+            val result = envelope("POST", "$serverUrl/api/template/share/$id/regen-link", bearerToken, timeoutMillis)
+        ) {
+            is ApiResult.Failure -> result
+            is ApiResult.Success -> {
+                val root = result.value.data?.takeIf { it.isJsonObject }?.asJsonObject
+                if (root == null) {
+                    failure(ApiFailureKind.INVALID_RESPONSE, "重新生成链接响应格式无效")
+                } else {
+                    parsePrivateLink(root, "", 0, 0)
+                }
+            }
+        }
+    }
+
+    override suspend fun report(
+        serverUrl: String,
+        bearerToken: String,
+        targetId: Long,
+        reason: Int,
+        detail: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> {
+        if (targetId <= 0) return failure(ApiFailureKind.INVALID_ADDRESS, "内容编号无效")
+        val body = JsonObject().apply {
+            addProperty("targetType", "template")
+            addProperty("targetId", targetId)
+            addProperty("reason", reason)
+            if (detail.isNotBlank()) addProperty("detail", detail.trim())
+        }
+        return unitResult(envelope("POST", "$serverUrl/api/template/report", bearerToken, timeoutMillis, body))
+    }
+
+    private fun parsePrivateLink(
+        data: JsonElement?,
+        fallbackName: String,
+        actionCount: Int,
+        totalSets: Int
+    ): ApiResult<PrivateLinkShare> {
+        val root = data?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return invalid("私密分享响应缺少数据")
+        val id = root.positiveLong("id") ?: return invalid("私密分享响应缺少有效编号")
+        val code = root.string("shareCode")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return invalid("私密分享响应缺少分享码")
+        val url = root.string("shareUrl")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return invalid("私密分享响应缺少分享链接")
+        return ApiResult.Success(
+            PrivateLinkShare(
+                id = id,
+                name = root.string("name")?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackName,
+                shareCode = code,
+                shareUrl = url,
+                actionCount = root.int("actionCount") ?: actionCount,
+                totalSets = root.int("totalSets") ?: totalSets
+            )
+        )
+    }
+
     override suspend fun tags(
         serverUrl: String,
         timeoutMillis: Int
@@ -303,7 +450,8 @@ class HttpTemplateSharingApi(
             downloadCount = root.int("downloadCount")?.coerceAtLeast(0) ?: 0,
             tags = tags.filterNotNull(),
             shareCode = root.string("shareCode")?.trim()?.takeIf { it.isNotEmpty() },
-            shareUrl = root.string("shareUrl")?.trim()?.takeIf { it.isNotEmpty() }
+            shareUrl = root.string("shareUrl")?.trim()?.takeIf { it.isNotEmpty() },
+            visibility = root.int("visibility") ?: 1
         )
     }
 

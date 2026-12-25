@@ -333,6 +333,258 @@ class PlanSharingController(
         }
     }
 
+    /** 私密分享：一键冻结当前计划并同步机审，通过立刻出码，不进广场审核队列。 */
+    suspend fun sharePrivateLink() {
+        val token = bearerToken
+        if (token == null) {
+            _state.value = _state.value.copy(
+                message = "请先登录账号再分享计划；本地训练和计划不受影响",
+                messageIsError = true
+            )
+            return
+        }
+        val current = _state.value
+        if (current.privateShareBusy) return
+        val frozen = localSource.freeze()
+        val local = frozen.getOrNull()
+        if (local == null) {
+            _state.value = current.copy(
+                message = frozen.exceptionOrNull()?.message ?: "当前计划不能分享",
+                messageIsError = true
+            )
+            return
+        }
+        _state.value = current.copy(privateShareBusy = true, message = null, messageIsError = false)
+        val name = local.snapshot.days.firstOrNull { it.isTraining }?.templateName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "我的训练计划 · $it" }
+            ?: "我的训练计划"
+        val result = api.sharePrivate(
+            serverUrl = serverUrl,
+            bearerToken = token,
+            request = SharePlanRequest(
+                name = name.take(50),
+                description = "",
+                coverColor = PlanSnapshot.DEFAULT_COLOR,
+                planData = PlanSnapshotCodec.encode(local.snapshot),
+                tagIds = emptyList()
+            ),
+            timeoutMillis = timeoutMillis
+        )
+        when (result) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    privateShareBusy = false,
+                    privateShare = result.value.copy(
+                        name = result.value.name.ifBlank { name },
+                        length = result.value.length.takeIf { it > 0 } ?: local.length,
+                        actionCount = result.value.actionCount.takeIf { it > 0 } ?: local.snapshot.actionCount,
+                        totalSets = result.value.totalSets.takeIf { it > 0 } ?: local.snapshot.totalSets
+                    )
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    privateShareBusy = false,
+                    message = result.message,
+                    messageIsError = true
+                )
+            }
+        }
+    }
+
+    fun dismissPrivateShare() {
+        if (_state.value.privateShareBusy) return
+        _state.value = _state.value.copy(privateShare = null)
+    }
+
+    fun privateShareText(): String? {
+        val share = _state.value.privateShare ?: return null
+        return buildString {
+            appendLine("FitNote 训练计划分享：${share.name}")
+            appendLine("分享码：${share.shareCode}")
+            append("链接：${share.shareUrl}")
+        }
+    }
+
+    suspend fun revokePrivateLink() {
+        val current = _state.value
+        val token = bearerToken ?: return
+        val share = current.privateShare ?: return
+        if (current.privateShareBusy) return
+        _state.value = current.copy(privateShareBusy = true, message = null, messageIsError = false)
+        when (val result = api.revoke(serverUrl, token, share.id, timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    privateShare = null,
+                    privateShareBusy = false,
+                    message = "链接已失效，对方无法再通过旧链接查看",
+                    messageIsError = false
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    privateShareBusy = false,
+                    message = result.message,
+                    messageIsError = true
+                )
+            }
+        }
+    }
+
+    suspend fun regeneratePrivateLink() {
+        val current = _state.value
+        val token = bearerToken ?: return
+        val share = current.privateShare ?: return
+        if (current.privateShareBusy) return
+        _state.value = current.copy(privateShareBusy = true, message = null, messageIsError = false)
+        when (val result = api.regenerateLink(serverUrl, token, share.id, timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    privateShareBusy = false,
+                    privateShare = share.copy(
+                        shareCode = result.value.shareCode,
+                        shareUrl = result.value.shareUrl
+                    ),
+                    message = "已生成新链接，旧链接已作废",
+                    messageIsError = false
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    privateShareBusy = false,
+                    message = result.message,
+                    messageIsError = true
+                )
+            }
+        }
+    }
+
+    /** 把已有（私链）计划申请上架广场：秒过直接上架，存疑进人工队列。 */
+    suspend fun publishRecord(recordId: Long) {
+        val current = _state.value
+        val token = bearerToken ?: return
+        val record = current.shares.firstOrNull { it.id == recordId } ?: return
+        if (current.busyShareId != null) return
+        _state.value = current.copy(busyShareId = recordId, message = null, messageIsError = false)
+        val result = api.publish(
+            serverUrl = serverUrl,
+            bearerToken = token,
+            id = recordId,
+            request = SharedPlanUpdate(
+                name = record.name,
+                description = record.description.ifBlank { record.name },
+                coverColor = record.coverColor.ifBlank { PlanSnapshot.DEFAULT_COLOR },
+                tagIds = record.tags.map { it.id }
+            ),
+            timeoutMillis = timeoutMillis
+        )
+        when (result) {
+            is ApiResult.Success -> {
+                val message = if (result.value.moderation == "PASS") {
+                    "已发布到广场"
+                } else {
+                    "已提交广场审核，审核期间链接仍可正常分享"
+                }
+                _state.value = _state.value.copy(busyShareId = null, message = message, messageIsError = false)
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(
+                    busyShareId = null,
+                    message = result.message,
+                    messageIsError = true
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+        }
+    }
+
+    /** 从广场撤回：链接保留、原分享码继续有效。 */
+    suspend fun unpublishRecord(recordId: Long) {
+        val current = _state.value
+        val token = bearerToken ?: return
+        if (current.busyShareId != null) return
+        _state.value = current.copy(busyShareId = recordId, message = null, messageIsError = false)
+        when (val result = api.unpublish(serverUrl, token, recordId, timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    busyShareId = null,
+                    message = "已从广场撤回，链接仍可继续分享",
+                    messageIsError = false
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(busyShareId = null, message = result.message, messageIsError = true)
+            }
+        }
+    }
+
+    suspend fun revokeRecord(recordId: Long) {
+        val current = _state.value
+        val token = bearerToken ?: return
+        if (current.busyShareId != null) return
+        _state.value = current.copy(busyShareId = recordId, message = null, messageIsError = false)
+        when (val result = api.revoke(serverUrl, token, recordId, timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(busyShareId = null, message = "链接已失效", messageIsError = false)
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(busyShareId = null, message = result.message, messageIsError = true)
+            }
+        }
+    }
+
+    suspend fun regenerateRecordLink(recordId: Long) {
+        val current = _state.value
+        val token = bearerToken ?: return
+        if (current.busyShareId != null) return
+        _state.value = current.copy(busyShareId = recordId, message = null, messageIsError = false)
+        when (val result = api.regenerateLink(serverUrl, token, recordId, timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(
+                    busyShareId = null,
+                    message = "已生成新链接，旧链接已作废",
+                    messageIsError = false
+                )
+                loadFirstSharePage(_state.value.keyword, keepExisting = true)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(busyShareId = null, message = result.message, messageIsError = true)
+            }
+        }
+    }
+
+    /** 举报计划内容（需登录）。 */
+    suspend fun reportPlan(targetId: Long, reason: Int, detail: String) {
+        val token = bearerToken
+        if (token == null) {
+            _state.value = _state.value.copy(message = "请先登录账号再举报", messageIsError = true)
+            return
+        }
+        when (val result = api.report(serverUrl, token, targetId, reason, detail, timeoutMillis)) {
+            is ApiResult.Success -> {
+                _state.value = _state.value.copy(message = "举报已提交，我们会尽快核实", messageIsError = false)
+            }
+
+            is ApiResult.Failure -> {
+                _state.value = _state.value.copy(message = result.message, messageIsError = true)
+            }
+        }
+    }
+
     fun shareText(recordId: Long): String? {
         val record = _state.value.shares.firstOrNull { it.id == recordId } ?: return null
         val code = record.shareCode?.takeIf { it.isNotBlank() }

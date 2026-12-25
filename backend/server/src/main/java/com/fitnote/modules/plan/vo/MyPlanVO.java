@@ -10,6 +10,8 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 public class MyPlanVO extends PlanSummaryVO {
     private Integer status;
+    /** 0 仅链接可见 / 1 广场可见 */
+    private Integer visibility;
     private String rejectReason;
     private List<Integer> rejectDays;
     private LocalDateTime auditTime;

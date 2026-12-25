@@ -28,6 +28,11 @@ public class TemplateSquareController {
         return Result.ok(sharedTemplateService.page(query));
     }
 
+    @GetMapping("/share/{shareCode}")
+    public Result<TemplateDetailVO> detailByCode(@PathVariable String shareCode) {
+        return Result.ok(sharedTemplateService.detailByCode(shareCode));
+    }
+
     @GetMapping("/square/{id}")
     public Result<TemplateDetailVO> detail(@PathVariable Long id) {
         Object principal = SecurityContextHolder.getContext().getAuthentication().getPrincipal();

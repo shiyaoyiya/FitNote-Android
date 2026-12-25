@@ -73,6 +73,7 @@ enum class PlanShareStatus(val code: Int, val label: String) {
     APPROVED(1, "已上架"),
     REJECTED(2, "已驳回"),
     OFFLINE(3, "已下架"),
+    HIDDEN(4, "被举报隐藏"),
     UNKNOWN(-1, "状态未知");
 
     companion object {
@@ -104,10 +105,14 @@ data class MyPlanRecord(
     val rejectDays: List<Int>,
     val auditTime: String?,
     val shareCode: String?,
-    val shareUrl: String?
+    val shareUrl: String?,
+    /** 1 = 广场可见（需审核）；0 = 仅凭链接查看。 */
+    val visibility: Int = 1
 ) {
     val modeLabel: String
         get() = if (mode == "weekly") "周计划" else "循环 ${length} 天"
+
+    val isLinkOnly: Boolean get() = visibility == 0
 }
 
 data class PlanPage(
@@ -141,6 +146,24 @@ data class PublishedPlan(
     val id: Long,
     val shareCode: String? = null,
     val shareUrl: String? = null
+)
+
+/** 发布到广场的机审结果：moderation = PASS（秒过上架）/ MANUAL（进人工队列）。 */
+data class PlanPublishResult(
+    val id: Long,
+    val status: Int,
+    val moderation: String
+)
+
+/** 私链分享弹层展示的数据（提交即生效，无需审核）。 */
+data class PrivatePlanLink(
+    val id: Long,
+    val name: String,
+    val shareCode: String,
+    val shareUrl: String,
+    val length: Int,
+    val actionCount: Int,
+    val totalSets: Int
 )
 
 /** 公开浏览接口（无需登录；带过期 token 的详情请求匿名重试一次）。 */
@@ -212,4 +235,67 @@ interface PlanSharingApi {
     ): ApiResult<Unit>
 
     suspend fun tags(serverUrl: String, timeoutMillis: Int): ApiResult<List<PlanTag>>
+
+    /** 私密分享（私链）：同步机审通过即刻出码，不进入广场审核队列。 */
+    suspend fun sharePrivate(
+        serverUrl: String,
+        bearerToken: String,
+        request: SharePlanRequest,
+        timeoutMillis: Int
+    ): ApiResult<PrivatePlanLink> = ApiResult.Failure(
+        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供计划私密分享接口"
+    )
+
+    /** 申请上架广场：机审秒过立即上架，存疑进人工队列。 */
+    suspend fun publish(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        request: SharedPlanUpdate,
+        timeoutMillis: Int
+    ): ApiResult<PlanPublishResult> = ApiResult.Failure(
+        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供计划上架接口"
+    )
+
+    /** 从广场撤回，保留分享码。 */
+    suspend fun unpublish(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = ApiResult.Failure(
+        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供计划撤回接口"
+    )
+
+    /** 失效当前分享码（原链接立即停止解析）。 */
+    suspend fun revoke(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = ApiResult.Failure(
+        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供计划失效链接接口"
+    )
+
+    /** 重新生成分享码（旧码作废）。 */
+    suspend fun regenerateLink(
+        serverUrl: String,
+        bearerToken: String,
+        id: Long,
+        timeoutMillis: Int
+    ): ApiResult<PrivatePlanLink> = ApiResult.Failure(
+        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供计划重新生成链接接口"
+    )
+
+    /** 举报广场/私链计划。reason：1 广告引流 / 2 垃圾信息 / 3 不良信息 / 4 侵权抄袭 / 5 其他。 */
+    suspend fun report(
+        serverUrl: String,
+        bearerToken: String,
+        targetId: Long,
+        reason: Int,
+        detail: String,
+        timeoutMillis: Int
+    ): ApiResult<Unit> = ApiResult.Failure(
+        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供举报接口"
+    )
 }

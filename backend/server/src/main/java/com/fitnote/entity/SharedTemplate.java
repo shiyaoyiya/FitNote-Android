@@ -24,6 +24,10 @@ public class SharedTemplate {
     private Integer totalSets;
     private String templateData;
     private Integer status;
+    /** 0 仅凭链接查看 / 1 广场可见 */
+    private Integer visibility;
+    private String shareCode;
+    private String shareUrl;
     private String rejectReason;
     private Long auditAdminId;
     private LocalDateTime auditTime;

@@ -8,6 +8,10 @@ enum class NotificationKind(val code: Int, val defaultLabel: String) {
     FEEDBACK_RESULT(3, "反馈处理结果"),
     BACKUP_DOWNLOADED(5, "云端备份下载"),
     PLAN_OFFLINE(6, "计划强制下架"),
+    PLAN_REJECTED(7, "计划审核驳回"),
+    SHARE_REPORTED_HIDDEN(8, "分享被举报隐藏"),
+    SHARE_REVIEW_RESTORED(9, "分享复核恢复"),
+    SHARE_APPROVED(10, "分享已上架"),
     UNKNOWN(-1, "系统消息");
 
     companion object {

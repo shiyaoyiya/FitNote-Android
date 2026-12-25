@@ -37,6 +37,8 @@ public class AuditServiceImpl implements AuditService {
         LambdaQueryWrapper<SharedTemplate> wrapper = new LambdaQueryWrapper<>();
         // 列表不查 template_data
         wrapper.select(SharedTemplate.class, t -> !"template_data".equals(t.getColumn()));
+        // 仅「申请上架广场」的分享进入审核队列；仅链接可见的私密分享不在这里
+        wrapper.eq(SharedTemplate::getVisibility, 1);
         if (status != null) {
             wrapper.eq(SharedTemplate::getStatus, status);
         }
@@ -81,6 +83,9 @@ public class AuditServiceImpl implements AuditService {
         if (t.getStatus() == null || t.getStatus() != 0) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "仅待审核状态可审核");
         }
+        if (t.getVisibility() != null && t.getVisibility() != 1) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该分享仅链接可见，未申请上架广场");
+        }
         SharedTemplate up = new SharedTemplate();
         up.setId(id);
         up.setStatus(dto.getStatus());
@@ -91,14 +96,16 @@ public class AuditServiceImpl implements AuditService {
         }
         sharedTemplateMapper.updateById(up);
 
-        // 审核驳回时给分享人推送站内通知
-        if (dto.getStatus() != null && dto.getStatus() == 2) {
-            try {
+        // 审核结果通知：驳回（type=1）与人工通过上架（type=10）
+        try {
+            if (dto.getStatus() != null && dto.getStatus() == 2) {
                 notificationService.notifyTemplateRejected(
                         t.getUserId(), t.getId(), t.getName(), dto.getRejectReason());
-            } catch (Exception ignore) {
-                // 通知失败不影响审核主流程
+            } else if (dto.getStatus() != null && dto.getStatus() == 1) {
+                notificationService.notifyShareApproved(t.getUserId(), t.getId(), t.getName(), "template");
             }
+        } catch (Exception ignore) {
+            // 通知失败不影响审核主流程
         }
     }
 

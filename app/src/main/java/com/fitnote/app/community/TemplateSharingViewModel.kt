@@ -71,4 +71,12 @@ class TemplateSharingViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmOffline() = viewModelScope.launch { controller.confirmOffline() }
     fun shareText(recordId: Long): String? = controller.shareText(recordId)
     fun dismissMessage() = controller.dismissMessage()
+    fun sharePrivateLink(templateId: String) = viewModelScope.launch { controller.sharePrivateLink(templateId) }
+    fun dismissPrivateShare() = controller.dismissPrivateShare()
+    fun privateShareText(): String? = controller.privateShareText()
+    fun revokePrivateLink() = viewModelScope.launch { controller.revokePrivateLink() }
+    fun regeneratePrivateLink() = viewModelScope.launch { controller.regeneratePrivateLink() }
+    fun publishRecord(recordId: Long) = viewModelScope.launch { controller.publishRecord(recordId) }
+    fun revokeRecord(recordId: Long) = viewModelScope.launch { controller.revokeRecord(recordId) }
+    fun regenerateRecordLink(recordId: Long) = viewModelScope.launch { controller.regenerateRecordLink(recordId) }
 }

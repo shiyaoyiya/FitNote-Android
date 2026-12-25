@@ -53,6 +53,7 @@ import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.PrivateShareSheet
 import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
@@ -109,7 +110,21 @@ fun PlanSharingRoute(
         onCopyShare = { id ->
             vm.shareText(id)?.let { clipboard.setText(AnnotatedString(it)) }
         },
-        onDismissMessage = vm::dismissMessage
+        onDismissMessage = vm::dismissMessage,
+        onSharePrivate = vm::sharePrivateLink,
+        onDismissPrivateShare = vm::dismissPrivateShare,
+        onCopyPrivateLink = {
+            state.privateShare?.shareUrl?.let { clipboard.setText(AnnotatedString(it)) }
+        },
+        onCopyPrivateText = {
+            vm.privateShareText()?.let { clipboard.setText(AnnotatedString(it)) }
+        },
+        onRevokePrivateLink = vm::revokePrivateLink,
+        onRegeneratePrivateLink = vm::regeneratePrivateLink,
+        onPublishRecord = vm::publishRecord,
+        onUnpublishRecord = vm::unpublishRecord,
+        onRevokeRecord = vm::revokeRecord,
+        onRegenerateRecordLink = vm::regenerateRecordLink
     )
 }
 
@@ -132,14 +147,25 @@ fun PlanSharingScreen(
     onCancelOffline: () -> Unit,
     onConfirmOffline: () -> Unit,
     onCopyShare: (Long) -> Unit,
-    onDismissMessage: () -> Unit
+    onDismissMessage: () -> Unit,
+    onSharePrivate: () -> Unit = {},
+    onDismissPrivateShare: () -> Unit = {},
+    onCopyPrivateLink: () -> Unit = {},
+    onCopyPrivateText: () -> Unit = {},
+    onRevokePrivateLink: () -> Unit = {},
+    onRegeneratePrivateLink: () -> Unit = {},
+    onPublishRecord: (Long) -> Unit = {},
+    onUnpublishRecord: (Long) -> Unit = {},
+    onRevokeRecord: (Long) -> Unit = {},
+    onRegenerateRecordLink: (Long) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     var searchInput by rememberSaveable { mutableStateOf(state.keyword) }
     LaunchedEffect(state.keyword) { searchInput = state.keyword }
     // 表单/下架确认弹窗打开时，系统返回键先关弹窗而不是退出页面。
-    BackHandler(enabled = state.form != null || state.pendingOffline != null) {
+    BackHandler(enabled = state.form != null || state.pendingOffline != null || state.privateShare != null) {
         when {
+            state.privateShare != null -> onDismissPrivateShare()
             state.pendingOffline != null -> onCancelOffline()
             state.form != null -> onCancelForm()
         }
@@ -220,7 +246,11 @@ fun PlanSharingScreen(
                             onBeginEdit = { onBeginEdit(record.id) },
                             onResubmit = { onResubmit(record.id) },
                             onRequestOffline = { onRequestOffline(record.id) },
-                            onCopyShare = { onCopyShare(record.id) }
+                            onCopyShare = { onCopyShare(record.id) },
+                            onPublish = { onPublishRecord(record.id) },
+                            onUnpublish = { onUnpublishRecord(record.id) },
+                            onRevoke = { onRevokeRecord(record.id) },
+                            onRegenerate = { onRegenerateRecordLink(record.id) }
                         )
                     }
                 }
@@ -285,6 +315,12 @@ fun PlanSharingScreen(
                         fontWeight = FontWeight.Bold
                     )
                     LiquidGlassButton(
+                        "分享给朋友",
+                        onClick = onSharePrivate,
+                        compact = true,
+                        modifier = Modifier.testTag("sharing-private-local")
+                    )
+                    LiquidGlassButton(
                         "从本地计划发布",
                         onClick = onBeginPublish,
                         compact = true,
@@ -332,6 +368,26 @@ fun PlanSharingScreen(
             }
         }
 
+        state.privateShare?.let { share ->
+            PrivateShareSheet(
+                kindLabel = "计划",
+                name = share.name,
+                meta = if (share.length > 0) {
+                    "${share.length} 天 · ${share.actionCount} 个动作 · ${share.totalSets} 组"
+                } else {
+                    "${share.actionCount} 个动作 · ${share.totalSets} 组"
+                },
+                shareCode = share.shareCode,
+                shareUrl = share.shareUrl,
+                busy = state.privateShareBusy,
+                onCopyLink = onCopyPrivateLink,
+                onCopyText = onCopyPrivateText,
+                onRevoke = onRevokePrivateLink,
+                onRegenerate = onRegeneratePrivateLink,
+                onDismiss = onDismissPrivateShare
+            )
+        }
+
         state.message?.let { message ->
             GlassDialog(visible = true, onDismissRequest = onDismissMessage) {
                 Column(
@@ -369,7 +425,11 @@ private fun MyShareCard(
     onBeginEdit: () -> Unit,
     onResubmit: () -> Unit,
     onRequestOffline: () -> Unit,
-    onCopyShare: () -> Unit
+    onCopyShare: () -> Unit,
+    onPublish: () -> Unit = {},
+    onUnpublish: () -> Unit = {},
+    onRevoke: () -> Unit = {},
+    onRegenerate: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     GlassPanel(Modifier.fillMaxWidth().testTag("sharing-card-${record.id}")) {
@@ -382,6 +442,18 @@ private fun MyShareCard(
                 overflow = TextOverflow.Ellipsis
             )
             StatusBadge(record.status, Modifier.testTag("sharing-status-${record.id}"))
+            if (record.isLinkOnly) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.primary.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("sharing-visibility-${record.id}")
+                ) {
+                    Text("仅链接可见", color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
         Text(record.modeLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         PlanStrip(record.dayStrip, highlightDays = record.rejectDays.toSet())
@@ -441,6 +513,41 @@ private fun MyShareCard(
                 modifier = Modifier.testTag("sharing-copy-${record.id}")
             )
         }
+        if (record.isLinkOnly && record.status != PlanShareStatus.HIDDEN) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LiquidGlassButton(
+                    "发布到广场",
+                    onClick = onPublish,
+                    compact = true,
+                    enabled = !busy,
+                    tint = colors.primary,
+                    modifier = Modifier.testTag("sharing-publish-record-${record.id}")
+                )
+                LiquidGlassButton(
+                    "失效链接",
+                    onClick = onRevoke,
+                    compact = true,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("sharing-revoke-record-${record.id}")
+                )
+                LiquidGlassButton(
+                    "重新生成",
+                    onClick = onRegenerate,
+                    compact = true,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("sharing-regen-record-${record.id}")
+                )
+            }
+        }
+        if (!record.isLinkOnly && record.status == PlanShareStatus.APPROVED) {
+            LiquidGlassButton(
+                "撤回广场",
+                onClick = onUnpublish,
+                compact = true,
+                enabled = !busy,
+                modifier = Modifier.testTag("sharing-unpublish-record-${record.id}")
+            )
+        }
     }
 }
 
@@ -451,6 +558,7 @@ private fun StatusBadge(status: PlanShareStatus, modifier: Modifier = Modifier) 
         PlanShareStatus.APPROVED -> Color(0xFF18B68C)
         PlanShareStatus.REJECTED -> Color(0xFFE56388)
         PlanShareStatus.OFFLINE -> Color(0xFF8A8F98)
+        PlanShareStatus.HIDDEN -> Color(0xFFE56388)
         PlanShareStatus.UNKNOWN -> Color(0xFF8A8F98)
     }
     Box(

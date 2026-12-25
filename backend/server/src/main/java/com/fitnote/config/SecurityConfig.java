@@ -62,8 +62,11 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET,
                     "/api/template/square/**",
                     "/api/template/tag/list",
+                    "/api/template/share/*",
                     "/api/plan/square/**",
                     "/api/plan/tag/list",
+                    "/api/plan/share/*",
+                    "/share/**",
                     "/api/announce/list",
                     "/api/announce/*",
                     "/avatars/**").permitAll()

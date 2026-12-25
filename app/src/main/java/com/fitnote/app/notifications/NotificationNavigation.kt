@@ -38,9 +38,13 @@ object NotificationDestinations {
         return when (item.kind) {
             NotificationKind.TEMPLATE_REJECTED,
             NotificationKind.TEMPLATE_OFFLINE -> NotificationTarget.TemplateShare(id, item.relatedLabel)
-            NotificationKind.PLAN_OFFLINE -> NotificationTarget.PlanShare(id, item.relatedLabel)
+            NotificationKind.PLAN_OFFLINE,
+            NotificationKind.PLAN_REJECTED -> NotificationTarget.PlanShare(id, item.relatedLabel)
             NotificationKind.FEEDBACK_RESULT -> NotificationTarget.Feedback(id, item.relatedLabel)
             NotificationKind.BACKUP_DOWNLOADED -> NotificationTarget.CloudBackup(id, item.relatedLabel)
+            NotificationKind.SHARE_REPORTED_HIDDEN,
+            NotificationKind.SHARE_REVIEW_RESTORED,
+            NotificationKind.SHARE_APPROVED,
             NotificationKind.UNKNOWN -> NotificationTarget.InboxFallback
         }
     }

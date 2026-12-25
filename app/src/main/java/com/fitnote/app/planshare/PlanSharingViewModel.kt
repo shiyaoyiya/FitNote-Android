@@ -71,4 +71,13 @@ class PlanSharingViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmOffline() = viewModelScope.launch { controller.confirmOffline() }
     fun shareText(recordId: Long): String? = controller.shareText(recordId)
     fun dismissMessage() = controller.dismissMessage()
+    fun sharePrivateLink() = viewModelScope.launch { controller.sharePrivateLink() }
+    fun dismissPrivateShare() = controller.dismissPrivateShare()
+    fun privateShareText(): String? = controller.privateShareText()
+    fun revokePrivateLink() = viewModelScope.launch { controller.revokePrivateLink() }
+    fun regeneratePrivateLink() = viewModelScope.launch { controller.regeneratePrivateLink() }
+    fun publishRecord(recordId: Long) = viewModelScope.launch { controller.publishRecord(recordId) }
+    fun unpublishRecord(recordId: Long) = viewModelScope.launch { controller.unpublishRecord(recordId) }
+    fun revokeRecord(recordId: Long) = viewModelScope.launch { controller.revokeRecord(recordId) }
+    fun regenerateRecordLink(recordId: Long) = viewModelScope.launch { controller.regenerateRecordLink(recordId) }
 }

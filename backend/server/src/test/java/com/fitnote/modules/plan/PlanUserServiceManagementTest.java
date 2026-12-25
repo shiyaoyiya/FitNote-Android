@@ -11,6 +11,9 @@ import com.fitnote.entity.SharedPlanTagRel;
 import com.fitnote.mapper.SharedPlanCollectMapper;
 import com.fitnote.mapper.SharedPlanMapper;
 import com.fitnote.mapper.SharedPlanTagRelMapper;
+import com.fitnote.mapper.SysUserMapper;
+import com.fitnote.modules.sharing.ModerationDecision;
+import com.fitnote.modules.sharing.service.ModerationService;
 import com.fitnote.modules.plan.dto.UpdateSharePlanDTO;
 import com.fitnote.modules.plan.service.PlanCountService;
 import com.fitnote.modules.plan.service.PlanLoadHelper;
@@ -76,7 +79,9 @@ class PlanUserServiceManagementTest {
         SharedPlanMapper mapper = mock(SharedPlanMapper.class);
         SharedPlanTagRelMapper tagMapper = mock(SharedPlanTagRelMapper.class);
         when(mapper.selectById(41L)).thenReturn(ownedPlan(41L, 7L, 2));
-        PlanUserServiceImpl service = service(mapper, tagMapper, mock(SharedPlanCollectMapper.class));
+        ModerationService moderation = mock(ModerationService.class);
+        when(moderation.evaluate(any())).thenReturn(ModerationDecision.manual("转人工"));
+        PlanUserServiceImpl service = service(mapper, tagMapper, moderation);
 
         UpdateSharePlanDTO update = new UpdateSharePlanDTO();
         update.setName("新版计划");
@@ -143,7 +148,8 @@ class PlanUserServiceManagementTest {
         PlanUserServiceImpl service = new PlanUserServiceImpl(
                 mapper, mock(SharedPlanTagRelMapper.class), collectMapper,
                 mock(PlanLoadHelper.class), counts,
-                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper());
+                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper(),
+                passModeration(), mock(SysUserMapper.class));
 
         service.collect(50L, 7L);
 
@@ -159,7 +165,8 @@ class PlanUserServiceManagementTest {
         PlanUserServiceImpl service = new PlanUserServiceImpl(
                 mock(SharedPlanMapper.class), mock(SharedPlanTagRelMapper.class), collectMapper,
                 mock(PlanLoadHelper.class), counts,
-                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper());
+                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper(),
+                passModeration(), mock(SysUserMapper.class));
 
         service.uncollect(51L, 7L);
         verify(counts).decrCollect(51L);
@@ -173,7 +180,22 @@ class PlanUserServiceManagementTest {
         return new PlanUserServiceImpl(
                 mapper, tagMapper, collectMapper,
                 mock(PlanLoadHelper.class), mock(PlanCountService.class),
-                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper());
+                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper(),
+                passModeration(), mock(SysUserMapper.class));
+    }
+
+    private PlanUserServiceImpl service(SharedPlanMapper mapper, SharedPlanTagRelMapper tagMapper, ModerationService moderation) {
+        return new PlanUserServiceImpl(
+                mapper, tagMapper, mock(SharedPlanCollectMapper.class),
+                mock(PlanLoadHelper.class), mock(PlanCountService.class),
+                new PlanSnapshotValidator(new ObjectMapper()), new ObjectMapper(),
+                moderation, mock(SysUserMapper.class));
+    }
+
+    private static ModerationService passModeration() {
+        ModerationService moderation = mock(ModerationService.class);
+        when(moderation.evaluate(any())).thenReturn(ModerationDecision.pass());
+        return moderation;
     }
 
     private SharedPlan ownedPlan(long id, long owner, int status) {

@@ -67,6 +67,7 @@ import com.fitnote.app.ui.components.GlassSearchField
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.PrivateShareSheet
 import com.fitnote.app.ui.components.ProgressiveBlurFade
 import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.chromeHeight
@@ -119,7 +120,20 @@ fun TemplateSharingRoute(
             vm.shareText(id)?.let { clipboard.setText(AnnotatedString(it)) }
         },
         onDismissMessage = vm::dismissMessage,
-        initialFocusId = initialFocusId
+        initialFocusId = initialFocusId,
+        onSharePrivate = vm::sharePrivateLink,
+        onDismissPrivateShare = vm::dismissPrivateShare,
+        onCopyPrivateLink = {
+            state.privateShare?.shareUrl?.let { clipboard.setText(AnnotatedString(it)) }
+        },
+        onCopyPrivateText = {
+            vm.privateShareText()?.let { clipboard.setText(AnnotatedString(it)) }
+        },
+        onRevokePrivateLink = vm::revokePrivateLink,
+        onRegeneratePrivateLink = vm::regeneratePrivateLink,
+        onPublishRecord = vm::publishRecord,
+        onRevokeRecord = vm::revokeRecord,
+        onRegenerateRecordLink = vm::regenerateRecordLink
     )
 }
 
@@ -143,7 +157,16 @@ fun TemplateSharingScreen(
     onConfirmOffline: () -> Unit,
     onCopyShare: (Long) -> Unit,
     onDismissMessage: () -> Unit,
-    initialFocusId: Long? = null
+    initialFocusId: Long? = null,
+    onSharePrivate: (String) -> Unit = {},
+    onDismissPrivateShare: () -> Unit = {},
+    onCopyPrivateLink: () -> Unit = {},
+    onCopyPrivateText: () -> Unit = {},
+    onRevokePrivateLink: () -> Unit = {},
+    onRegeneratePrivateLink: () -> Unit = {},
+    onPublishRecord: (Long) -> Unit = {},
+    onRevokeRecord: (Long) -> Unit = {},
+    onRegenerateRecordLink: (Long) -> Unit = {}
 ) {
     var keyword by rememberSaveable { mutableStateOf(state.keyword) }
     LaunchedEffect(state.keyword) { keyword = state.keyword }
@@ -216,7 +239,11 @@ fun TemplateSharingScreen(
                     }
                 }
                 items(state.localTemplates, key = { "local-${it.id}" }) { template ->
-                    LocalTemplateShareCard(template) { onBeginPublish(template.id) }
+                    LocalTemplateShareCard(
+                        template = template,
+                        onPublish = { onBeginPublish(template.id) },
+                        onSharePrivate = { onSharePrivate(template.id) }
+                    )
                 }
                 } else {
                 item("mine-title") {
@@ -288,11 +315,14 @@ fun TemplateSharingScreen(
                     SharedTemplateCard(
                         record = record,
                         busy = state.busyShareId == record.id,
-                        canCopy = record.status.canCopyShareInfo,
+                        canCopy = record.status.canCopyShareInfo || record.isLinkOnly,
                         onEdit = { onBeginEdit(record.id) },
                         onCopy = { onCopyShare(record.id) },
                         onOffline = { onRequestOffline(record.id) },
-                        onResubmit = { onResubmit(record.id) }
+                        onResubmit = { onResubmit(record.id) },
+                        onPublish = { onPublishRecord(record.id) },
+                        onRevoke = { onRevokeRecord(record.id) },
+                        onRegenerate = { onRegenerateRecordLink(record.id) }
                     )
                 }
                 state.loadMoreError?.let { error ->
@@ -418,6 +448,21 @@ fun TemplateSharingScreen(
             }
         }
     }
+    state.privateShare?.let { share ->
+        PrivateShareSheet(
+            kindLabel = "模板",
+            name = share.name,
+            meta = "${share.actionCount} 个动作 · ${share.totalSets} 组",
+            shareCode = share.shareCode,
+            shareUrl = share.shareUrl,
+            busy = state.privateShareBusy,
+            onCopyLink = onCopyPrivateLink,
+            onCopyText = onCopyPrivateText,
+            onRevoke = onRevokePrivateLink,
+            onRegenerate = onRegeneratePrivateLink,
+            onDismiss = onDismissPrivateShare
+        )
+    }
 }
 
 @Composable
@@ -487,7 +532,11 @@ private fun SectionTitle(title: String, detail: String) {
 }
 
 @Composable
-private fun LocalTemplateShareCard(template: LocalShareTemplate, onPublish: () -> Unit) {
+private fun LocalTemplateShareCard(
+    template: LocalShareTemplate,
+    onPublish: () -> Unit,
+    onSharePrivate: () -> Unit = {}
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -519,9 +568,15 @@ private fun LocalTemplateShareCard(template: LocalShareTemplate, onPublish: () -
             )
         }
         LiquidGlassButton(
+            text = "分享给朋友",
+            onClick = onSharePrivate,
+            tint = MaterialTheme.colorScheme.primary,
+            compact = true,
+            modifier = Modifier.testTag("sharing-private-${template.id}")
+        )
+        LiquidGlassButton(
             text = "发布",
             onClick = onPublish,
-            tint = MaterialTheme.colorScheme.primary,
             compact = true,
             modifier = Modifier.testTag("sharing-publish-${template.id}")
         )
@@ -536,7 +591,10 @@ private fun SharedTemplateCard(
     onEdit: () -> Unit,
     onCopy: () -> Unit,
     onOffline: () -> Unit,
-    onResubmit: () -> Unit
+    onResubmit: () -> Unit,
+    onPublish: () -> Unit = {},
+    onRevoke: () -> Unit = {},
+    onRegenerate: () -> Unit = {}
 ) {
     Column(
         Modifier
@@ -561,6 +619,20 @@ private fun SharedTemplateCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
+                if (record.isLinkOnly) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            "仅链接可见",
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("sharing-visibility-${record.id}"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = statusColor(record.status)
@@ -627,6 +699,15 @@ private fun SharedTemplateCard(
                         compact = true,
                         modifier = Modifier.weight(1f).testTag("sharing-copy-${record.id}")
                     )
+                    SharedTemplateStatus.PENDING -> if (record.isLinkOnly) LiquidGlassButton(
+                        text = "复制链接",
+                        onClick = onCopy,
+                        enabled = canCopy && !busy,
+                        tint = MaterialTheme.colorScheme.primary,
+                        compact = true,
+                        modifier = Modifier.weight(1f).testTag("sharing-copy-${record.id}")
+                    )
+                    SharedTemplateStatus.HIDDEN -> Unit
                     SharedTemplateStatus.REJECTED,
                     SharedTemplateStatus.OFFLINE -> LiquidGlassButton(
                         text = if (busy) "提交中…" else "重新提交",
@@ -639,9 +720,39 @@ private fun SharedTemplateCard(
                     else -> Unit
                 }
             }
+            if (record.isLinkOnly && record.status != SharedTemplateStatus.HIDDEN) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LiquidGlassButton(
+                        text = "发布到广场",
+                        onClick = onPublish,
+                        enabled = !busy,
+                        tint = MaterialTheme.colorScheme.primary,
+                        compact = true,
+                        modifier = Modifier.weight(1f).testTag("sharing-publish-record-${record.id}")
+                    )
+                    LiquidGlassButton(
+                        text = "失效链接",
+                        onClick = onRevoke,
+                        enabled = !busy,
+                        compact = true,
+                        modifier = Modifier.weight(1f).testTag("sharing-revoke-record-${record.id}")
+                    )
+                    LiquidGlassButton(
+                        text = "重新生成",
+                        onClick = onRegenerate,
+                        enabled = !busy,
+                        compact = true,
+                        modifier = Modifier.weight(1f).testTag("sharing-regen-record-${record.id}")
+                    )
+                }
+            }
             if (record.status == SharedTemplateStatus.PENDING ||
                 record.status == SharedTemplateStatus.APPROVED
             ) {
+                if (!record.isLinkOnly) {
                 LiquidGlassButton(
                     text = if (record.status == SharedTemplateStatus.PENDING) "撤回分享" else "下架分享",
                     onClick = onOffline,
@@ -649,6 +760,7 @@ private fun SharedTemplateCard(
                     compact = true,
                     modifier = Modifier.align(Alignment.End).testTag("sharing-offline-${record.id}")
                 )
+                }
             }
     }
 }
@@ -881,7 +993,8 @@ private fun statusColor(status: SharedTemplateStatus): Color = when (status) {
     SharedTemplateStatus.PENDING -> MaterialTheme.colorScheme.tertiaryContainer
     SharedTemplateStatus.APPROVED -> Color(0xFFD9F7E6)
     SharedTemplateStatus.REJECTED,
-    SharedTemplateStatus.OFFLINE -> MaterialTheme.colorScheme.errorContainer
+    SharedTemplateStatus.OFFLINE,
+    SharedTemplateStatus.HIDDEN -> MaterialTheme.colorScheme.errorContainer
     SharedTemplateStatus.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant
 }
 

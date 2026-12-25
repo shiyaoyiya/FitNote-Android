@@ -13,6 +13,9 @@ import com.fitnote.mapper.TemplateTagRelMapper;
 import com.fitnote.mapper.UserTemplateCollectMapper;
 import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
 import com.fitnote.modules.template.dto.SquarePageQuery;
+import com.fitnote.mapper.SysUserMapper;
+import com.fitnote.modules.sharing.ModerationDecision;
+import com.fitnote.modules.sharing.service.ModerationService;
 import com.fitnote.modules.template.service.TemplateCountService;
 import com.fitnote.modules.template.service.TemplateLoadHelper;
 import com.fitnote.modules.template.service.UserTemplateServiceImpl;
@@ -59,7 +62,9 @@ class UserTemplateManagementTest {
         TemplateTagRelMapper tagMapper = mock(TemplateTagRelMapper.class);
         SharedTemplate existing = ownedShare(41L, 7L, 1);
         when(mapper.selectById(41L)).thenReturn(existing);
-        UserTemplateServiceImpl service = service(mapper, tagMapper);
+        ModerationService moderation = mock(ModerationService.class);
+        when(moderation.evaluate(any())).thenReturn(ModerationDecision.manual("转人工"));
+        UserTemplateServiceImpl service = service(mapper, tagMapper, moderation);
         UpdateShareTemplateDTO update = new UpdateShareTemplateDTO();
         update.setName("新版上肢推");
         update.setDescription("修正后的介绍");
@@ -183,7 +188,7 @@ class UserTemplateManagementTest {
         when(loadHelper.loadUserNames(any())).thenReturn(Map.of(7L, "alice"));
         UserTemplateServiceImpl service = new UserTemplateServiceImpl(
                 mapper, mock(TemplateTagRelMapper.class), collectMapper, loadHelper,
-                mock(TemplateCountService.class)
+                mock(TemplateCountService.class), mock(ModerationService.class), mock(SysUserMapper.class)
         );
         SquarePageQuery query = new SquarePageQuery();
         query.setPage(2);
@@ -197,17 +202,30 @@ class UserTemplateManagementTest {
         verify(loadHelper).fillSquareBase(any(), org.mockito.ArgumentMatchers.eq(live), any(), org.mockito.ArgumentMatchers.eq("alice"));
     }
 
+    private UserTemplateServiceImpl service(SharedTemplateMapper mapper, TemplateTagRelMapper tagMapper) {
+        return service(mapper, tagMapper, defaultModeration());
+    }
+
     private UserTemplateServiceImpl service(
             SharedTemplateMapper mapper,
-            TemplateTagRelMapper tagMapper
+            TemplateTagRelMapper tagMapper,
+            ModerationService moderation
     ) {
         return new UserTemplateServiceImpl(
                 mapper,
                 tagMapper,
                 mock(UserTemplateCollectMapper.class),
                 mock(TemplateLoadHelper.class),
-                mock(TemplateCountService.class)
+                mock(TemplateCountService.class),
+                moderation,
+                mock(SysUserMapper.class)
         );
+    }
+
+    private ModerationService defaultModeration() {
+        ModerationService moderation = mock(ModerationService.class);
+        when(moderation.evaluate(any())).thenReturn(ModerationDecision.pass());
+        return moderation;
     }
 
     private SharedTemplate ownedShare(long id, long owner, int status) {

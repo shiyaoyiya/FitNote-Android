@@ -45,6 +45,8 @@ public class PlanSquareServiceImpl implements PlanSquareService {
         // 列表不查 plan_data 大字段
         wrapper.select(SharedPlan.class, t -> !"plan_data".equals(t.getColumn()));
         wrapper.eq(SharedPlan::getStatus, 1);
+        // 仅广场可见（visibility=1）的公开内容出现在广场列表中
+        wrapper.eq(SharedPlan::getVisibility, 1);
         if (StringUtils.hasText(query.getKeyword())) {
             String keyword = query.getKeyword().trim();
             String pattern = "%" + escapeLike(keyword) + "%";
@@ -101,7 +103,8 @@ public class PlanSquareServiceImpl implements PlanSquareService {
     @Override
     public PlanDetailVO detail(Long id, Long currentUserId, boolean isAdmin) {
         SharedPlan plan = sharedPlanMapper.selectById(id);
-        if (plan == null || plan.getStatus() == null || plan.getStatus() != 1) {
+        if (plan == null || plan.getStatus() == null || plan.getStatus() != 1
+                || (plan.getVisibility() != null && plan.getVisibility() != 1)) {
             throw new BusinessException(ResultCode.NOT_FOUND, "计划不存在或已下架");
         }
         countService.incrView(id);
@@ -130,9 +133,40 @@ public class PlanSquareServiceImpl implements PlanSquareService {
     }
 
     @Override
+    public PlanDetailVO detailByCode(String shareCode) {
+        if (!StringUtils.hasText(shareCode)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        SharedPlan plan = sharedPlanMapper.selectOne(new LambdaQueryWrapper<SharedPlan>()
+                .eq(SharedPlan::getShareCode, shareCode.trim()));
+        if (plan == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        int visibility = plan.getVisibility() == null ? 1 : plan.getVisibility();
+        int status = plan.getStatus() == null ? -1 : plan.getStatus();
+        boolean accessible = (visibility == 0 && status == 0) || (visibility == 1 && status == 1);
+        if (!accessible) {
+            if (status == 4) {
+                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
+            }
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        PlanDetailVO vo = new PlanDetailVO();
+        loadHelper.fillSummary(vo, plan,
+                loadHelper.loadTags(Collections.singletonList(plan.getId()))
+                        .getOrDefault(plan.getId(), Collections.emptyList()),
+                loadHelper.resolveUserName(plan.getUserId()));
+        vo.setDays(parseDays(plan));
+        vo.setCollected(false);
+        vo.setPlanData(plan.getPlanData());
+        return vo;
+    }
+
+    @Override
     public PlanDownloadVO download(Long id, Long userId) {
         SharedPlan plan = sharedPlanMapper.selectById(id);
-        if (plan == null || plan.getStatus() == null || plan.getStatus() != 1) {
+        if (plan == null || plan.getStatus() == null || plan.getStatus() != 1
+                || (plan.getVisibility() != null && plan.getVisibility() != 1)) {
             throw new BusinessException(ResultCode.NOT_FOUND, "计划不存在或已下架");
         }
         // 下载前再次校验快照（与提交同一套规则）

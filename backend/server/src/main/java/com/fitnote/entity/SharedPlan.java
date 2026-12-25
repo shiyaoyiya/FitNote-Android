@@ -32,6 +32,8 @@ public class SharedPlan {
     private String dayStripJson;
     private String planData;
     private Integer status;
+    /** 0 仅凭链接查看 / 1 广场可见 */
+    private Integer visibility;
     private String rejectReason;
     private String rejectDaysJson;
     private Long auditAdminId;

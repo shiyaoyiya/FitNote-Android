@@ -35,6 +35,11 @@ public class PlanSquareController {
         return Result.ok(planSquareService.tagList());
     }
 
+    @GetMapping("/share/{shareCode}")
+    public Result<PlanDetailVO> detailByCode(@PathVariable String shareCode) {
+        return Result.ok(planSquareService.detailByCode(shareCode));
+    }
+
     @GetMapping("/square/{id}")
     public Result<PlanDetailVO> detail(@PathVariable Long id) {
         DualUserPrincipal principal = SecurityUtils.getCurrentUserNullable();

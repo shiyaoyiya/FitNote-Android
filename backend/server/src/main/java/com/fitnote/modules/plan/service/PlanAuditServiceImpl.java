@@ -44,6 +44,8 @@ public class PlanAuditServiceImpl implements PlanAuditService {
 
         LambdaQueryWrapper<SharedPlan> wrapper = new LambdaQueryWrapper<>();
         wrapper.select(SharedPlan.class, t -> !"plan_data".equals(t.getColumn()));
+        // 仅「申请上架广场」的分享进入审核队列；仅链接可见的私密分享不在这里
+        wrapper.eq(SharedPlan::getVisibility, 1);
         if (status != null) {
             wrapper.eq(SharedPlan::getStatus, status);
         }
@@ -87,6 +89,9 @@ public class PlanAuditServiceImpl implements PlanAuditService {
         if (plan.getStatus() == null || plan.getStatus() != 0) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "仅待审核状态可审核");
         }
+        if (plan.getVisibility() != null && plan.getVisibility() != 1) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该分享仅链接可见，未申请上架广场");
+        }
 
         List<Integer> rejectDays = Collections.emptyList();
         if (dto.getStatus() == 2) {
@@ -110,6 +115,18 @@ public class PlanAuditServiceImpl implements PlanAuditService {
             up.setRejectDaysJson(null);
         }
         sharedPlanMapper.updateById(up);
+
+        // 审核结果通知：驳回（type=7）与人工通过上架（type=10）
+        try {
+            if (dto.getStatus() == 2) {
+                notificationService.notifyPlanRejected(plan.getUserId(), plan.getId(), plan.getName(),
+                        dto.getRejectReason().trim());
+            } else if (dto.getStatus() == 1) {
+                notificationService.notifyShareApproved(plan.getUserId(), plan.getId(), plan.getName(), "plan");
+            }
+        } catch (Exception e) {
+            log.warn("计划审核通知发送失败 planId={}: {}", id, e.getMessage());
+        }
     }
 
     @Override

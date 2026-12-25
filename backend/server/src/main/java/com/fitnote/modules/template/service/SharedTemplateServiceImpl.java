@@ -44,6 +44,8 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
         // 列表不查 template_data 大字段
         wrapper.select(SharedTemplate.class, t -> !"template_data".equals(t.getColumn()));
         wrapper.eq(SharedTemplate::getStatus, 1);
+        // 仅广场可见（visibility=1）的公开内容出现在广场列表中
+        wrapper.eq(SharedTemplate::getVisibility, 1);
         if (StringUtils.hasText(query.getKeyword())) {
             String keyword = query.getKeyword().trim();
             String pattern = "%" + escapeLike(keyword) + "%";
@@ -113,7 +115,8 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
     @Override
     public TemplateDetailVO detail(Long id, Long currentUserId, boolean isAdmin) {
         SharedTemplate t = sharedTemplateMapper.selectById(id);
-        if (t == null || t.getStatus() == null || t.getStatus() != 1) {
+        if (t == null || t.getStatus() == null || t.getStatus() != 1
+                || (t.getVisibility() != null && t.getVisibility() != 1)) {
             throw new BusinessException(ResultCode.NOT_FOUND, "模板不存在或未上架");
         }
         countService.incrView(id);
@@ -139,9 +142,40 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
     }
 
     @Override
+    public TemplateDetailVO detailByCode(String shareCode) {
+        if (!StringUtils.hasText(shareCode)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        SharedTemplate t = sharedTemplateMapper.selectOne(new LambdaQueryWrapper<SharedTemplate>()
+                .eq(SharedTemplate::getShareCode, shareCode.trim()));
+        if (t == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        int visibility = t.getVisibility() == null ? 1 : t.getVisibility();
+        int status = t.getStatus() == null ? -1 : t.getStatus();
+        boolean accessible = (visibility == 0 && status == 0) || (visibility == 1 && status == 1);
+        if (!accessible) {
+            if (status == 4) {
+                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
+            }
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
+        }
+        TemplateDetailVO vo = new TemplateDetailVO();
+        loadHelper.fillSquareBase(vo, t,
+                loadHelper.loadTags(Collections.singletonList(t.getId()))
+                        .getOrDefault(t.getId(), Collections.emptyList()),
+                loadHelper.resolveUserName(t.getUserId()));
+        vo.setTemplateData(t.getTemplateData());
+        vo.setRejectReason(null);
+        vo.setCollected(false);
+        return vo;
+    }
+
+    @Override
     public String download(Long id) {
         SharedTemplate t = sharedTemplateMapper.selectById(id);
-        if (t == null || t.getStatus() == null || t.getStatus() != 1) {
+        if (t == null || t.getStatus() == null || t.getStatus() != 1
+                || (t.getVisibility() != null && t.getVisibility() != 1)) {
             throw new BusinessException(ResultCode.NOT_FOUND, "模板不存在或未上架");
         }
         countService.incrDownload(id);

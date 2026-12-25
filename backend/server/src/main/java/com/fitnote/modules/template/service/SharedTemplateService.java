@@ -14,6 +14,9 @@ public interface SharedTemplateService {
 
     TemplateDetailVO detail(Long id, Long currentUserId, boolean isAdmin);
 
+    /** 按分享码读取（私密链接或已上架公开链接均可用；失效 / 复核中返回明确错误）。 */
+    TemplateDetailVO detailByCode(String shareCode);
+
     String download(Long id);
 
     List<TagVO> tagList();

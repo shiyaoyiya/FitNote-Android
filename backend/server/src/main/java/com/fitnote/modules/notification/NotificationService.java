@@ -40,6 +40,18 @@ public interface NotificationService {
      */
     void notifyPlanOffline(Long userId, Long planId, String planName, String rejectReason);
 
+    /** 计划审核驳回（type=7）。 */
+    void notifyPlanRejected(Long userId, Long planId, String planName, String rejectReason);
+
+    /** 分享被举报隐藏待复核（type=8）。targetType = template / plan。 */
+    void notifyShareReportedHidden(Long userId, Long targetId, String targetName, String targetType);
+
+    /** 举报复核无问题、恢复展示（type=9）。 */
+    void notifyShareRestored(Long userId, Long targetId, String targetName, String targetType);
+
+    /** 转人工审核通过、上架广场（type=10）。 */
+    void notifyShareApproved(Long userId, Long targetId, String targetName, String targetType);
+
     /**
      * 后台发布系统公告后，给所有正常状态的用户发一条站内通知（type=4）。
      * 同一条公告对同一用户只发一次（撤回后重新发布也不会重复推送）。
