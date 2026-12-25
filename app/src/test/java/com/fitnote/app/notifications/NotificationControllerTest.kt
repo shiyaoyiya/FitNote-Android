@@ -23,7 +23,7 @@ class NotificationControllerTest {
             ApiResult.Success(NotificationPage(0, emptyList()))
         }
         var onCounts: suspend () -> ApiResult<NotificationUnreadCounts> = {
-            ApiResult.Success(NotificationUnreadCounts(0, 0, 0))
+            ApiResult.Success(NotificationUnreadCounts(0))
         }
         var onRead: suspend (Long) -> ApiResult<Unit> = { ApiResult.Success(Unit) }
         var onReadAll: suspend () -> ApiResult<Unit> = { ApiResult.Success(Unit) }
@@ -128,16 +128,16 @@ class NotificationControllerTest {
     }
 
     @Test
-    fun paginationDeduplicatesRowsAndShowsServerUnreadCountIncludingAnnouncements() = runBlocking {
+    fun paginationDeduplicatesRowsAndShowsServerNotificationUnreadCount() = runBlocking {
         val api = FakeApi()
         api.onList = { page, _ ->
             ApiResult.Success(
-                if (page == 1) NotificationPage(3, listOf(item(3, type = 4), item(2, type = 5, read = true)))
+                if (page == 1) NotificationPage(3, listOf(item(3, type = 3), item(2, type = 5, read = true)))
                 else NotificationPage(3, listOf(item(2, type = 5, read = true), item(1, type = 3)))
             )
         }
         api.onCounts = {
-            ApiResult.Success(NotificationUnreadCounts(total = 2, announcements = 1, notifications = 1))
+            ApiResult.Success(NotificationUnreadCounts(total = 1))
         }
         val controller = NotificationController(api, FakeResolver(), pageSize = 2)
         assertTrue(controller.updateAccount("http://server/", session()))
@@ -145,15 +145,15 @@ class NotificationControllerTest {
         controller.refresh()
         val first = controller.state.value
         assertEquals(listOf(3L, 2L), first.items.map { it.id })
-        assertEquals(2L, first.unreadCount)
+        assertEquals(1L, first.unreadCount)
         assertTrue(first.hasMore)
-        assertEquals(NotificationKind.ANNOUNCEMENT, first.items.first().kind)
+        assertEquals(NotificationKind.FEEDBACK_RESULT, first.items.first().kind)
 
         controller.loadMore()
 
         val second = controller.state.value
         assertEquals(listOf(3L, 2L, 1L), second.items.map { it.id })
-        assertEquals(2L, second.unreadCount)
+        assertEquals(1L, second.unreadCount)
         assertEquals(3L, second.total)
         assertFalse(second.hasMore)
         assertEquals(listOf(1, 2), api.listPages)
@@ -166,7 +166,7 @@ class NotificationControllerTest {
         val target = NotificationTarget.TemplateShare(103L, "模板3")
         resolver.result = TargetResolution.Available(target)
         api.onList = { _, _ -> ApiResult.Success(NotificationPage(1, listOf(item(3)))) }
-        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(1, 0, 1)) }
+        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(1)) }
         api.onRead = { ApiResult.Failure(ApiFailureKind.NETWORK, "连接重置") }
         val controller = NotificationController(api, resolver)
         controller.updateAccount("http://server", session())
@@ -198,7 +198,7 @@ class NotificationControllerTest {
         val api = FakeApi()
         val resolver = FakeResolver()
         api.onList = { _, _ -> ApiResult.Success(NotificationPage(1, listOf(item(4)))) }
-        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(1, 0, 1)) }
+        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(1)) }
         val controller = NotificationController(api, resolver)
         controller.updateAccount("http://server", session())
         controller.refresh()
@@ -225,7 +225,7 @@ class NotificationControllerTest {
         api.onList = { _, _ ->
             ApiResult.Success(NotificationPage(1, listOf(item(7, type = 99, relatedId = null))))
         }
-        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(1, 0, 1)) }
+        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(1)) }
         val controller = NotificationController(api, FakeResolver())
         controller.updateAccount("http://server", session())
         controller.refresh()
@@ -244,7 +244,7 @@ class NotificationControllerTest {
         api.onList = { _, _ ->
             ApiResult.Success(NotificationPage(2, listOf(item(1), item(2, read = true))))
         }
-        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(2, 1, 1)) }
+        api.onCounts = { ApiResult.Success(NotificationUnreadCounts(2)) }
         api.onReadAll = { ApiResult.Failure(ApiFailureKind.NETWORK, "离线") }
         val controller = NotificationController(api, FakeApiResolver())
         controller.updateAccount("http://server", session())
@@ -317,7 +317,7 @@ class NotificationControllerTest {
             NotificationDestinations.plan(item(1, type = 3, relatedId = 10L, label = "反馈"))
         )
         assertEquals(
-            NotificationTarget.Announcement(11L, "公告"),
+            NotificationTarget.InboxFallback,
             NotificationDestinations.plan(item(1, type = 4, relatedId = 11L, label = "公告"))
         )
         assertEquals(

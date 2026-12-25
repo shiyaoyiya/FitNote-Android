@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fitnote.app.data.AppDatabase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,7 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
     val rememberMe: StateFlow<Boolean> = _rememberMe.asStateFlow()
     private val _rememberPassword = MutableStateFlow(loginPrefs.getBoolean("remember_password", true))
     val rememberPassword: StateFlow<Boolean> = _rememberPassword.asStateFlow()
-    private val _savedCredential = MutableStateFlow(rememberedStore.read())
+    private val _savedCredential = MutableStateFlow<RememberedCredential?>(null)
     val savedCredential: StateFlow<RememberedCredential?> = _savedCredential.asStateFlow()
     private val dao = AppDatabase.get(app).dao()
     val trainingTotals = combine(
@@ -44,7 +45,12 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     init {
-        viewModelScope.launch { repository.restoreSession() }
+        // Keystore 解密（记住的账号密码 / 登录会话）可能耗时几十到几百毫秒，绝不能放在主线程：
+        // 之前这两次同步解密发生在 FitNoteRoot 首帧组合里，直接拉长了冷启动白屏和首屏卡顿。
+        viewModelScope.launch(Dispatchers.IO) {
+            _savedCredential.value = runCatching { rememberedStore.read() }.getOrNull()
+            runCatching { repository.restoreSession() }
+        }
     }
 
     fun saveServer(value: String) = viewModelScope.launch { repository.saveServer(value) }

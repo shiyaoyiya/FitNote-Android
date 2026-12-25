@@ -1,10 +1,16 @@
 package com.fitnote.app.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,13 +19,24 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,20 +44,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.compose.ComposeNavigator
+import androidx.navigation.compose.DialogNavigator
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.R
 import com.fitnote.app.account.AccountConnectionScreen
+import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.AccountViewModel
 import com.fitnote.app.account.SessionState
-import com.fitnote.app.announcements.AnnouncementScreen
 import com.fitnote.app.community.TemplateSharingRoute
 import com.fitnote.app.feedback.FeedbackRoute
 import com.fitnote.app.feedback.FeedbackViewModel
@@ -51,8 +71,12 @@ import com.fitnote.app.reminders.ReminderViewModel
 import com.fitnote.app.reminders.TrainingReminderScreen
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
+import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.GlassDialogHost
 import com.fitnote.app.ui.components.GlassSheetHost
+import com.fitnote.app.ui.components.LocalWorkoutShare
+import com.fitnote.app.ui.components.WorkoutShareOverlay
+import com.fitnote.app.ui.components.WorkoutShareState
 import com.fitnote.app.ui.components.GlassTabBarInset
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassBackdrop
@@ -61,6 +85,8 @@ import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LiquidBottomBar
 import com.fitnote.app.ui.components.LiquidTab
+import com.fitnote.app.ui.components.LocalMotionEnabled
+import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.LocalVisualEffects
 import com.fitnote.app.ui.components.ProgressiveBlurFade
 import com.fitnote.app.ui.components.rememberGlassDialogHostState
@@ -68,6 +94,13 @@ import com.fitnote.app.ui.components.rememberGlassSheetHostState
 import com.fitnote.app.ui.theme.*
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val tabs = listOf(
     "calendar" to "日历",
@@ -76,20 +109,524 @@ private val tabs = listOf(
     "stats" to "统计",
     "profile" to "备份"
 )
+
+private val tabIcons = mapOf(
+    "calendar" to R.drawable.ic_tab_calendar,
+    "templates" to R.drawable.ic_tab_template,
+    "actions" to R.drawable.ic_tab_action,
+    "stats" to R.drawable.ic_tab_stats,
+    "profile" to R.drawable.ic_tab_backup
+)
+/** Stable instance so FitNoteRoot's per-navigation recomposition doesn't hand LiquidBottomBar a new list. */
+private val liquidTabs = tabs.map { (target, label) -> LiquidTab(target, label, tabIcons[target]) }
 private val topLevelRoutes = tabs.mapTo(mutableSetOf()) { it.first }
 
-/**
- * 沉浸页里自己做顶部悬浮玻璃栏的那几个：根布局不再替它们加状态栏内边距，
- * 让模糊层可以从屏幕最顶端开始画；其余沉浸页仍由根布局统一内缩。
- */
-private val selfManagedTopChromeRoutes = setOf(
-    "year/{year}",
-    "workout/{date}",
-    "template/{id}",
-    "template-sharing?focus={focus}&label={label}"
-)
-
 private fun NavDestination.isTopLevelRoute(): Boolean = route in topLevelRoutes
+
+/**
+ * 顶部五页之间的切换请求。底栏点击、顶栏标题回日历、页面里跳去另一个顶部标签都必须走这里，
+ * 由 FitNoteRoot 统一播放蒙层淡变后再换页；直接 nav.navigate 到另一个顶部页会变成硬切。
+ */
+internal val LocalTopLevelSwitch = androidx.compose.runtime.compositionLocalOf<(String) -> Unit> { {} }
+
+/** 一次「进入沉浸页」的整宽滑入：offset 1f = 整页在屏幕右侧外，0f = 落位。 */
+internal class PagePushSlide {
+    val offset = Animatable(1f)
+    internal var offeredAt = 0L
+}
+
+/**
+ * 把「即将有新沉浸页被 push 进来」这件事从导航回调（navigate 当帧、重组之前）交给新页的 ImmersivePage。
+ * 新页首次组合时 claim 一次；旧页已经组合过不会重复 claim，所以只有新页会滑入。
+ */
+internal class PagePushSlideHost {
+    /** 这些是纯字段（不是快照状态），只在 FitNoteRoot 重组体里同步，不会触发额外重组。 */
+    var lastIds: List<String> = emptyList()
+    private var pending: PagePushSlide? = null
+    /** 最近一次被新页领取的滑入：占位窗口内“立即返回”时要让这页沿原路向右滑回。 */
+    var active: PagePushSlide? = null
+    /** 每次成功领取自增的序号（纯字段）：供保活的顶部页判断“新沉浸页是否已开始滑入”。 */
+    var claimSeq: Long = 0L
+
+    fun syncStack(ids: List<String>, topRoute: String?, motion: Boolean, suppressSlide: Boolean = false): Boolean {
+        if (ids == lastIds) return false
+        val previous = lastIds
+        lastIds = ids
+        // 之前已有页面、且新的栈顶是之前没出现过的沉浸页 → 一次前向进入（push）
+        val newPush = previous.isNotEmpty() && topRoute != null && topRoute !in topLevelRoutes &&
+            ids.lastOrNull()?.let { it !in previous } == true
+        // suppressSlide：日历→训练页的共享元素转场，不做整页右滑（由标题飞行 + 内容错峰接管）。
+        val slideable = newPush && motion && !suppressSlide
+        if (slideable) offer()
+        return slideable
+    }
+
+    fun offer() {
+        pending = PagePushSlide().also { it.offeredAt = android.os.SystemClock.uptimeMillis() }
+    }
+
+    /** 只在该导航后紧接着的重组里有效（300ms 内）；过期视为没对上，退回普通出现。 */
+    fun claim(): PagePushSlide? {
+        val slide = pending ?: return null
+        pending = null
+        val valid = slide.takeIf { android.os.SystemClock.uptimeMillis() - it.offeredAt <= 300L }
+        if (valid != null) {
+            active = valid
+            claimSeq += 1L
+        }
+        return valid
+    }
+}
+
+internal val LocalPagePushSlide = androidx.compose.runtime.compositionLocalOf<PagePushSlideHost?> { null }
+
+/**
+ * 顶部五页互切：整排按点击方向轻推（旧页向点击方向移出，新页从反侧滑入并轻微淡入）。
+ * progress 0→1；from 页偏移 -dir*p，to 页偏移 dir*(1-p)，两页等宽首尾相接像一列横排，
+ * 接缝随 p 扫过屏幕。所有字段都只在 graphicsLayer 延迟读取里消费，逐帧只重绘不重组。
+ */
+internal class TopTabSlide {
+    /** 0→1；由 FitNoteRoot 逐帧写入（可随时反向折返）。 */
+    var progress by mutableFloatStateOf(1f)
+    var from by mutableStateOf<String?>(null)
+    var to by mutableStateOf<String?>(null)
+    /** +1：目标页在当前页右侧（整排向左推）；-1：目标在左侧（整排向右推）。 */
+    var dir by mutableIntStateOf(1)
+    var active by mutableStateOf(false)
+    /**
+     * 当前导航实际的顶部页。用于“非动画期间”兜底：NavHost 的占位过渡会继续保留旧页一段时间，
+     * 若旧页此时 alpha 仍为 1 且 offset 归零，就会整屏盖在新页上面（表现为页面没切/闪屏）。
+     * 因此静止时只让 currentRoute 这一页可见，其余残留页一律透明。
+     */
+    var currentRoute by mutableStateOf<String?>(null)
+    /** 当前实际处于组合中的顶部页计数：导航路由 state 会先于页面真正完成组合，逐帧动画必须等页面画出来。 */
+    val composedRoutes = mutableStateMapOf<String, Int>()
+
+    fun isComposed(route: String): Boolean = (composedRoutes[route] ?: 0) > 0
+
+    /** 整个页面外壳（含不透明环境光底）是否应该参与绘制：非参与页连底色一起隐藏，避免残留页盖住新页。 */
+    fun layerVisibleFor(route: String): Float {
+        if (!active) {
+            val cur = currentRoute
+            return if (cur == null || cur == route) 1f else 0f
+        }
+        return if (route == from || route == to) 1f else 0f
+    }
+
+    fun offsetFraction(route: String): Float {
+        if (!active) return 0f
+        val p = progress
+        return when (route) {
+            from -> -dir * p
+            to -> dir * (1f - p)
+            else -> 0f
+        }
+    }
+
+    fun alphaFor(route: String): Float {
+        if (!active) {
+            val cur = currentRoute
+            return if (cur == null || cur == route) 1f else 0f
+        }
+        val p = progress.coerceIn(0f, 1f)
+        // 新页内容从全透明淡入（平滑曲线，整个轻推过程都看得见“浮现”），旧页内容同步明显淡出。
+        // 不在本次 from/to 里的页面（快速连点时 NavHost 过渡可能还残留的旧页）必须隐藏，
+        // 否则会以 alpha=1、offset=0 整屏盖在最上层 —— 这正是快速连点“闪屏”的根源。
+        return when (route) {
+            to -> {
+                p * p * (3f - 2f * p)
+            }
+            from -> {
+                1f - 0.55f * (p * p * (3f - 2f * p))
+            }
+            else -> 0f
+        }
+    }
+}
+
+/**
+ * 顶部五页的公共外壳：环境光底由根容器统一绘制一份（滑页期间不再让两页各画一遍整屏渐变点阵），
+ * 这里只挂整排轻推的位移与淡入，并裁剪掉屏幕外的长列表内容，避免滑入时把不可见区域也光栅化。
+ */
+@Composable
+private fun TopTabPage(
+    dark: Boolean,
+    route: String,
+    slide: TopTabSlide,
+    prewarmSignal: TopTabPrewarmSignal? = null,
+    extraAlpha: (() -> Float)? = null,
+    content: @Composable () -> Unit
+) {
+    androidx.compose.runtime.DisposableEffect(route) {
+        slide.composedRoutes[route] = (slide.composedRoutes[route] ?: 0) + 1
+        onDispose {
+            val left = (slide.composedRoutes[route] ?: 1) - 1
+            if (left <= 0) slide.composedRoutes.remove(route) else slide.composedRoutes[route] = left
+        }
+    }
+    // 位移/可见性用绘制阶段变换实现，而不是给整页常驻 graphicsLayer：
+    // - 静止时偏移为 0，直接绘制内容，页面不再常驻一个整屏 RenderNode 离屏层（滚动列表时少一层合成）；
+    // - 轻推期间内容层临时挂 graphicsLayer 做 alpha 合成（由 RenderThread 处理，不再每帧对整页 saveLayer）；
+    //   动画结束立刻撤掉，静止与滚动仍保持原来的无层直绘。
+    Box(
+        Modifier
+            .fillMaxSize()
+            // 切页平移只改绘制坐标；长列表（模板/备份）若不加视口裁剪，会把屏幕外的条目也一起画出来。
+            .clipToBounds()
+            // 保活后隐藏页仍在组合树里：把非参与页挪到屏幕外，命中测试就找不到它的按钮/列表，
+            // 否则排在后组合的隐藏页会挡住当前可见页的点击。读取放在布局阶段，只触发放置更新不触发重组。
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (slide.layerVisibleFor(route) > 0f) placeable.place(0, 0)
+                    else placeable.place(-placeable.width * 4 - 64, 0)
+                }
+            }
+            .drawWithContent {
+                if (slide.layerVisibleFor(route) <= 0f) return@drawWithContent
+                val tx = slide.offsetFraction(route) * size.width
+                val scope = this
+                if (tx == 0f) drawContent() else translate(left = tx, top = 0f) { scope.drawContent() }
+            }
+    ) {
+        // 环境光底已由根容器铺好（整屏静态一份）；淡入淡出只作用于页面内容层，滑页背景不再重复绘制。
+        TopTabContentAlphaLayer(route, slide, extraAlpha) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalTopTabSlide provides slide,
+                LocalTopTabRoute provides route,
+                LocalTopTabPrewarmSignal provides (prewarmSignal ?: InactiveTopTabPrewarmSignal)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * 顶页内容层的淡入淡出：
+ * - 切页轻推期间（本页是 from/to）：只用临时 graphicsLayer.alpha 交给 RenderThread 合成，
+ *   避免每帧整屏 canvas.saveLayer 的离屏录制开销；内容组合结构不变，不会因为切换分支而重建页面。
+ * - 非轻推期间（含共享元素转场 extraAlpha）：去掉 graphicsLayer，alpha<1 时退回 drawWithContent + saveLayer，
+ *   alpha=1 直接绘制，不常驻离屏层。
+ */
+@Composable
+private fun TopTabContentAlphaLayer(
+    route: String,
+    slide: TopTabSlide,
+    extraAlpha: (() -> Float)?,
+    content: @Composable () -> Unit
+) {
+    val sliding = slide.active && (slide.from == route || slide.to == route)
+    val contentAlphaPaint = androidx.compose.runtime.remember { androidx.compose.ui.graphics.Paint() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (sliding) {
+                    Modifier.graphicsLayer {
+                        alpha = (slide.alphaFor(route) * (extraAlpha?.invoke() ?: 1f)).coerceIn(0f, 1f)
+                    }
+                } else {
+                    Modifier.drawWithContent {
+                        // extraAlpha：日历→训练页共享元素飞行时让日历整页淡出/淡入（读取在延迟 lambda 里，不触发重组）。
+                        val a = (slide.alphaFor(route) * (extraAlpha?.invoke() ?: 1f)).coerceIn(0f, 1f)
+                        if (a >= 0.999f) {
+                            drawContent()
+                        } else if (a > 0f) {
+                            contentAlphaPaint.alpha = a
+                            drawContext.canvas.saveLayer(
+                                androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height),
+                                contentAlphaPaint
+                            )
+                            drawContent()
+                            drawContext.canvas.restore()
+                        }
+                    }
+                }
+            )
+    ) {
+        content()
+    }
+}
+
+/**
+ * 顶部五页常驻宿主：从 NavHost 搬出来后不再随切页销毁/重组，切回来直接复用已有组合、滚动位置和页面状态。
+ * - 访问过的页面常驻保活；首屏稳定后会在后台预组合模板与动作，首次进入这两页不再承担整页首次组合长帧；
+ * - 隐藏页由 TopTabPage 在布局阶段挪到屏幕外并停止绘制；进入沉浸页后、新页完全盖住前继续垫在底下，
+ *   盖住后整块停止绘制、也不再接收触摸（可由下方 NavHost 的空白区域穿透保护）。
+ */
+@Composable
+private fun TopTabPagesHost(
+    dark: Boolean,
+    route: String,
+    visited: List<String>,
+    tabSlide: TopTabSlide,
+    pageHeader: (String) -> @Composable () -> Unit,
+    vm: FitNoteViewModel,
+    nav: NavController,
+    accountVm: AccountViewModel,
+    accountState: AccountUiState,
+    backupTabRequest: Int,
+    onRequestedTabConsumed: () -> Unit,
+    workoutShare: WorkoutShareState,
+    covered: Boolean
+) {
+    // 首屏稳定后把两个轻量本地顶部页依次在后台预组合（隐藏页只测量/组合、不绘制，不预热 Shader）：
+    // 首次点进模板/动作时不再承担整页首次组合与布局的长帧。
+    // - 统计页预组合会提前拉起热力图/基线重计算，实测首次切统计的卡顿点其实是滑到位后 420ms 的隐藏子页组合，
+    //   收益不明显且会在待机时制造 47ms 长帧，故不预组合；
+    // - 备份页不预组合：它组合时会启动本地扫描、云端账号同步与自动备份提示，提前挂载会改变这些副作用的触发时机。
+    // - 预组合页的入场闸门初始关闭；首次真正切进去时 ReplayStaggerOnTabEnter 会把初始 false 当作起点，
+    //   随后 entering=true 正常触发重播，因此不会丢掉首次进入的错峰入场。
+    val prewarmedTabs = remember { mutableStateListOf<String>() }
+    val prewarmSignals = remember { mutableStateMapOf<String, TopTabPrewarmSignal>() }
+    val liveRoute by rememberUpdatedState(route)
+    val liveCovered by rememberUpdatedState(covered)
+    LaunchedEffect(Unit, tabSlide) {
+        delay(550)
+        for (target in listOf("templates", "actions")) {
+            if (target in visited || target in prewarmedTabs) continue
+            // 滑页、沉浸页或刚切页时先让路；等当前页静止一小段时间再预组合，避免把首次组合塞进用户操作帧。
+            snapshotFlow { !tabSlide.active && liveRoute in topLevelRoutes && !liveCovered }.first { it }
+            delay(260)
+            if (tabSlide.active || liveRoute !in topLevelRoutes || liveCovered) continue
+            if (target !in visited && target !in prewarmedTabs) {
+                // 普通属性信号：不进入快照状态，页面首次预组合时读到 true 后自行把重活分帧完成，
+                // 完成后原地置 false，不会在用户点进页时触发整页重组。
+                prewarmSignals[target] = TopTabPrewarmSignal().apply { active = true }
+                prewarmedTabs.add(target)
+                withFrameNanos { }
+                delay(240)
+            }
+        }
+    }
+    val pages = buildList {
+        addAll(visited)
+        for (r in prewarmedTabs) if (r !in this) add(r)
+        if (route in topLevelRoutes && route !in this) add(route)
+    }
+    // 沉浸页在上面时，下方常驻页不参与命中测试（否则点在沉浸页空白处会穿透点到隐藏的顶部页按钮）。
+    val blockInput = route !in topLevelRoutes
+    CompositionLocalProvider(LocalBottomContentInset provides GlassTabBarInset) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (blockInput) Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                            }
+                        }
+                    } else Modifier
+                )
+                .drawWithContent {
+                    if (covered && route !in topLevelRoutes) return@drawWithContent
+                    drawContent()
+                }
+        ) {
+            for (r in pages) {
+                androidx.compose.runtime.key(r) {
+                    TopTabPage(
+                        dark,
+                        r,
+                        tabSlide,
+                        prewarmSignal = prewarmSignals[r],
+                        extraAlpha = if (r == "calendar") {
+                            { workoutShare.calendarAlpha.value }
+                        } else null
+                    ) {
+                        when (r) {
+                            "calendar" -> CalendarScreen(vm, nav, header = pageHeader("calendar"))
+                            "templates" -> TemplateCenterScreen(vm, nav, accountState, header = pageHeader("templates"))
+                            "actions" -> ActionsScreen(vm, nav, header = pageHeader("actions"))
+                            "stats" -> StatsScreen(vm, nav, header = pageHeader("stats"))
+                            "profile" -> BackupScreen(
+                                vm, nav, accountVm, accountState, header = pageHeader("profile"),
+                                requestedTab = backupTabRequest.takeIf { it >= 0 },
+                                onRequestedTabConsumed = onRequestedTabConsumed
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 顶部页在 NavHost 里的透明占位：只负责路由与 NavHost 的过渡占位时序，页面本体由 TopTabPagesHost 常驻绘制。 */
+@Composable
+private fun TopTabPlaceholder() {
+    Box(Modifier.fillMaxSize())
+}
+
+/** 顶部页外壳把自己所在的轻推状态/路由提供给页面内容，页面可据此判断“自己真正可见”的时机（如统计柱状图入场）。 */
+internal val LocalTopTabSlide = androidx.compose.runtime.compositionLocalOf<TopTabSlide?> { null }
+internal val LocalTopTabRoute = androidx.compose.runtime.compositionLocalOf<String?> { null }
+
+/**
+ * 首屏后台预组合提示：非快照普通属性，页面首次组合时读取；页面把自身重活拆到多帧完成，
+ * 完成后自行把 active 置 false。不放进快照状态，避免预组合结束或用户点进页面时额外触发重组。
+ */
+internal class TopTabPrewarmSignal {
+    @Volatile
+    var active: Boolean = false
+}
+
+private val InactiveTopTabPrewarmSignal = TopTabPrewarmSignal()
+internal val LocalTopTabPrewarmSignal =
+    androidx.compose.runtime.compositionLocalOf { InactiveTopTabPrewarmSignal }
+
+/**
+ * 视为“切页已落位”的进度阈值：EmphasizedDecelerate 尾部收敛很慢，
+ * 进度到 0.97 时页面只剩约 12dp 位移，正在收尾减速，但离 active=false 还有约 120ms。
+ * 若等到 active=false 才开始，页面缓动尾段内容区会空一截，看起来像切换完空白一下。
+ * 错峰入场与统计柱状图在到达该阈值（滑入后段、即将到位）启动，入场首段正好与缓动收尾衔接。
+ */
+internal const val TopTabLandedProgress = 0.97f
+
+/** FitNoteRoot 读到的系统动画缩放（animator duration scale），供 ImmersivePage 换算自绘滑入时长。 */
+private val LocalPageAnimatorScale = androidx.compose.runtime.compositionLocalOf { 1f }
+
+/**
+ * 返回请求闸门：进入沉浸页时 NavHost 的“保留旧页占位”过渡（PagePushHold，墙钟 1200ms）进行期间，
+ * 如果用户按返回，NavHost 会把进行中的进入过渡反向回卷并直接跳到目标页（不走 popExit 滑出，
+ * 看上去就是“详情页突然没了”）。这里在占位窗口内接管返回：
+ * - 正常情况：立刻让当前页沿原路向右滑出（旧页此时仍被占位保留在底下，能真实露出），滑完再真正出栈 —— 返回即时、无等待；
+ * - 只有离占位结束太近（滑不完旧页就会被 NavHost 释放）时才退化为暂存，等占位结束再走常规弹栈滑出。
+ */
+internal class FitNoteNavHostController(context: android.content.Context) : NavHostController(context) {
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var popLockedUntil = 0L
+    private var pendingPop = false
+    /** 占位窗口内的返回交给 FitNoteRoot 立即自绘滑出；返回 true 表示已接管（同步完成登记）。 */
+    var onEarlyPop: (() -> Boolean)? = null
+    /** 供根布局挂接“占位期间接管系统返回”的 BackHandler；状态变化触发重组。 */
+    var popLocked: Boolean by mutableStateOf(false)
+        private set
+    private val unlockRunnable = Runnable {
+        popLocked = false
+        if (pendingPop) {
+            pendingPop = false
+            super.popBackStack()
+        }
+    }
+
+    /** 从现在起 [ms] 毫秒内接管返回请求（墙钟毫秒，不受系统动画缩放影响）。 */
+    fun lockPopFor(ms: Long) {
+        popLockedUntil = android.os.SystemClock.uptimeMillis() + ms
+        if (!popLocked) popLocked = true
+        mainHandler.removeCallbacks(unlockRunnable)
+        mainHandler.postDelayed(unlockRunnable, ms)
+    }
+
+    /** 距占位结束还剩多少毫秒（墙钟）。 */
+    fun remainingLockMs(): Long =
+        (popLockedUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L)
+
+    /** 自绘滑出播完后，真正执行出栈（绕开闸门）。 */
+    fun completeEarlyPop() {
+        mainHandler.removeCallbacks(unlockRunnable)
+        pendingPop = false
+        popLocked = false
+        super.popBackStack()
+    }
+
+    private fun gatedPop(action: () -> Boolean): Boolean {
+        if (popLocked && android.os.SystemClock.uptimeMillis() < popLockedUntil) {
+            if (onEarlyPop?.invoke() == true) return true
+            pendingPop = true
+            return true
+        }
+        return action()
+    }
+
+    override fun popBackStack(): Boolean = gatedPop { super.popBackStack() }
+
+    override fun popBackStack(destinationId: Int, inclusive: Boolean): Boolean =
+        gatedPop { super.popBackStack(destinationId, inclusive) }
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun createFitNoteNavHostController(context: android.content.Context): FitNoteNavHostController =
+    FitNoteNavHostController(context).apply {
+        // 与 rememberNavController 内部创建的导航器一致（Compose 页面图 + Compose 页面 + Dialog）。
+        // ComposeNavGraphNavigator 是 navigation-compose 的 internal 类，只能反射创建。
+        val graphNavigator = Class.forName("androidx.navigation.compose.ComposeNavGraphNavigator")
+            .getConstructor(androidx.navigation.NavigatorProvider::class.java)
+            .newInstance(navigatorProvider) as androidx.navigation.Navigator<out androidx.navigation.NavDestination>
+        navigatorProvider.addNavigator(graphNavigator)
+        navigatorProvider.addNavigator(ComposeNavigator())
+        navigatorProvider.addNavigator(DialogNavigator())
+    }
+
+/** rememberNavController 的同款（可跨配置变更/进程重建恢复返回栈），但换成带返回闸门的控制器。 */
+@Composable
+private fun rememberFitNoteNavHostController(): FitNoteNavHostController {
+    val context = LocalContext.current
+    val saver = remember(context) {
+        Saver<FitNoteNavHostController, android.os.Bundle>(
+            save = { it.saveState() },
+            restore = { bundle -> createFitNoteNavHostController(context).apply { restoreState(bundle) } }
+        )
+    }
+    return rememberSaveable(saver = saver) { createFitNoteNavHostController(context) }
+}
+
+/**
+ * 全屏二级页的公共容器：自己画一份与环境光一致的背景，并按页面类型补系统栏内边距。
+ *
+ * 背景必须由每个全屏页自己铺满：从日历“更多”弹窗进入这些页面再返回时，NavHost 的返回
+ * 过渡会有一帧同时组合旧页和新页，而旧页叠在上层。如果旧页像以前那样透明（依赖根布局
+ * 的 AmbientBackground），底下的日历顶栏、月历和底栏就会整页透出来闪一下。铺一层不透明
+ * 背景后过渡帧里只会看到完整的旧页，下一帧直接切回日历，不再出现叠影。
+ */
+@Composable
+private fun ImmersivePage(
+    dark: Boolean,
+    selfManagedTopChrome: Boolean = false,
+    backdropAlpha: (() -> Float)? = null,
+    content: @Composable () -> Unit
+) {
+    // 由 FitNoteRoot 在重组体里按返回栈登记（push 时）；只有新组合出来的这个页面会领取到滑入。
+    val pushHost = LocalPagePushSlide.current
+    val pushSlide = remember { pushHost?.claim() }
+    if (pushSlide != null) {
+        val animatorScale = LocalPageAnimatorScale.current
+        LaunchedEffect(pushSlide) {
+            // 第 0 帧先把新页整宽摆到屏幕右侧外（这一帧同时承担页面首次组合/绘制的耗时），
+            // 下一帧画面就绪后才开始计时滑入，避免首帧卡顿直接吃掉 280ms 的动画闹钟。
+            withFrameNanos { }
+            pushSlide.offset.animateTo(0f, Motion.tweenPagePushIn(animatorScale))
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (pushSlide == null) Modifier
+                else Modifier.graphicsLayer { translationX = pushSlide.offset.value * size.width }
+            )
+    ) {
+        AmbientBackground(
+            dark,
+            Modifier.fillMaxSize().then(
+                if (backdropAlpha != null) Modifier.graphicsLayer { alpha = backdropAlpha().coerceIn(0f, 1f) }
+                else Modifier
+            )
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (selfManagedTopChrome) Modifier.navigationBarsPadding()
+                    else Modifier.statusBarsPadding().navigationBarsPadding()
+                )
+        ) {
+            content()
+        }
+    }
+}
 
 /** Top bar title per bottom tab; calendar keeps the FitNote brand name. */
 private val tabHeaderTitles = mapOf(
@@ -108,13 +645,48 @@ fun FitNoteRoot(
     systemReduceTransparency: Boolean = false,
     systemHighContrast: Boolean = false,
     pendingWorkoutDate: String? = null,
-    onWorkoutNavigated: () -> Unit = {}
+    onWorkoutNavigated: () -> Unit = {},
+    /** 调试/验证用：通过 intent 强制展示第一次训练指引弹窗，普通启动不受影响。 */
+    forceFirstWorkoutGuide: Boolean = false
 ) {
-    val nav = rememberNavController()
+    val nav = rememberFitNoteNavHostController()
+    // 常驻进程的后台计算结果缓存：底部标签切走时页面组合会被 NavHost 销毁，切回来第一帧
+    // 用缓存里的上一次结果直接出内容，不再经历“先空白、后台算完再补上”的闪动。
+    val backgroundCache = remember { BackgroundResultCache() }
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val dataReady by vm.dataReady.collectAsStateWithLifecycle()
+    val visualPlan = VisualPreferences.resolve(
+        settings,
+        SystemVisualState(
+            reduceMotion = systemReduceMotion,
+            reduceTransparency = systemReduceTransparency,
+            highContrast = systemHighContrast
+        )
+    )
+    // 首屏门控：核心 Room 表还没发出首轮真实数据时，只画环境光背景（与系统启动窗口同色系），
+    // 不提前组合日历/底栏等页面，避免先出现“空数据骨架”再一帧帧补成真实内容的跳变。
+    if (!dataReady) {
+        Box(Modifier.fillMaxSize()) {
+            AmbientBackground(dark, Modifier.fillMaxSize())
+        }
+        return
+    }
+    // 后台预热「部位状态」的人体矢量路径解析，避免第一次打开统计页时才在主线程解析造成掉帧。
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            warmUpBodyAnatomy()
+        }
+    }
     LaunchedEffect(pendingWorkoutDate, nav) {
         val date = pendingWorkoutDate?.takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
         if (date != null) {
-            nav.navigate("workout/$date") { launchSingleTop = true }
+            // 已经停留在同一个训练页时（例如从悬浮窗点按返回）不再重复导航，
+            // 避免页面被重建导致“自动展开休息倒计时弹窗”的提示丢失。
+            val currentRoute = nav.currentBackStackEntry?.destination?.route
+            val currentDate = nav.currentBackStackEntry?.arguments?.getString("date")
+            if (currentRoute != "workout/{date}" || currentDate != date) {
+                nav.navigate("workout/$date") { launchSingleTop = true }
+            }
             onWorkoutNavigated()
         }
     }
@@ -123,6 +695,22 @@ fun FitNoteRoot(
     val feedbackVm: FeedbackViewModel = viewModel()
     val notificationVm: NotificationViewModel = viewModel()
     val reminderVm: ReminderViewModel = viewModel()
+    val notificationState by notificationVm.state.collectAsStateWithLifecycle()
+    val autoBackup by vm.autoBackupState.collectAsStateWithLifecycle()
+    // 五页共用的「我的」面板与自动备份弹窗、备份页初始分段请求。
+    var showMePanel by remember { mutableStateOf(false) }
+    var showAutoBackupDialog by remember { mutableStateOf(false) }
+    // 第一次训练新手指引弹窗：没有完整训练记录且未勾选「不再提示」时，每次进入前台都提醒。
+    var showFirstWorkoutGuide by rememberSaveable { mutableStateOf(false) }
+    var guideDontShowAgain by rememberSaveable { mutableStateOf(false) }
+    var guideForegroundEntry by remember { mutableIntStateOf(0) }
+    var guideHandledEntry by remember { mutableIntStateOf(-1) }
+    val updateDialogVisible by com.fitnote.app.update.UpdateCenter.dialogVisible.collectAsStateWithLifecycle()
+    val closeFirstWorkoutGuide: () -> Unit = {
+        if (guideDontShowAgain) vm.dismissFirstWorkoutGuideForever()
+        showFirstWorkoutGuide = false
+    }
+    var backupTabRequest by rememberSaveable { mutableIntStateOf(-1) }
     val feedbackIdentity = (accountState.session as? SessionState.Authenticated)
         ?.session
         ?.let { "${it.serverUrl}|${it.user.id ?: it.user.username}" }
@@ -134,8 +722,23 @@ fun FitNoteRoot(
             accountVm.invalidateCloudSession(expected, reason)
         }
     }
+    LaunchedEffect(accountState.serverUrl, accountState.session, vm) {
+        vm.bindAutoBackupAccount(accountState.serverUrl, accountState.session) { expected, reason ->
+            accountVm.invalidateCloudSession(expected, reason)
+        }
+    }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
+    // 外层框架（系统栏内边距、底栏显隐、底部内容留白）跟着 NavHost 实际显示的内容走，
+    // 比 route 晚一帧：返回顶级页时 NavHost 会先保留一帧退出的全屏页再切到目标页，
+    // 若底栏同一帧就显示出来，会在旧页面上闪一下底栏。route 仍用于顶栏标题和底栏选中项。
+    var chromeRoute by remember { mutableStateOf(route) }
+    LaunchedEffect(route) {
+        if (route != chromeRoute) {
+            withFrameNanos { }
+            chromeRoute = route
+        }
+    }
     val backdrop = rememberLayerBackdrop()
     val ambientBackdrop = rememberLayerBackdrop()
     val sheetHost = rememberGlassSheetHostState()
@@ -144,188 +747,721 @@ fun FitNoteRoot(
     val snackbar = remember { SnackbarHostState() }
     val pending by vm.pendingImport.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    val settings by vm.settings.collectAsStateWithLifecycle()
-    val visualPlan = VisualPreferences.resolve(
-        settings,
-        SystemVisualState(
-            reduceMotion = systemReduceMotion,
-            reduceTransparency = systemReduceTransparency,
-            highContrast = systemHighContrast
-        )
-    )
-    // Top-level tabs keep the floating glass bar and the FitNote header; every secondary page
-    // (workout, template detail, account, announcements, feedback, reminders, ...) is full-screen.
-    val immersive = route.isNotEmpty() && route !in topLevelRoutes
-    // 顶部恢复原版：左侧 FitNote + 右侧公告 / 反馈 / 提醒 / 账号与连接，文字改为矢量图标。
-    // The actions tab receives this as a slot and draws it inside its own translucent chrome so
-    // the action list can scroll underneath a progressive blur; the other tabs draw it in flow.
-    val topHeader: @Composable () -> Unit = {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                tabHeaderTitles[route] ?: "FitNote",
-                color = colors.onBackground,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable {
-                    nav.navigate("calendar") {
-                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true; restoreState = true
-                    }
-                }
+    // —— 页面切换过渡 ——
+    // 顶部五页互切走“沿点击方向整排轻推”：旧页向点击方向移出、新页从反侧滑入并轻微淡入（TopTabPage 自绘），
+    // NavHost 只提供占位（PageTabHold）让旧页在轻推期间继续保留；底栏固定不动，只让选中态随点击当帧切过去。
+    // 沉浸页的进入/返回走 NavHost 的左右滑动（见 NavHost 的 enter/popExit）；返回时底栏等滑出结束再登场。
+    val transitionMotion = !systemReduceMotion
+    // Compose 的 tween 时长会乘系统动画缩放（本机常见 0.5×）。PagePushHold 要按“真实毫秒”留够
+    // 首帧耗时 + 滑入时长，所以这里按缩放反算，让占位在墙钟上恒为 PagePushHold。
+    val animatorScaleContext = LocalContext.current
+    val systemAnimatorScale = remember(animatorScaleContext) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                animatorScaleContext.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
             )
-            Spacer(Modifier.weight(1f))
-            HeaderIconButton(R.drawable.ic_announcement, "公告", "header-announcements") {
-                nav.navigate("announcements") { launchSingleTop = true }
+        }.getOrDefault(1f).let { if (it > 0f) it else 1f }
+    }
+    val pushHoldMs = remember(systemAnimatorScale) {
+        (Motion.PagePushHold / systemAnimatorScale).toInt()
+            .coerceIn(Motion.PagePushHold, Motion.PagePushHold * 3)
+    }
+    val tabHoldMs = remember(systemAnimatorScale) {
+        // 轻推全程（含中途折返最长约 2×PageTabSlide）都要保留旧页，占位必须比 720ms 更宽裕
+        (maxOf(Motion.PageTabHold, Motion.PageTabSlide * 3 + 320) / systemAnimatorScale).toInt()
+            .coerceIn(Motion.PageTabHold * 2, Motion.PageTabHold * 4)
+    }
+    // 轻推结束把导航收回 from 的“收尾导航”：视觉上 from 已满屏，只需短暂占位撑过目标页显示，
+    // 随后等生命周期 RESUMED 再继续下一段，避免 NavHost 还没处理完回退就再次改目标导致丢页闪空。
+    val tabBackHoldMs = remember(systemAnimatorScale) {
+        (48 / systemAnimatorScale).toInt().coerceIn(48, 180)
+    }
+    // 日历→训练页共享元素转场（模板名飞行 + 内容错峰）：会话从日历点击那一刻建立，直到训练页返回并移除后才清理。
+    val workoutShare = remember { WorkoutShareState() }
+    val shareSession = workoutShare.session
+    // 进入沉浸页的整宽滑入：重组体里同步一次返回栈（此时新页还没组合），栈顶是新增的沉浸页就登记一笔，
+    // 紧接着同一遍重组里新页的 ImmersivePage 首次组合时领取并自绘滑入（旧页已经组合过不会重复领取）。
+    val pushSlideHost = remember { PagePushSlideHost() }
+    val backStackNow = nav.currentBackStack.value
+    val pushedImmersiveNow = pushSlideHost.syncStack(
+        ids = backStackNow.map { it.id },
+        topRoute = backStackNow.lastOrNull()?.destination?.route,
+        motion = transitionMotion,
+        suppressSlide = workoutShare.shouldSuppressPushSlide(backStackNow.lastOrNull()?.destination?.route)
+    )
+    if (pushedImmersiveNow) {
+        // 占位过渡期间接管返回请求（见 FitNoteNavHostController 注释）：默认立刻自绘向右滑出，不等占位结束。
+        nav.lockPopFor(Motion.PagePushHold + 80L)
+    }
+    // 占位窗口内的返回：不等占位结束，立刻让当前沉浸页沿原路向右滑出（旧页此刻仍被 NavHost 占位
+    // 保留在底下，能真实露出），滑完再真正出栈。只有离占位结束太近（滑完前旧页就会被释放）
+    // 才交回控制器暂存到占位结束。
+    val pageScope = rememberCoroutineScope()
+    // 反向共享元素转场在 pop 当帧就移除了训练页；它的动画协程必须挂在根布局作用域上继续播完。
+    SideEffect { workoutShare.hostScope = pageScope }
+    // —— 日历→训练页共享元素转场驱动 ——
+    LaunchedEffect(shareSession?.let { System.identityHashCode(it) }) {
+        val s = shareSession ?: return@LaunchedEffect
+        if (s.forwardStarted) return@LaunchedEffect
+        // 等训练页顶栏标题布局完成并上报最终位置
+        snapshotFlow { s.targetRect }.filterNotNull().first()
+        if (s.reversing) return@LaunchedEffect
+        // 模板选择 Sheet 入口：当天模板快照还在异步写入，训练页除顶栏外还没有内容可显示。
+        // 先等首批内容真正就绪再起飞；等待期间日历完整垫在底下，不会出现空白页。
+        if (!s.anchorReady) {
+            withTimeoutOrNull(1600) { snapshotFlow { s.anchorReady }.first { it } }
+        }
+        if (s.reversing || !s.anchorReady || workoutShare.session !== s) return@LaunchedEffect
+        s.forwardStarted = true
+        s.forwardJob = launch {
+            // 旧日历内容与新训练页底同帧切换：两页环境光底完全一致，直接切底看不出变化，
+            // 但不会出现「旧页已淡出、新页底还是透明」的空白帧，也不会让两页内容互相叠在一起。
+            workoutShare.calendarAlpha.snapTo(0f)
+            s.backdropAlpha.snapTo(1f)
+            // 页面框架与内容从标题起飞同帧就开始错峰入场（不再等标题飞到顶栏才出现），
+            // 飞行文字在上层同步移动，二者同时进行而不是前后脱节。
+            s.contentStarted = true
+            launch {
+                // 首批元素组合完成后关闭错峰窗口：之后训练中途新增的动作卡等元素直接终态，不再参与入场。
+                withTimeoutOrNull(900) { snapshotFlow { s.anchorReady }.first { it } }
+                delay(240)
+                if (!s.reversing && !s.reversedDone) s.entryOpen = false
             }
-            HeaderIconButton(R.drawable.ic_feedback, "反馈", "header-feedback") {
-                nav.navigate("feedback") { launchSingleTop = true }
-            }
-            HeaderIconButton(R.drawable.ic_reminder, "提醒", "header-reminders") {
-                nav.navigate("reminders") { launchSingleTop = true }
-            }
-            HeaderIconButton(R.drawable.ic_link, "账号与连接", "header-account") {
-                nav.navigate("account") { launchSingleTop = true }
+            s.progress.animateTo(1f, Motion.springSharedElement())
+            if (!s.reversing && !s.reversedDone) {
+                s.titleLanded = true
+                s.forwardCompleted = true
+                s.entryOpen = false
             }
         }
     }
+    // 会话清理：训练页真正离开（含返回占位结束）后再复位，避免旧页还在屏上时提前恢复内容造成闪现。
+    LaunchedEffect(shareSession?.let { System.identityHashCode(it) }, route) {
+        val s = shareSession ?: return@LaunchedEffect
+        if (route == "workout/{date}") return@LaunchedEffect
+        if (!s.screenClaimed) {
+            delay(350)
+            if (workoutShare.session === s && nav.currentBackStackEntry?.destination?.route != "workout/{date}") {
+                workoutShare.clear(s)
+            }
+        } else if (s.reversing || s.reversedDone) {
+            // 反向返回：等飞到落点（reversedDone）且训练页真正被 NavHost 移除（screenDisposed）后再清理，
+        // 避免清理早于退场占位结束、旧页重新露出闪一帧。
+            withTimeoutOrNull(1600) { snapshotFlow { s.reversedDone }.first { it } }
+            withTimeoutOrNull(2600) { snapshotFlow { s.screenDisposed }.first { it } }
+            delay(60)
+            if (workoutShare.session === s) workoutShare.clear(s)
+        } else {
+            // 非反向离开训练页（例如又从训练页跳去别的页面）：留一点时间让旧页动画结束后清理
+            delay(420)
+            if (workoutShare.session === s && nav.currentBackStackEntry?.destination?.route != "workout/{date}") {
+                workoutShare.clear(s)
+            }
+        }
+    }
+    var earlyPopRunning by remember { mutableStateOf(false) }
+    var skipNextReturnDelay by remember { mutableStateOf(false) }
+    nav.onEarlyPop = earlyPop@{
+        if (!transitionMotion) return@earlyPop false
+        if (earlyPopRunning) return@earlyPop true // 已在滑出，忽略连按/重复返回
+        val slide = pushSlideHost.active ?: return@earlyPop false
+        if (nav.remainingLockMs() < Motion.PagePopOut + 100L) return@earlyPop false
+        earlyPopRunning = true
+        pageScope.launch {
+            try {
+                // 从当前位置接着滑出（滑入到一半被打断时直接折返，像手势取消一样跟手）
+                val from = slide.offset.value
+                val remainMs = (Motion.PagePopOut * ((1f - from).coerceIn(0.25f, 1f))).toInt()
+                slide.offset.animateTo(1f, Motion.tweenPagePopOut(systemAnimatorScale, remainMs))
+            } finally {
+                earlyPopRunning = false
+            }
+            // 滑出已经播完，紧接着的底栏不再额外等 PagePopOut，立刻淡入
+            skipNextReturnDelay = true
+            nav.completeEarlyPop()
+        }
+        true
+    }
+    val tabSlide = remember { TopTabSlide() }
+    // 只有顶部五页才更新 currentRoute：进入训练页等沉浸页时若把 currentRoute 改成沉浸页路由，
+    // 底下被 NavHost 占位保留的日历会被 layerVisibleFor 整页隐藏（连环境光底一起），
+    // 新页首帧组合完成前就会露出一片空白。保持 currentRoute 为原顶部页，日历在转场期间一直垫在底下。
+    if (route in topLevelRoutes && tabSlide.currentRoute != route) tabSlide.currentRoute = route
+    // 顶部五页保活：记录访问过的顶部页，首次进入才组合；切走后组合与状态保留，由 TopTabPagesHost 常驻挂载。
+    val visitedTopTabs = remember { mutableStateListOf("calendar") }
+    SideEffect {
+        if (route in topLevelRoutes && route !in visitedTopTabs) visitedTopTabs.add(route)
+    }
+    // 保活后页面不会随切页销毁：切走时主动清掉焦点，避免搜索框等仍持有焦点、键盘不收起。
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(route) {
+        if (route in topLevelRoutes) focusManager.clearFocus()
+    }
+    // 沉浸页完全盖住顶部页之前，保活的顶部页仍需垫在底下（共享元素等待起飞、整宽滑入进行中）；
+    // 盖住后停止整块绘制，节沉浸页的绘制开销。
+    var topPagesCovered by remember { mutableStateOf(false) }
+    LaunchedEffect(route, pushSlideHost) {
+        if (route in topLevelRoutes) {
+            topPagesCovered = false
+            return@LaunchedEffect
+        }
+        if (topPagesCovered) return@LaunchedEffect
+        if (route == "workout/{date}") {
+            val s = workoutShare.session
+            if (s != null && !s.forwardStarted) {
+                withTimeoutOrNull(1800) { snapshotFlow { s.forwardStarted }.first { it } }
+            }
+        }
+        val seq0 = pushSlideHost.claimSeq
+        var slide: PagePushSlide? = null
+        var frames = 0
+        while (frames < 8) {
+            val cur = pushSlideHost.active
+            if (pushSlideHost.claimSeq != seq0 && cur != null) {
+                slide = cur
+                break
+            }
+            withFrameNanos { }
+            frames++
+        }
+        if (slide != null) {
+            snapshotFlow { slide.offset.value }.first { it <= 0.001f }
+        }
+        topPagesCovered = true
+    }
+    // 底栏药丸位置与页面轻推共用同一进度：药丸不再自己先跑，而是和画面同速一起从旧标签滑到新标签。
+    val tabPillOverride = remember {
+        derivedStateOf {
+            if (!tabSlide.active) return@derivedStateOf null
+            val fromIdx = tabs.indexOfFirst { it.first == tabSlide.from }
+            val toIdx = tabs.indexOfFirst { it.first == tabSlide.to }
+            if (fromIdx < 0 || toIdx < 0) null
+            else fromIdx + (toIdx - fromIdx) * tabSlide.progress
+        }
+    }
+    val topTabRequests = remember { Channel<String>(Channel.CONFLATED) }
+    // 点标签的当帧就把底栏选中态切过去（整排轻推开始时选中气泡已就位），换页本身在导航时立即发生。
+    var pendingTopTab by remember { mutableStateOf<String?>(null) }
+    val requestTopTab: (String) -> Unit = remember(topTabRequests) { { target ->
+        pendingTopTab = target
+        topTabRequests.trySend(target)
+    } }
+    val navigateTopTab: (String) -> Unit = remember(nav) {
+        { target ->
+            nav.navigate(target) {
+                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+    // 顶部五页切换驱动：单协程、逐帧手写进度。三点关键：
+    // 1) 每次只存在一个“段落”（from→to 两页整排轻推），新请求在段落进行中被实时读取：
+    //    - 请求回 from：不重新导航，直接把进度从当前位置折返到 0（像手势取消），到位后再把导航同步回 from；
+    //    - 请求是别的页：先滑完当前段落，紧接着开始下一段（永不并发导航/重叠过渡）。
+    // 2) 逐帧 withFrameNanos 驱动（墙钟恒为 PageTabSlide，不受系统动画缩放影响），首帧卡顿不被计时吃掉。
+    // 3) 任何异常都只结束本段并复位状态，驱动协程不会退出 —— 之后点标签永远有效，不会出现药丸卡死。
+    LaunchedEffect(Unit) {
+        var desired: String? = null
+        fun pollLatest() {
+            while (true) {
+                val next = topTabRequests.tryReceive().getOrNull() ?: break
+                desired = next
+                pendingTopTab = next
+            }
+        }
+        while (true) {
+            if (desired == null) {
+                desired = topTabRequests.receive()
+            }
+            pollLatest()
+            val want = desired ?: continue
+            val navRoute = nav.currentBackStackEntry?.destination?.route
+            if (!transitionMotion) {
+                if (want != navRoute) navigateTopTab(want)
+                pendingTopTab = null
+                desired = null
+                continue
+            }
+            if (want == navRoute) {
+                if (pendingTopTab == want) pendingTopTab = null
+                desired = null
+                continue
+            }
+            if (navRoute == null) {
+                desired = null
+                continue
+            }
+            val from = navRoute
+            val to = want
+            val fromIdx = tabs.indexOfFirst { it.first == from }
+            val toIdx = tabs.indexOfFirst { it.first == to }
+            if (fromIdx < 0 || toIdx < 0) {
+                navigateTopTab(to)
+                pendingTopTab = null
+                desired = null
+                continue
+            }
+            try {
+                pendingTopTab = desired ?: to
+                tabSlide.from = from
+                tabSlide.to = to
+                tabSlide.dir = if (toIdx > fromIdx) 1 else -1
+                tabSlide.progress = 0f
+                tabSlide.active = true
+                // —— 起步防抖：先等 2 帧再发起导航。快速连点时若意图已回到 from 或换到第三页，
+                // 此时导航根本还没发生，直接取消/改目标即可，避免 NavHost 连续改目标把旧页抽掉造成闪空。 ——
+                var preCancel = false
+                var preRetarget = false
+                for (i in 0 until 2) {
+                    withFrameNanos { }
+                    pollLatest()
+                    if (desired == null || desired == from) {
+                        preCancel = true
+                        break
+                    }
+                    if (desired != to) {
+                        preRetarget = true
+                        break
+                    }
+                }
+                if (preCancel) {
+                    tabSlide.currentRoute = from
+                    tabSlide.active = false
+                    pendingTopTab = null
+                    desired = null
+                    pollLatest()
+                    continue
+                }
+                if (preRetarget) {
+                    tabSlide.currentRoute = from
+                    tabSlide.active = false
+                    pollLatest()
+                    continue
+                }
+                navigateTopTab(to)
+                // —— 阶段 A：等目标页真正组合出来（期间仍实时收请求）；若又反悔回 from，连续 2 帧确认才折返 ——
+                var aborted = false
+                var backFlipStartNanos = 0L
+                while (true) {
+                    val f = withFrameNanos { it }
+                    pollLatest()
+                    if (desired == null || desired == from) {
+                        // 反悔后先观察 90ms：期间又点回 to 就继续往前滑，完全不来回导航；
+                        // 确认要退回 from 再只导航一次（走占位过渡，旧页继续垫着，不出现空帧）
+                        if (backFlipStartNanos == 0L) backFlipStartNanos = f
+                        if ((f - backFlipStartNanos) / 1_000_000f >= 90f) {
+                            aborted = true
+                            break
+                        }
+                    } else {
+                        backFlipStartNanos = 0L
+                        if (nav.currentBackStackEntry?.destination?.route == to && tabSlide.isComposed(to)) break
+                    }
+                }
+                if (aborted) {
+                    // 还没起步就反悔：退回 from（此时 to 页面还没移动过，from 仍在组合里）
+                    tabSlide.progress = 0f
+                    navigateTopTab(from)
+                    while (true) {
+                        val e = nav.currentBackStackEntry
+                        if (e?.destination?.route == from &&
+                            e.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED
+                        ) break
+                        withFrameNanos { }
+                    }
+                    tabSlide.currentRoute = from
+                    tabSlide.active = false
+                    if (desired == null || desired == from) {
+                        pendingTopTab = null
+                        desired = null
+                    }
+                    pollLatest()
+                    continue
+                }
+                // —— 阶段 B：逐帧轻推，可随时折返 ——
+                var headingTo = to
+                var segStartP = 0f
+                var segStartNanos = 0L
+                var segDurMs = Motion.PageTabSlide.toFloat()
+                var started = false
+                var p = 0f
+                while (true) {
+                    val frameNanos = withFrameNanos { it }
+                    pollLatest()
+                    val wantNow = desired
+                    val newHeading = when (wantNow) {
+                        to -> to
+                        from -> from
+                        else -> headingTo // null 或第三页：先滑完本段，外层接着处理 desired
+                    }
+                    if (newHeading != headingTo) {
+                        // 折返：从当前进度出发，时长按剩余距离成比例（无回弹减速）
+                        headingTo = newHeading
+                                                val targetP = if (headingTo == to) 1f else 0f
+                        segStartP = p
+                        segStartNanos = frameNanos
+                        segDurMs = (Motion.PageTabSlide * kotlin.math.abs(targetP - p)).coerceAtLeast(1f)
+                        started = true
+                    } else if (!started) {
+                        started = true
+                        segStartP = p
+                        segStartNanos = frameNanos
+                        segDurMs = Motion.PageTabSlide.toFloat()
+                    }
+                    val targetP = if (headingTo == to) 1f else 0f
+                    val elapsedMs = (frameNanos - segStartNanos) / 1_000_000f
+                    val u = (elapsedMs / segDurMs).coerceIn(0f, 1f)
+                    p = segStartP + (targetP - segStartP) * Motion.pageTabSlideEase(u)
+                    tabSlide.progress = p
+                    if (u >= 1f) {
+                        // 到达一端后先看最新意图：若立刻又要往反方向走（端点折返），
+                        // 就在同一段里直接掉头继续滑，不再回退/重导航 —— 避免 NavHost 连续改目标时丢页闪空。
+                        pollLatest()
+                        if (headingTo == to && desired == from) {
+                            headingTo = from
+                            segStartP = 1f
+                            segStartNanos = frameNanos
+                            segDurMs = Motion.PageTabSlide.toFloat()
+                            started = true
+                            p = 1f
+                            continue
+                        }
+                        if (headingTo == from) {
+                            if (desired == to) {
+                                headingTo = to
+                                segStartP = 0f
+                                segStartNanos = frameNanos
+                                segDurMs = Motion.PageTabSlide.toFloat()
+                                started = true
+                                p = 0f
+                                continue
+                            }
+                            // 折返回起点后先停 90ms 观察：这期间又点回 to 就原地掉头继续滑，
+                            // 完全不触发“先导航回 from 再立刻导航去 to”的来回切目标。
+                            val settleStart = frameNanos
+                            var turned = false
+                            while (true) {
+                                val f2 = withFrameNanos { it }
+                                pollLatest()
+                                if (desired == to) {
+                                    headingTo = to
+                                    segStartP = 0f
+                                    segStartNanos = f2
+                                    segDurMs = Motion.PageTabSlide.toFloat()
+                                    started = true
+                                    p = 0f
+                                    turned = true
+                                    break
+                                }
+                                if ((f2 - settleStart) / 1_000_000f >= 90f) break
+                            }
+                            if (turned) continue
+                        }
+                        break
+                    }
+                }
+                if (headingTo == from) {
+                    // 折返回起点：把导航同步回 from（from 此时满屏、to 在屏外，active 保持住避免旧页露出）
+                    tabSlide.progress = 0f
+                    navigateTopTab(from)
+                    while (true) {
+                        val e = nav.currentBackStackEntry
+                        if (e?.destination?.route == from &&
+                            e.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED
+                        ) break
+                        withFrameNanos { }
+                    }
+                    tabSlide.currentRoute = from
+                    tabSlide.active = false
+                    // 折返回起点期间如果又点了第三页（pending 已指向它），必须保留请求让外层接着滑过去，
+                    // 不能在这里一律清空——否则最后一次点击会被吞掉（页面/药丸停在上一个页）。
+                    if (desired == null || desired == from) {
+                        pendingTopTab = null
+                        desired = null
+                    }
+                    pollLatest()
+                } else {
+                    tabSlide.progress = 1f
+                    tabSlide.currentRoute = to
+                    tabSlide.active = false
+                                        if (desired == null || desired == to) {
+                        pendingTopTab = null
+                        desired = null
+                    }
+                    pollLatest()
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val nowRoute = nav.currentBackStackEntry?.destination?.route
+                tabSlide.currentRoute = nowRoute
+                tabSlide.active = false
+                // 若还有未完成的目标，保留给外层立即重试，避免停在旧页却高亮新标签
+                val stillWant = pendingTopTab?.takeIf { it != nowRoute }
+                desired = stillWant
+                if (stillWant == null) pendingTopTab = null
+            }
+        }
+    }
+    // 返回顶部页时底栏等沉浸页向右滑出（PagePopOut）后再登场，避免底栏叠在正在滑出的页面上淡入。
+    // 占位窗口内“立即返回”是自绘滑出、滑完才出栈（skipNextReturnDelay），此时滑出已播完，底栏直接登场。
+    var returningFromImmersive by remember { mutableStateOf(false) }
+    var previousRoute by remember { mutableStateOf(route) }
+    LaunchedEffect(route) {
+        val from = previousRoute
+        previousRoute = route
+        val skipDelay = skipNextReturnDelay
+        skipNextReturnDelay = false
+        if (route in topLevelRoutes && from !in topLevelRoutes && transitionMotion && !skipDelay &&
+            workoutShare.session?.let { it.reverseHold || it.reversedDone } != true) {
+            returningFromImmersive = true
+            try {
+                // 滑出按墙钟 PagePopOut 播放（tween 已做缩放补偿），底栏等滑出结束再多留一点再登场
+                delay(Motion.PagePopOut + 24L)
+            } finally {
+                returningFromImmersive = false
+            }
+        }
+    }
+    // Top-level tabs keep the floating glass bar and the FitNote header; every secondary page
+    // (workout, template detail, account, feedback, reminders, ...) is full-screen.
+    val immersive = chromeRoute.isNotEmpty() && chromeRoute !in topLevelRoutes
+    val appContext = LocalContext.current.applicationContext
+    val signedInNow by rememberUpdatedState(accountState.session is SessionState.Authenticated)
+    // 顶栏重构：左侧标题不变，右侧五个主页面共用一个「我的」头像圆钮，
+    // 点开统一玻璃弹层（原日历更多弹层 + 原顶栏四个入口）。通知未读时头像右上角挂小红点。
+    val notificationUnreadCount =
+        if (signedInNow) notificationState.unreadCount else 0L
+    // 顶栏标题绑定到「页面自己」而不是当前导航 route：轻推期间旧页还在屏幕上滑出时，
+    // 它的标题必须保持旧标题，新标题随新页一起滑入，不能提前跳变。
+    val makeHeader: (String) -> @Composable () -> Unit = { title ->
+        val header: @Composable () -> Unit = {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    color = colors.onBackground,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable {
+                        requestTopTab("calendar")
+                    }
+                )
+                Spacer(Modifier.weight(1f))
+                MeHeaderButton(
+                    accountState = accountState,
+                    hasRedDot = notificationUnreadCount > 0L,
+                    onClick = { showMePanel = true }
+                )
+            }
+        }
+        header
+    }
+    val topHeader: @Composable () -> Unit = makeHeader(tabHeaderTitles[route] ?: "FitNote")
+    val pageHeader: (String) -> @Composable () -> Unit = { r -> makeHeader(tabHeaderTitles[r] ?: "FitNote") }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
+    // 每次进入前台（冷启动或从后台返回）都静默检查更新：有新版本且未勾选「不再提醒」就自动弹窗。
+    // 同时刷新通知未读状态，保证五页头像上的未读小红点及时出现/消失。
+    LaunchedEffect(Unit) {
+        com.fitnote.app.update.UpdateCenter.onAppForeground(appContext)
+        com.fitnote.app.platform.AppForegroundTracker.isForeground.collect { foreground ->
+            if (foreground) {
+                guideForegroundEntry++
+                com.fitnote.app.update.UpdateCenter.onAppForeground(appContext)
+                if (signedInNow) notificationVm.refresh()
+            }
+        }
+    }
+    // 没有完整训练记录时，每次进入前台都弹出 5 步快速开始；更新弹窗占用同一玻璃弹窗宿主时先让路。
+    LaunchedEffect(dataReady, guideForegroundEntry, updateDialogVisible) {
+        if (!dataReady || guideForegroundEntry == 0 || updateDialogVisible) return@LaunchedEffect
+        if (guideHandledEntry == guideForegroundEntry) return@LaunchedEffect
+        guideHandledEntry = guideForegroundEntry
+        if (!vm.guidePromptDismissedForever.value &&
+            (forceFirstWorkoutGuide || !vm.hasCompletedWorkout())
+        ) {
+            guideDontShowAgain = false
+            showFirstWorkoutGuide = true
+        }
+    }
     LaunchedEffect(vm) {
         while (true) { kotlinx.coroutines.delay(30_000); vm.tick() }
     }
     CompositionLocalProvider(
         LocalVisualEffects provides visualPlan,
+        LocalMotionEnabled provides !systemReduceMotion,
+        LocalTopLevelSwitch provides requestTopTab,
+        LocalPagePushSlide provides pushSlideHost,
+        LocalPageAnimatorScale provides systemAnimatorScale,
+        LocalBackgroundResultCache provides backgroundCache,
         LocalGlassBackdrop provides backdrop,
         LocalSurfaceBackdrop provides ambientBackdrop,
         LocalGlassSheetHost provides sheetHost,
         LocalGlassDialogHost provides dialogHost,
-        LocalBottomContentInset provides if (immersive) 0.dp else GlassTabBarInset
+        LocalBottomContentInset provides if (immersive) 0.dp else GlassTabBarInset,
+        LocalWorkoutShare provides workoutShare
     ) {
     Box(Modifier.fillMaxSize()) {
         // The whole page layer (ambient background + header + current screen) is recorded as the
         // backdrop, so the floating glass tab bar above it refracts live page content.
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
             AmbientBackground(dark, Modifier.fillMaxSize().layerBackdrop(ambientBackdrop))
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (immersive) {
-                            if (route in selfManagedTopChromeRoutes) Modifier.navigationBarsPadding()
-                            else Modifier.statusBarsPadding().navigationBarsPadding()
-                        } else Modifier
-                    )
-            ) {
+            Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                    TopTabPagesHost(
+                        dark = dark,
+                        route = route,
+                        visited = visitedTopTabs,
+                        tabSlide = tabSlide,
+                        pageHeader = pageHeader,
+                        vm = vm,
+                        nav = nav,
+                        accountVm = accountVm,
+                        accountState = accountState,
+                        backupTabRequest = backupTabRequest,
+                        onRequestedTabConsumed = { backupTabRequest = -1 },
+                        workoutShare = workoutShare,
+                        covered = topPagesCovered
+                    )
                     NavHost(
                         navController = nav,
                         startDestination = "calendar",
                         modifier = Modifier.fillMaxSize(),
-                        // Switching between the tabbed shell and a full-screen page changes the
-                        // outer chrome in the same frame; cross-fading here would briefly show the
-                        // outgoing tab page stripped of its header and bottom bar.
+                        // 页面切换过渡（无回弹减速；时长与曲线见 Motion 的 Page* token）：
+                        // - 顶部五页互切：由 TopTabPage 按点击方向整排轻推（旧页移出 + 新页反侧滑入并轻微淡入）。
+                        //   这里的前向 enter 只提供一段无视觉变化的占位（PageTabHold），让 NavHost 在轻推期间保留旧页；
+                        // - 进入任意沉浸页：新页整宽从右滑入（Motion.tweenPagePushIn），旧页保持静止被盖住（无视差）。
+                        //   滑入由 ImmersivePage 自己驱动：首帧画完（含首次组合耗时）后才开始计时，NavHost 的
+                        //   前向 enter 只提供一段无视觉变化的占位时长（PagePushHold），这期间旧页仍被保留在原位垫底；
+                        //   占位结束 NavHost 才释放旧页；
+                        // - 返回（popBackStack / 系统返回 / 沉浸页经 popUpTo 跳回顶部页）：当前页向右滑出，旧页静止露出；
+                        // - 关闭动效（系统移除动画）时全部退回硬切。
                         enterTransition = {
-                            if (initialState.destination.isTopLevelRoute() != targetState.destination.isTopLevelRoute()) {
-                                EnterTransition.None
-                            } else {
-                                fadeIn(animationSpec = tween(220))
+                            when {
+                                !transitionMotion -> EnterTransition.None
+                                targetState.destination.isTopLevelRoute() -> {
+                                    if (tabSlide.active && initialState.destination.isTopLevelRoute()) {
+                                        // 正向轻推 from→to：长占位让旧页陪完整段滑动；收尾回退（to→from）只短占位，
+                                        // 0.99→1 肉眼无感，等 NavHost 真正切到 from 后再继续下一段
+                                        if (initialState.destination.route == tabSlide.from &&
+                                            targetState.destination.route == tabSlide.to
+                                        ) {
+                                            fadeIn(tween(tabHoldMs), initialAlpha = 0.99f)
+                                        } else {
+                                            fadeIn(tween(tabBackHoldMs), initialAlpha = 0.99f)
+                                        }
+                                    } else {
+                                        EnterTransition.None
+                                    }
+                                }
+                                else -> {
+                                    // 注意 initialAlpha 不能写 1f：1→1 会被 Compose 当成空动画直接完成，NavHost 当帧就把旧页移除，
+                                    // 滑入的新页底下就只剩根环境光（发空）。0.99→1 肉眼无感，但能让过渡真正占用 PagePushHold 的时长。
+                                    fadeIn(tween(pushHoldMs), initialAlpha = 0.99f)
+                                }
                             }
                         },
-                        exitTransition = {
-                            if (initialState.destination.isTopLevelRoute() != targetState.destination.isTopLevelRoute()) {
-                                ExitTransition.None
-                            } else {
-                                fadeOut(animationSpec = tween(160))
-                            }
-                        },
-                        popEnterTransition = {
-                            if (initialState.destination.isTopLevelRoute() != targetState.destination.isTopLevelRoute()) {
-                                EnterTransition.None
-                            } else {
-                                fadeIn(animationSpec = tween(220))
-                            }
-                        },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
                         popExitTransition = {
-                            if (initialState.destination.isTopLevelRoute() != targetState.destination.isTopLevelRoute()) {
+                            val shareReverse = initialState.destination.route == "workout/{date}" &&
+                                workoutShare.session?.let { it.reverseHold || it.reversedDone } == true
+                            if (!transitionMotion ||
+                                (initialState.destination.isTopLevelRoute() && targetState.destination.isTopLevelRoute())
+                            ) {
+                                ExitTransition.None
+                            } else if (shareReverse) {
+                                // 共享元素反向：训练页内容此刻已淡出，它的环境底与日历环境底完全相同，
+                                // pop 当帧直接移除旧训练页，只留根布局的飞行标题 + 日历内容淡入。
+                                // 不能再用占位把旧训练页留在日历上层——否则它虽不可见，里面的输入框/动作历史
+                                // 入口仍在组合中并会截获点击，用户看到日历后立即点日期格就会误触旧训练页内容。
                                 ExitTransition.None
                             } else {
-                                fadeOut(animationSpec = tween(160))
+                                slideOutHorizontally(Motion.tweenPagePopOut(systemAnimatorScale)) { it }
                             }
                         }
                     ) {
-                    composable("calendar") { CalendarScreen(vm, nav, accountState, dark, header = topHeader) }
+                    composable("calendar") { TopTabPlaceholder() }
                     composable(
                         "year/{year}",
                         arguments = listOf(navArgument("year") { type = NavType.IntType })
                     ) { back ->
-                        YearCalendarScreen(
-                            vm = vm,
-                            nav = nav,
-                            initialYear = back.arguments?.getInt("year") ?: java.time.LocalDate.now().year
-                        )
+                        ImmersivePage(dark, selfManagedTopChrome = true) {
+                            YearCalendarScreen(
+                                vm = vm,
+                                nav = nav,
+                                initialYear = back.arguments?.getInt("year") ?: java.time.LocalDate.now().year
+                            )
+                        }
                     }
-                    composable("templates") { TemplateCenterScreen(vm, nav, accountState, header = topHeader) }
-                    composable("actions") { ActionsScreen(vm, nav, header = topHeader) }
-                    composable("stats") { StatsScreen(vm, nav, header = topHeader) }
-                    composable("profile") { BackupScreen(vm, nav, accountVm, accountState, header = topHeader) }
-                    composable("profile-backup") { BackupScreen(vm, nav, accountVm, accountState, header = topHeader) }
-                    composable("profile-body") { BodyDataScreen(vm, nav) }
-                    composable("profile-anniversaries") { AnniversariesScreen(vm, nav) }
-                    composable("profile-plan") { TrainingPlanScreen(vm, nav) }
-                    composable("profile-settings") { SettingsScreen(vm, nav) }
-                    composable(
-                        "account?backupId={backupId}&backupLabel={backupLabel}",
-                        arguments = listOf(
-                            navArgument("backupId") { type = NavType.LongType; defaultValue = -1L },
-                            navArgument("backupLabel") { type = NavType.StringType; defaultValue = "" }
-                        )
-                    ) { back ->
-                        AccountConnectionScreen(
-                            accountVm,
-                            onBack = { nav.popBackStack() },
-                            focusCloudBackupId = back.arguments?.getLong("backupId")?.takeIf { it > 0L },
-                            focusCloudBackupLabel = back.arguments?.getString("backupLabel").orEmpty()
-                        )
+                    composable("templates") { TopTabPlaceholder() }
+                    composable("actions") { TopTabPlaceholder() }
+                    composable("stats") { TopTabPlaceholder() }
+                    composable("profile") { TopTabPlaceholder() }
+                    composable("profile-backup") {
+                        ImmersivePage(dark) {
+                            BackupScreen(
+                                vm, nav, accountVm, accountState, header = topHeader,
+                                requestedTab = backupTabRequest.takeIf { it >= 0 },
+                                onRequestedTabConsumed = { backupTabRequest = -1 }
+                            )
+                        }
                     }
-                    composable(
-                        "announcements?focus={focus}",
-                        arguments = listOf(
-                            navArgument("focus") { type = NavType.LongType; defaultValue = -1L }
-                        )
-                    ) { back ->
-                        AnnouncementScreen(
-                            onBack = { nav.popBackStack() },
-                            initialDetailId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
-                        )
+                    composable("profile-body") { ImmersivePage(dark) { BodyDataScreen(vm, nav) } }
+                    composable("profile-anniversaries") { ImmersivePage(dark) { AnniversariesScreen(vm, nav) } }
+                    composable("profile-plan") { ImmersivePage(dark) { TrainingPlanScreen(vm, nav) } }
+                    composable("profile-settings") { ImmersivePage(dark) { SettingsScreen(vm, nav) } }
+                    composable("profile-rest-overlay") {
+                        ImmersivePage(dark) { FloatingTimerSettingsScreen(onBack = { nav.popBackStack() }) }
+                    }
+                    composable("account") {
+                        ImmersivePage(dark) {
+                            AccountConnectionScreen(
+                                accountVm,
+                                onBack = { nav.popBackStack() },
+                                onOpenCloudBackup = {
+                                    backupTabRequest = 1
+                                    nav.navigate("profile") {
+                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true; restoreState = true
+                                    }
+                                }
+                            )
+                        }
                     }
                     composable("notifications") {
-                        NotificationInboxRoute(
-                            session = accountState.session,
-                            vm = notificationVm,
-                            onBack = { nav.popBackStack() },
-                            onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                            onNavigate = { target ->
-                                when (target) {
-                                    is NotificationTarget.TemplateShare -> nav.navigate(
-                                        "template-sharing?focus=${target.recordId}" +
-                                            "&label=${android.net.Uri.encode(target.label.orEmpty())}"
-                                    ) { launchSingleTop = true }
-                                    is NotificationTarget.Feedback -> nav.navigate(
-                                        "feedback?focus=${target.feedbackId}"
-                                    ) { launchSingleTop = true }
-                                    is NotificationTarget.Announcement -> nav.navigate(
-                                        "announcements?focus=${target.announcementId}"
-                                    ) { launchSingleTop = true }
-                                    is NotificationTarget.CloudBackup -> nav.navigate(
-                                        "account?backupId=${target.backupId}" +
-                                            "&backupLabel=${android.net.Uri.encode(target.label.orEmpty())}"
-                                    ) { launchSingleTop = true }
-                                    NotificationTarget.InboxFallback -> Unit
+                        ImmersivePage(dark) {
+                            NotificationInboxRoute(
+                                session = accountState.session,
+                                vm = notificationVm,
+                                onBack = { nav.popBackStack() },
+                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                onNavigate = { target ->
+                                    when (target) {
+                                        is NotificationTarget.TemplateShare -> nav.navigate(
+                                            "template-sharing?focus=${target.recordId}" +
+                                                "&label=${android.net.Uri.encode(target.label.orEmpty())}"
+                                        ) { launchSingleTop = true }
+                                        is NotificationTarget.Feedback -> nav.navigate(
+                                            "feedback?focus=${target.feedbackId}"
+                                        ) { launchSingleTop = true }
+                                        is NotificationTarget.CloudBackup -> {
+                                            backupTabRequest = 1
+                                            nav.navigate("profile") {
+                                                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                                launchSingleTop = true; restoreState = true
+                                            }
+                                        }
+                                        NotificationTarget.InboxFallback -> Unit
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                     composable(
                         "template-sharing?focus={focus}&label={label}",
@@ -334,13 +1470,30 @@ fun FitNoteRoot(
                             navArgument("label") { type = NavType.StringType; defaultValue = "" }
                         )
                     ) { back ->
-                        TemplateSharingRoute(
-                            accountState = accountState,
-                            onBack = { nav.popBackStack() },
-                            onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                            initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
-                            initialFocusLabel = back.arguments?.getString("label").orEmpty()
+                        ImmersivePage(dark, selfManagedTopChrome = true) {
+                            TemplateSharingRoute(
+                                accountState = accountState,
+                                onBack = { nav.popBackStack() },
+                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
+                                initialFocusLabel = back.arguments?.getString("label").orEmpty()
+                            )
+                        }
+                    }
+                    composable(
+                        "plan-sharing?autoPublish={autoPublish}",
+                        arguments = listOf(
+                            navArgument("autoPublish") { type = NavType.BoolType; defaultValue = false }
                         )
+                    ) { back ->
+                        ImmersivePage(dark, selfManagedTopChrome = true) {
+                            com.fitnote.app.planshare.PlanSharingRoute(
+                                accountState = accountState,
+                                onBack = { nav.popBackStack() },
+                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                autoPublish = back.arguments?.getBoolean("autoPublish") == true
+                            )
+                        }
                     }
                     composable(
                         "feedback?focus={focus}",
@@ -348,80 +1501,166 @@ fun FitNoteRoot(
                             navArgument("focus") { type = NavType.LongType; defaultValue = -1L }
                         )
                     ) { back ->
-                        FeedbackRoute(
-                            accountState = accountState.session,
-                            vm = feedbackVm,
-                            onBack = { nav.popBackStack() },
-                            onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                            initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
-                        )
+                        ImmersivePage(dark) {
+                            FeedbackRoute(
+                                accountState = accountState.session,
+                                vm = feedbackVm,
+                                onBack = { nav.popBackStack() },
+                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
+                            )
+                        }
                     }
                     composable("reminders") {
-                        TrainingReminderScreen(reminderVm, vm, onBack = { nav.popBackStack() })
+                        ImmersivePage(dark) {
+                            TrainingReminderScreen(reminderVm, vm, onBack = { nav.popBackStack() })
+                        }
                     }
-                    composable("guide") { HelpGuideScreen(onBack = { nav.popBackStack() }) }
-                    composable("day/{date}") { back -> DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
-                    composable("workout/{date}") { back -> WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty()) }
-                    composable("template/{id}") { back -> TemplateDetailScreen(vm, nav, back.arguments?.getString("id").orEmpty()) }
+                    composable("guide") { ImmersivePage(dark) { HelpGuideScreen(onBack = { nav.popBackStack() }) } }
+                    composable("motion-demo") { ImmersivePage(dark) { MotionDemoScreen(onBack = { nav.popBackStack() }) } }
+                    composable("day/{date}") { back ->
+                        ImmersivePage(dark) {
+                            DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty())
+                        }
+                    }
+                    composable("workout/{date}") { back ->
+                        ImmersivePage(
+                            dark,
+                            selfManagedTopChrome = true,
+                            backdropAlpha = { workoutShare.session?.backdropAlpha?.value ?: 1f }
+                        ) {
+                            WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty())
+                        }
+                    }
+                    composable("template/{id}") { back ->
+                        ImmersivePage(dark, selfManagedTopChrome = true) {
+                            TemplateDetailScreen(vm, nav, back.arguments?.getString("id").orEmpty())
+                        }
+                    }
                     composable("action-history/{actionId}") { back ->
-                        ActionHistoryScreen(
-                            actionId = back.arguments?.getString("actionId").orEmpty(),
-                            onBack = { nav.popBackStack() }
-                        )
+                        ImmersivePage(dark) {
+                            ActionHistoryScreen(
+                                actionId = back.arguments?.getString("actionId").orEmpty(),
+                                onBack = { nav.popBackStack() }
+                            )
+                        }
                     }
                 }
             }
         }
         }
-        if (!immersive) {
-            // Progressive blur (tutorial shader) fades scrolling content into the background
-            // behind the floating glass tab bar. Sibling of the recorded layer, so no self-draw.
-            ProgressiveBlurFade(
-                backdrop = backdrop,
-                tint = colors.background,
-                tintIntensity = if (dark) 0.72f else 0.55f,
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(132.dp)
-            )
-            val selectedTabIndex = tabs.indexOfFirst { (target, _) -> route == target }.coerceAtLeast(0)
-            LiquidBottomBar(
-                backdrop = backdrop,
-                tabs = tabs.map { (target, label) -> LiquidTab(target, label) },
-                selectedIndex = selectedTabIndex,
-                onSelect = { index ->
-                    nav.navigate(tabs[index].first) {
-                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true; restoreState = true
-                    }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 33.dp).height(64.dp),
-                pillEnabled = visualPlan.useBubbleFill,
-                useBackdrop = visualPlan.useBackdrop,
-                fallbackTint = colors.surface.copy(alpha = .97f),
-                dark = dark
-            )
+        // 进入占位接管系统返回：交给带闸门的 nav（占位期内按返回会立刻自绘向右滑出，滑完再出栈；
+        // 只有离占位结束太近时才暂存到占位结束再出栈）。
+        // 只在占位窗口内启用，别的时刻仍是 NavHost 自己的返回处理；窗口内若页面上有弹层，弹层自身的
+        // BackHandler 会先于此处注册（组合更晚）而优先，不受影响。
+        if (transitionMotion) {
+            BackHandler(enabled = nav.popLocked) {
+                nav.popBackStack()
+            }
+        }
+        // 底栏改用淡出+轻微下滑：进入详情页/训练页时 NavHost 的新页面从右滑入，
+        // 若底栏在同一帧直接消失，会看到“底栏突然没了、日历顶栏还在”的空档；淡出期间新页面已经盖上来。
+        // 返回时等沉浸页向右滑出完（returningFromImmersive）再淡入并滑回。
+        AnimatedVisibility(
+            visible = !immersive && !returningFromImmersive,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 6 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 6 },
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().graphicsLayer {
+                // 共享元素前进期间新页已铺满：底栏原 120ms 淡出会在训练页上多停留几帧，
+                // 这里在标题起飞同帧直接隐藏；反向返回（reversing）照旧随日历淡入。
+                val s = workoutShare.session
+                alpha = if (s != null && s.forwardStarted && !s.reversing && !s.reversedDone) 0f else 1f
+            }
+        ) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                // Progressive blur (tutorial shader) fades scrolling content into the background
+                // behind the floating glass tab bar. Sibling of the recorded layer, so no self-draw.
+                ProgressiveBlurFade(
+                    backdrop = backdrop,
+                    tint = colors.background,
+                    tintIntensity = if (dark) 0.72f else 0.55f,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(132.dp)
+                )
+                val selectedTabIndex = tabs.indexOfFirst { (target, _) -> (pendingTopTab ?: route) == target }.coerceAtLeast(0)
+                val onTabSelect: (Int) -> Unit = remember(requestTopTab) {
+                    { index -> requestTopTab(tabs[index].first) }
+                }
+                LiquidBottomBar(
+                    backdrop = backdrop,
+                    tabs = liquidTabs,
+                    selectedIndex = selectedTabIndex,
+                    onSelect = onTabSelect,
+                    modifier = Modifier.navigationBarsPadding()
+                        .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp).height(72.dp),
+                    // The bubble-pill look is now fixed on; the 气泡填充 preference only controls the
+                    // training-page "上次第 N 组" history bubble.
+                    pillEnabled = true,
+                    useBackdrop = visualPlan.useBackdrop,
+                    fallbackTint = colors.surface.copy(alpha = .97f),
+                    dark = dark,
+                    pillPositionOverride = if (transitionMotion) tabPillOverride else null
+                )
+            }
         }
         GlassDialogHost(dialogHost)
         GlassSheetHost(sheetHost)
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (immersive) 16.dp else 92.dp))
+        if (showMePanel) {
+            MePanelDialog(
+                accountState = accountState,
+                dark = dark,
+                settings = settings,
+                autoBackupState = autoBackup,
+                notificationUnreadCount = notificationUnreadCount,
+                onDismiss = { showMePanel = false },
+                onNavigate = { target ->
+                    showMePanel = false
+                    nav.navigate(target) { launchSingleTop = true }
+                },
+                onUpdateSettings = { transform -> vm.updateSettings(transform) },
+                onOpenAutoBackup = {
+                    showMePanel = false
+                    showAutoBackupDialog = true
+                },
+                onCheckUpdate = {
+                    showMePanel = false
+                    com.fitnote.app.update.UpdateCenter.manualCheck(appContext)
+                }
+            )
+        }
+        if (showAutoBackupDialog) {
+            GlassDialog(visible = true, onDismissRequest = { showAutoBackupDialog = false }) {
+                AutoBackupSettingsDialogContent(
+                    state = autoBackup,
+                    onEnabledChange = { vm.setAutoBackupEnabled(it) },
+                    onRetry = { vm.retryAutoBackupNow() },
+                    onDismiss = { showAutoBackupDialog = false }
+                )
+            }
+        }
+        if (showFirstWorkoutGuide) {
+            GlassDialog(visible = true, onDismissRequest = closeFirstWorkoutGuide) {
+                FirstWorkoutGuideDialogContent(
+                    dontShowAgain = guideDontShowAgain,
+                    onDontShowAgainChange = { guideDontShowAgain = it },
+                    onDismiss = closeFirstWorkoutGuide
+                )
+            }
+        }
+        UpdateDialogHost()
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (immersive) 16.dp else 100.dp))
+        // 共享元素飞行文字：绘制在 NavHost、底栏、弹层之上，从日历源文字一路变形到训练页顶栏标题。
+        val flyingSession = workoutShare.session
+        if (flyingSession != null && flyingSession.overlayVisible) {
+            WorkoutShareOverlay(
+                session = flyingSession,
+                targetStyle = MaterialTheme.typography.titleLarge,
+                targetColor = colors.onSurface,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
     }
     if (pending != null) ImportDialog(vm, busy)
-}
-
-@Composable
-private fun HeaderIconButton(iconRes: Int, label: String, testTag: String, onClick: () -> Unit) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(40.dp).testTag(testTag)
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = label,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp)
-        )
-    }
 }
 
 @Composable

@@ -7,62 +7,45 @@ import org.junit.Test
 
 class VisualPreferencesTest {
     @Test
-    fun originalDefaultsUseSolidSurfaceAndBubbleFill() {
+    fun liquidGlassIsTheOnlyStyleAndIsOnByDefault() {
         val plan = VisualPreferences.resolve(ThemeSettings(), SystemVisualState())
 
-        assertFalse(plan.useBackdrop)
-        assertTrue(plan.useOpaqueFallback)
+        assertTrue(plan.useBackdrop)
+        assertFalse(plan.useOpaqueFallback)
         assertTrue(plan.useBubbleFill)
-        assertEquals(GlassFallbackReason.USER_DISABLED, plan.fallbackReason)
+        assertEquals(GlassFallbackReason.NONE, plan.fallbackReason)
     }
 
     @Test
-    fun manualGlassAndBubbleChoicesAreIndependent() {
-        val glassOnly = VisualPreferences.resolve(
-            ThemeSettings(liquidGlassEnabled = true, bubbleFill = false),
-            SystemVisualState()
-        )
-        val bubblesOnly = VisualPreferences.resolve(
-            ThemeSettings(liquidGlassEnabled = false, bubbleFill = true),
+    fun legacyGlassSwitchValueInOldBackupsIsIgnored() {
+        val plan = VisualPreferences.resolve(
+            ThemeSettings(liquidGlassEnabled = false, glassAutoDegrade = true),
             SystemVisualState()
         )
 
-        assertTrue(glassOnly.useBackdrop)
-        assertFalse(glassOnly.useOpaqueFallback)
-        assertFalse(glassOnly.useBubbleFill)
-        assertFalse(bubblesOnly.useBackdrop)
-        assertTrue(bubblesOnly.useOpaqueFallback)
-        assertTrue(bubblesOnly.useBubbleFill)
+        assertTrue(plan.useBackdrop)
+        assertFalse(plan.useOpaqueFallback)
+        assertEquals(GlassFallbackReason.NONE, plan.fallbackReason)
     }
 
     @Test
-    fun reducedMotionUsesTheConfiguredAutomaticFallback() {
-        val automatic = VisualPreferences.resolve(
-            ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = true),
-            SystemVisualState(reduceMotion = true)
-        )
-        val manual = VisualPreferences.resolve(
-            ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
+    fun reducedMotionDoesNotDisableStaticGlass() {
+        val plan = VisualPreferences.resolve(
+            ThemeSettings(glassAutoDegrade = true),
             SystemVisualState(reduceMotion = true)
         )
 
-        assertFalse(automatic.useBackdrop)
-        assertTrue(automatic.useOpaqueFallback)
-        assertEquals(GlassFallbackReason.REDUCED_MOTION, automatic.fallbackReason)
-        assertTrue(manual.useBackdrop)
-        assertEquals(GlassFallbackReason.NONE, manual.fallbackReason)
+        assertTrue(plan.useBackdrop)
+        assertEquals(GlassFallbackReason.NONE, plan.fallbackReason)
     }
 
     @Test
-    fun reducedTransparencyAndHighContrastAlwaysKeepAnOpaqueSurface() {
+    fun reducedTransparencyAndHighContrastKeepAnOpaqueSurface() {
         listOf(
             SystemVisualState(reduceTransparency = true),
             SystemVisualState(highContrast = true)
         ).forEach { system ->
-            val plan = VisualPreferences.resolve(
-                ThemeSettings(liquidGlassEnabled = true, glassAutoDegrade = false),
-                system
-            )
+            val plan = VisualPreferences.resolve(ThemeSettings(), system)
 
             assertFalse(plan.useBackdrop)
             assertTrue(plan.useOpaqueFallback)
@@ -71,17 +54,13 @@ class VisualPreferencesTest {
     }
 
     @Test
-    fun switchingGlassOffNeverChangesBubblePreference() {
-        val before = VisualPreferences.resolve(
-            ThemeSettings(liquidGlassEnabled = true, bubbleFill = true),
-            SystemVisualState()
-        )
-        val after = VisualPreferences.resolve(
-            ThemeSettings(liquidGlassEnabled = false, bubbleFill = true),
-            SystemVisualState()
-        )
+    fun bubbleFillStaysAnIndependentPreference() {
+        val on = VisualPreferences.resolve(ThemeSettings(bubbleFill = true), SystemVisualState())
+        val off = VisualPreferences.resolve(ThemeSettings(bubbleFill = false), SystemVisualState())
 
-        assertTrue(before.useBubbleFill)
-        assertTrue(after.useBubbleFill)
+        assertTrue(on.useBubbleFill)
+        assertFalse(off.useBubbleFill)
+        assertTrue(on.useBackdrop)
+        assertTrue(off.useBackdrop)
     }
 }

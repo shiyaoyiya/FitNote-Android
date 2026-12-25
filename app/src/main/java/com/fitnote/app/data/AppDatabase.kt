@@ -14,9 +14,10 @@ import androidx.room.RoomDatabase
         PlanSlotEntity::class, BackupRecordEntity::class, TrainingDraftEntity::class,
         RestTimerEntity::class, CategoryEntity::class, SubcategoryEntity::class,
         ActionCategoryEntity::class, ActionSubcategoryEntity::class, TrainingPreferencesEntity::class,
-        StatConfigEntity::class, StatBaselineEntity::class
+        StatConfigEntity::class, StatBaselineEntity::class, PlanImportBackupEntity::class,
+        PlanShareImportEntity::class
     ],
-    version = 4,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,7 +31,10 @@ abstract class AppDatabase : RoomDatabase() {
             ).addMigrations(
                 FitNoteMigrations.MIGRATION_1_2,
                 FitNoteMigrations.MIGRATION_2_3,
-                FitNoteMigrations.MIGRATION_3_4
+                FitNoteMigrations.MIGRATION_3_4,
+                FitNoteMigrations.MIGRATION_4_5,
+                FitNoteMigrations.MIGRATION_5_6,
+                FitNoteMigrations.MIGRATION_6_7
             ).build().also { instance = it }
         }
     }

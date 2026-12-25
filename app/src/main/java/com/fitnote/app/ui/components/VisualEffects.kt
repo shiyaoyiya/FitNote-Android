@@ -29,4 +29,4 @@ val LocalGlassOnGlass = staticCompositionLocalOf { false }
 val LocalBottomContentInset = staticCompositionLocalOf { 0.dp }
 
 /** Height of the floating glass tab bar plus its margins. */
-val GlassTabBarInset: Dp = 109.dp
+val GlassTabBarInset: Dp = 112.dp

@@ -83,6 +83,12 @@ class TrainingCsvService(private val db: AppDatabase) {
                                             .thenBy { it.id }
                                     )
                                     .map { entry ->
+                                        val actionMode = action?.bodyweightMode
+                                            ?.let { raw ->
+                                                runCatching { BodyweightMode.valueOf(raw) }
+                                                    .getOrDefault(BodyweightMode.EXTERNAL)
+                                            }
+                                            ?: BodyweightMode.EXTERNAL
                                         TrainingCsvSet(
                                             stages = stagesByEntry[entry.id].orEmpty()
                                                 .sortedWith(
@@ -91,7 +97,9 @@ class TrainingCsvService(private val db: AppDatabase) {
                                                 )
                                                 .map { stage ->
                                                     TrainingCsvStage(stage.reps, stage.weightKg)
-                                                }
+                                                },
+                                            side = com.fitnote.app.domain.TrainingRules.normalizeSide(entry.side),
+                                            mode = com.fitnote.app.domain.TrainingRules.entryMode(entry.mode, actionMode.name)
                                         )
                                     }
                             )

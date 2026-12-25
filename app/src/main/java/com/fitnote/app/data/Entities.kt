@@ -79,7 +79,11 @@ data class EntryEntity(
     val type: String,
     val isPlaceholder: Boolean = false,
     val createdAt: Long = 0,
-    val updatedAt: Long = 0
+    val updatedAt: Long = 0,
+    /** 单边休息开启时记录的侧别：LEFT / RIGHT；为空表示常规整组或旧记录。 */
+    val side: String? = null,
+    /** 每组自选的自重类模式：BODYWEIGHT / ASSISTED / WEIGHTED；为空时沿用动作库模式。 */
+    val mode: String? = null
 )
 
 @Entity(tableName = "stages")
@@ -169,11 +173,12 @@ data class ActionSubcategoryEntity(
 @Entity(tableName = "training_preferences")
 data class TrainingPreferencesEntity(
     @PrimaryKey val id: Int = 1,
-    val themeMode: String = "system",
+    val themeMode: String = "light",
     @ColumnInfo(defaultValue = "90") val defaultRestSeconds: Int = 90,
     @ColumnInfo(defaultValue = "1") val autoFill: Boolean = true,
     val entryOrder: String = "weightFirst",
     @ColumnInfo(defaultValue = "1") val showTodayEntry: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val showQuickWeightEntry: Boolean = false,
     @ColumnInfo(defaultValue = "1") val glassAutoDegrade: Boolean = true,
     @ColumnInfo(defaultValue = "1") val bubbleFill: Boolean = true,
     @ColumnInfo(defaultValue = "0") val liquidGlassEnabled: Boolean = false,
@@ -183,7 +188,10 @@ data class TrainingPreferencesEntity(
     @ColumnInfo(defaultValue = "1") val autoStartRest: Boolean = true,
     @ColumnInfo(defaultValue = "180") val chestBackLegRestSeconds: Int = 180,
     @ColumnInfo(defaultValue = "120") val shoulderArmRestSeconds: Int = 120,
-    @ColumnInfo(defaultValue = "60") val absRestSeconds: Int = 60
+    @ColumnInfo(defaultValue = "60") val absRestSeconds: Int = 60,
+    @ColumnInfo(defaultValue = "0") val sideRestEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "60") val sideRestSeconds: Int = 60,
+    @ColumnInfo(defaultValue = "'CHIME'") val timerSound: String = "CHIME"
 )
 
 @Entity(tableName = "stat_config")
@@ -227,4 +235,30 @@ data class RestTimerEntity(
     val durationSeconds: Int = 90,
     val label: String = "",
     val running: Boolean = false
+)
+
+/**
+ * 计划分享导入前的整套分化计划备份（单行，每次导入覆盖）。
+ * `planJson` 序列化导入前的 `plans` 行字段；`slotsJson` 序列化两种 mode 的全部槽位。
+ * 恢复时整套还原；导入生成的模板副本不随备份删除。
+ */
+@Entity(tableName = "plan_import_backups")
+data class PlanImportBackupEntity(
+    @PrimaryKey val id: Int = 1,
+    val planJson: String,
+    val slotsJson: String,
+    val createdAt: Long
+)
+
+/**
+ * 本地计划分享导入来源记录：同一份远端计划可被多次导入（每次仍新建模板副本），
+ * 这里保留全部历史，查询时按 serverUrl + remotePlanId 取最新一条用于重复导入提示。
+ */
+@Entity(tableName = "plan_share_imports")
+data class PlanShareImportEntity(
+    @PrimaryKey val id: String,
+    val serverUrl: String,
+    val remotePlanId: Long,
+    val importedAt: Long,
+    val localTemplateIds: String
 )

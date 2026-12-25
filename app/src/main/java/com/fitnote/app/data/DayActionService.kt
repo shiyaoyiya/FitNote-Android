@@ -31,7 +31,7 @@ class DayActionService(private val db: AppDatabase) {
         }
         val position = rows.filter { it.included }.maxOfOrNull { it.position }?.plus(1) ?: 0
         val added = existing?.copy(position = position, included = true)
-            ?: DayActionEntity(date, snapshot.id, action.id, position, targetSets = 0)
+            ?: DayActionEntity(date, snapshot.id, action.id, position, targetSets = 3)
         dao.putDayActions(listOf(added))
         DayActionChangeResult.Applied
     }

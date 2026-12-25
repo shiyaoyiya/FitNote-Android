@@ -60,24 +60,36 @@ class ActionLibraryUiTest {
 
         compose.onNodeWithText("动作").performClick()
         compose.waitUntil(7_000) {
-            compose.onAllNodesWithTag("action-category-$categoryId").fetchSemanticsNodes().isNotEmpty() &&
+            compose.onAllNodesWithTag("action-category-dropdown").fetchSemanticsNodes().isNotEmpty() &&
                 compose.onAllNodesWithText(actionName).fetchSemanticsNodes().isNotEmpty()
         }
+        // 部位筛选已改为搜索框右侧的玻璃下拉选择器：默认显示「全部」，展开菜单后选择自定义部位。
+        compose.onNodeWithTag("action-category-dropdown").assertIsDisplayed()
+        compose.onNodeWithText("全部", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("action-category-dropdown").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("action-category-$categoryId").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("action-category-all").assertIsDisplayed().assertIsSelected()
-        compose.onNodeWithTag("action-category-$categoryId").performScrollTo().assertIsDisplayed().assertIsNotSelected()
+        compose.onNodeWithTag("action-category-$categoryId").assertIsDisplayed().assertIsNotSelected()
         compose.onNodeWithText("$categoryName 2").assertIsDisplayed()
         compose.onNodeWithTag("action-category-$categoryId").performClick()
-        compose.onNodeWithTag("action-category-$categoryId").assertIsSelected()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("action-category-$categoryId").fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodesWithText(subcategoryName).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("action-category-dropdown").assertIsDisplayed()
+        compose.onNodeWithText("$categoryName 2").assertIsDisplayed()
         compose.onNodeWithText(subcategoryName).assertIsDisplayed()
         compose.onNodeWithTag("action-library-action-a:$categoryId").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(generalActionName).assertIsDisplayed()
 
         compose.onNodeWithTag("action-library-search").performTextReplacement(actionName)
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithTag("action-category-all").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("action-library-action-a:$categoryId").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("action-category-all").assertIsSelected()
-        compose.onNodeWithTag("action-category-$categoryId").assertIsNotSelected()
+        // 编辑搜索词会强制回到「全部」。
+        compose.onNodeWithText("全部", substring = true).assertIsDisplayed()
         compose.onNodeWithTag("action-library-action-a:$categoryId").performScrollTo().assertIsDisplayed()
 
         compose.onNodeWithTag("action-library-search").performTextReplacement(categoryName)

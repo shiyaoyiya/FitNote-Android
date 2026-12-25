@@ -86,11 +86,12 @@ class DeviceTrainingCardComparisonTest {
             .assertTextEquals("上次第2组：10×40kg")
 
         addSet(actionId, targetDate.toString(), weight = "50", reps = "9", expectedCount = 1)
-        waitForText("workout-comparison-$actionId-1", "与上次相比：进步 · +50 kg")
+        waitForText("workout-set-summary-$actionId-1", "9×50kg 450")
+        waitForText("workout-comparison-$actionId-1", "+50kg")
         addSet(actionId, targetDate.toString(), weight = "40", reps = "8", expectedCount = 2)
-        waitForText("workout-comparison-$actionId-2", "与上次相比：退步 · -80 kg")
+        waitForText("workout-comparison-$actionId-2", "-80kg")
         addSet(actionId, targetDate.toString(), weight = "45", reps = "8", expectedCount = 3)
-        waitForText("workout-comparison-$actionId-3", "与上次相比：上次无对应组")
+        waitFor { runCatching { compose.onNodeWithTag("workout-comparison-$actionId-3", useUnmergedTree = true).fetchSemanticsNode() }.isFailure }
 
         val current = runBlocking {
             dao.entries().filter { it.date == targetDate.toString() && it.actionId == actionId }
@@ -108,11 +109,11 @@ class DeviceTrainingCardComparisonTest {
         waitFor {
             runBlocking { dao.stages().first { it.entryId == current[0].id }.reps == 8 }
         }
-        waitForText("workout-comparison-$actionId-1", "与上次相比：持平")
+        waitForText("workout-comparison-$actionId-1", "±0kg")
 
         compose.runOnUiThread { vm.deleteEntry(current[1].id) }
         waitFor { runBlocking { dao.entries().none { it.id == current[1].id } } }
-        waitForText("workout-comparison-$actionId-2", "与上次相比：退步 · -40 kg")
+        waitForText("workout-comparison-$actionId-2", "-40kg")
         compose.onNodeWithTag("workout-comparison-$actionId-3", useUnmergedTree = true).assertDoesNotExist()
 
         val newerHistoryDate = targetDate.minusDays(1)
@@ -130,8 +131,8 @@ class DeviceTrainingCardComparisonTest {
         }
         waitForText("workout-last-set-$actionId-1", "上次第1组：5×50kg")
         compose.onNodeWithTag("workout-last-set-$actionId-2").assertDoesNotExist()
-        waitForText("workout-comparison-$actionId-1", "与上次相比：进步 · +150 kg")
-        waitForText("workout-comparison-$actionId-2", "与上次相比：上次无对应组")
+        waitForText("workout-comparison-$actionId-1", "+150kg")
+        waitFor { runCatching { compose.onNodeWithTag("workout-comparison-$actionId-2", useUnmergedTree = true).fetchSemanticsNode() }.isFailure }
     }
 
     private fun addSet(actionId: String, date: String, weight: String, reps: String, expectedCount: Int) {

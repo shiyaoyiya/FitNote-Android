@@ -14,16 +14,43 @@ object TrainingRules {
 
     fun stageTotal(reps: Int, weightKg: Double, mode: BodyweightMode, unilateral: Boolean): Double {
         if (reps <= 0) return 0.0
-        val raw = when (mode) {
-            BodyweightMode.ASSISTED -> -weightKg
-            else -> weightKg
-        } * reps
-        return raw * if (unilateral) 2 else 1
+        // 自重没有外部负重；辅助组不计入 kg 容量（改用总次数 / 平均辅助衡量），
+        // 只有常规负重与负重自重的附加重量产生容量。
+        val loadKg = when (mode) {
+            BodyweightMode.BODYWEIGHT, BodyweightMode.ASSISTED -> return 0.0
+            BodyweightMode.EXTERNAL, BodyweightMode.WEIGHTED -> weightKg
+        }
+        return loadKg * reps * if (unilateral) 2 else 1
+    }
+
+    fun entryMode(entryMode: String?, actionMode: String?): BodyweightMode {
+        entryMode?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { BodyweightMode.valueOf(raw) }.getOrNull()?.let { return it }
+        }
+        return runCatching { BodyweightMode.valueOf(actionMode.orEmpty()) }.getOrDefault(BodyweightMode.EXTERNAL)
+    }
+
+    fun normalizeSide(raw: String?): String? = when (raw?.trim()?.uppercase()) {
+        SetSide.LEFT.key -> SetSide.LEFT.key
+        SetSide.RIGHT.key -> SetSide.RIGHT.key
+        else -> null
     }
 
     fun entryTotal(entry: Entry, mode: BodyweightMode, unilateral: Boolean): Double {
         if (entry.isPlaceholder) return 0.0
-        return entry.stages.sumOf { stageTotal(it.reps, it.weightKg, mode, unilateral) }
+        // 单边休息开启后左右各记一条，每条只按自己这一侧实算一次，不再额外乘 2；
+        // 旧的无侧别记录继续按原来的单侧 ×2 规则。
+        val effectiveMode = entry.mode ?: mode
+        val effectiveUnilateral = unilateral && entry.side == null
+        return entry.stages.sumOf { stageTotal(it.reps, it.weightKg, effectiveMode, effectiveUnilateral) }
+    }
+
+    /** 统计有效组数：无侧别记录每条算 1 组；带侧别记录按左右配成完整组（左右各一次 = 1 组）。 */
+    fun recordedSetCount(sides: List<String?>): Int {
+        val normal = sides.count { normalizeSide(it) == null }
+        val left = sides.count { normalizeSide(it) == SetSide.LEFT.key }
+        val right = sides.count { normalizeSide(it) == SetSide.RIGHT.key }
+        return normal + minOf(left, right)
     }
 
     fun estimatedOneRm(weightKg: Double, reps: Int): Double =

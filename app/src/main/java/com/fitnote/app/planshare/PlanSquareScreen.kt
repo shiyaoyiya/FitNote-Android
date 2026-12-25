@@ -1,0 +1,457 @@
+package com.fitnote.app.planshare
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.account.AccountUiState
+import com.fitnote.app.account.SessionState
+import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.GlassDropdownOption
+import com.fitnote.app.ui.components.GlassPanel
+import com.fitnote.app.ui.components.GlassSearchField
+import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.ResetListOnTabEnter
+import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.StaggerEnterItem
+import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.TopChromeState
+import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.colorFromHex
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+
+@Composable
+fun PlanSquareRoute(
+    accountState: AccountUiState,
+    onManageSharing: () -> Unit,
+    onLogin: () -> Unit,
+    embedded: Boolean = false,
+    selectedTab: Int = 2,
+    onSelectTab: (Int) -> Unit = {},
+    header: @Composable () -> Unit = {},
+    contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
+    chromeState: TopChromeState = rememberTopChromeState(),
+    vm: PlanSquareViewModel = viewModel()
+) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(accountState.serverUrl, accountState.session) {
+        vm.bindAccount(accountState.serverUrl, accountState.session)
+    }
+    LaunchedEffect(vm) { vm.onSquareShown() }
+    PlanSquareScreen(
+        state = state,
+        signedIn = accountState.session is SessionState.Authenticated,
+        onManageSharing = onManageSharing,
+        onLogin = onLogin,
+        onSearch = vm::search,
+        onSelectTag = vm::selectTag,
+        onRefresh = vm::refresh,
+        onLoadMore = vm::loadMore,
+        onRetryTags = vm::retryTags,
+        onOpenDetail = vm::openDetail,
+        onRetryDetail = vm::retryDetail,
+        onCloseDetail = vm::closeDetail,
+        onRequestImport = vm::requestImport,
+        onConfirmImport = vm::confirmImport,
+        onCancelImport = vm::cancelImport,
+        onDismissImportMessage = vm::clearImportMessage,
+        embedded = embedded,
+        selectedTab = selectedTab,
+        onSelectTab = onSelectTab,
+        header = header,
+        contentBackdrop = contentBackdrop,
+        chromeState = chromeState
+    )
+}
+
+@Composable
+fun PlanSquareScreen(
+    state: PlanSquareUiState,
+    signedIn: Boolean,
+    onManageSharing: () -> Unit,
+    onLogin: () -> Unit,
+    onSearch: (String) -> Unit,
+    onSelectTag: (Long?) -> Unit,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onRetryTags: () -> Unit,
+    onOpenDetail: (Long) -> Unit,
+    onRetryDetail: () -> Unit,
+    onCloseDetail: () -> Unit,
+    onRequestImport: () -> Unit,
+    onConfirmImport: () -> Unit,
+    onCancelImport: () -> Unit,
+    // 导入完成提示弹窗「好的」：只关提示本身（不能复用 cancelImport，它清的是 importPreview）
+    onDismissImportMessage: () -> Unit,
+    embedded: Boolean = false,
+    selectedTab: Int = 2,
+    onSelectTab: (Int) -> Unit = {},
+    header: @Composable () -> Unit = {},
+    contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
+    chromeState: TopChromeState = rememberTopChromeState()
+) {
+    val focusManager = LocalFocusManager.current
+    var searchInput by rememberSaveable { mutableStateOf(state.query.keyword) }
+    LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
+    // 详情/导入确认/导入完成弹窗打开时，系统返回键先关弹窗而不是退出页面（与模板广场一致）。
+    BackHandler(enabled = state.importPreview != null || state.importMessage != null || state.detail != null) {
+        when {
+            state.importPreview != null -> onCancelImport()
+            state.importMessage != null -> onDismissImportMessage()
+            state.detail != null -> onCloseDetail()
+        }
+    }
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val ambient = LocalSurfaceBackdrop.current
+    val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
+    val headerHeight = chromeState.chromeHeight()
+    val bottomInset = LocalBottomContentInset.current
+    val listState: LazyListState = rememberLazyListState()
+    ResetListOnTabEnter(listState)
+    val overscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val enterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(enterGate)
+    LaunchedEffect(enterGate, state.plans.isNotEmpty()) {
+        if (state.plans.isEmpty()) return@LaunchedEffect
+        snapshotFlow { enterGate.epoch }.collect {
+            withFrameNanos { }
+            enterGate.close()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().testTag("plan-square-screen")) {
+        // 滚动内容录进 backdrop：顶栏的渐变模糊与玻璃控件采样的是列表滚到下面的真实内容
+        // （与模板广场一致，卡片滑到顶栏下方会被真正模糊折射）。
+        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().testTag("plan-square-list"),
+                contentPadding = PaddingValues(
+                    start = 14.dp, end = 14.dp,
+                    top = headerHeight + 8.dp,
+                    bottom = bottomInset + 86.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                overscrollEffect = overscrollEffect
+            ) {
+                when {
+                    state.loading && state.plans.isEmpty() -> item("plan-loading") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator()
+                            Text(if (state.isSearching) "正在搜索计划…" else "正在加载计划广场…")
+                        }
+                    }
+
+                    state.plans.isEmpty() && state.loadError == null -> item("plan-empty") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                if (state.isSearching || state.query.tagId != null) "没有找到匹配的计划"
+                                else "计划广场暂无已上架计划",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text("可尝试更短的关键词，或稍后刷新。", color = colors.onSurfaceVariant)
+                        }
+                    }
+
+                    else -> itemsIndexed(state.plans, key = { _, plan -> plan.id }) { index, plan ->
+                        val playEnter = remember(enterGate, plan.id) { enterGate.takeForComposition() }
+                        StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = enterGate) {
+                            PlanSquareCard(plan) { onOpenDetail(plan.id) }
+                        }
+                    }
+                }
+
+                state.loadError?.let { error ->
+                    if (state.fromCache) {
+                        item("plan-cache-banner") {
+                            Column(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("当前显示离线缓存，不是实时计划", fontWeight = FontWeight.SemiBold)
+                                Text(error, color = colors.onSurfaceVariant)
+                                LiquidGlassButton("重试刷新", onClick = onRefresh, compact = true)
+                            }
+                        }
+                    } else if (state.plans.isEmpty()) {
+                        item("plan-error-banner") {
+                            Column(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("计划广场加载失败", fontWeight = FontWeight.SemiBold)
+                                Text(error, color = colors.onSurfaceVariant)
+                                LiquidGlassButton("重试", onClick = onRefresh, compact = true)
+                            }
+                        }
+                    }
+                }
+
+                if (state.loadMoreError != null) {
+                    item("plan-more-error") {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(state.loadMoreError, Modifier.weight(1f), color = colors.onSurfaceVariant)
+                            LiquidGlassButton("重试", onClick = onLoadMore, compact = true)
+                        }
+                    }
+                } else if (state.loadingMore) {
+                    item("plan-more-loading") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(Modifier.heightIn(min = 22.dp, max = 22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在加载更多计划…")
+                        }
+                    }
+                } else if (state.hasMore) {
+                    item("plan-more") {
+                        LiquidGlassButton("加载更多", onClick = onLoadMore, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
+        // 顶栏背后的渐变模糊层：从屏幕最顶端（含状态栏）向下渐清晰。
+        ProgressiveBlurFade(
+            backdrop = combined,
+            tint = colors.background,
+            tintIntensity = if (dark) 0.78f else 0.58f,
+            fromTop = true,
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 34.dp)
+        )
+
+        // 顶部悬浮栏：全局标题栏（内嵌时）+ 分段标签 + 标签下拉/我的分享 + 搜索框。
+        // 与模板广场一样固定悬浮在状态栏下方，不随列表滚走，也不会被状态栏/挖孔遮挡。
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
+                if (embedded) header()
+                GlassSegmentedTabs(
+                    options = listOf("本地模板", "模板广场", "计划广场"),
+                    selectedIndex = selectedTab,
+                    onSelect = onSelectTab,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    testTagPrefix = "plan-tab"
+                )
+                // 顶部唯一功能行：标签下拉 | 搜索框 | 我的分享（三者同一行，与模板广场「标签下拉 + 搜索框」同高 44dp）。
+                // 标签下拉固定宽度（长标签名在胶囊内省略），搜索框吃掉剩余宽度，「我的分享」按内容定宽；
+                // 窄屏 / 长标签下都不溢出、不换行。
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassDropdown(
+                        label = "标签：",
+                        selectedLabel = state.tags.firstOrNull { it.id == state.query.tagId }?.name
+                            ?: "全部",
+                        selectedValue = state.query.tagId?.toString() ?: "all",
+                        options = buildList {
+                            add(GlassDropdownOption("all", "全部", testTag = "plan-tag-all"))
+                            state.tags.forEach {
+                                add(GlassDropdownOption(it.id.toString(), it.name, testTag = "plan-tag-${it.id}"))
+                            }
+                        },
+                        onSelect = { value ->
+                            onSelectTag(value.takeIf { it != "all" }?.toLongOrNull())
+                        },
+                        modifier = Modifier.width(112.dp).testTag("plan-tag-dropdown"),
+                        menuTestTag = "plan-tag-menu",
+                        triggerHeight = 44.dp
+                    )
+                    GlassSearchField(
+                        value = searchInput,
+                        onValueChange = { searchInput = it },
+                        placeholder = "搜索计划名称",
+                        onSearch = {
+                            focusManager.clearFocus()
+                            onSearch(searchInput)
+                        },
+                        showClear = searchInput.isNotEmpty(),
+                        onClear = {
+                            searchInput = ""
+                            focusManager.clearFocus()
+                            onSearch("")
+                        },
+                        modifier = Modifier.weight(1f),
+                        inputModifier = Modifier.testTag("plan-search-input"),
+                        clearTestTag = "plan-search-clear",
+                        height = 44.dp
+                    )
+                    LiquidGlassButton(
+                        text = "我的分享",
+                        onClick = onManageSharing,
+                        compact = true,
+                        modifier = Modifier.height(44.dp).testTag("plan-manage-sharing")
+                    )
+                }
+                if (state.tagsError != null) {
+                    Text(
+                        state.tagsError,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        // GlassDialogHost 只承载一个模态弹窗：优先级 导入确认 > 导入完成提示 > 计划详情。
+        // 导入确认/完成弹窗关掉后，计划详情弹窗会重新进入组合并重新注册，形成 详情 → 确认 → 完成 → 详情 的回退链。
+        val importPreview = state.importPreview
+        val importMessage = state.importMessage
+        when {
+            importPreview != null -> PlanImportDialog(
+                state = state,
+                onConfirm = onConfirmImport,
+                onCancel = onCancelImport
+            )
+
+            importMessage != null -> PlanImportMessageDialog(
+                message = importMessage,
+                onDismiss = onDismissImportMessage
+            )
+
+            else -> state.detail?.let { detail ->
+                PlanDetailDialog(
+                    detail = detail,
+                    importing = state.importing,
+                    importError = state.importError,
+                    signedIn = signedIn,
+                    onClose = onCloseDetail,
+                    onRetry = onRetryDetail,
+                    onLogin = onLogin,
+                    onRequestImport = onRequestImport
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanSquareCard(plan: PlanSummary, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    GlassPanel(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag("plan-square-item-${plan.id}")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(12.dp)
+                    .background(colorFromHex(plan.coverColor, Color(0xFF378BFF)), RoundedCornerShape(6.dp))
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                plan.name,
+                Modifier.weight(1f),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(plan.modeLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        if (plan.description.isNotBlank()) {
+            Text(
+                plan.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(plan.authorLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        PlanStrip(plan.dayStrip)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("动作 ${plan.actionCount} · 组数 ${plan.totalSets}", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.weight(1f))
+            Text("下载 ${plan.downloadCount}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+fun PlanStrip(strip: List<PlanStripDay>, highlightDays: Set<Int> = emptySet()) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        strip.forEach { day ->
+            val highlighted = day.day in highlightDays
+            val color = if (day.kind == SnapshotDay.KIND_TRAINING) {
+                colorFromHex(day.color ?: "", Color(0xFF378BFF))
+            } else Color(0xFF8A8F98)
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(10.dp)
+                    .background(color, RoundedCornerShape(3.dp))
+                    .then(
+                        if (highlighted) {
+                            Modifier.border(1.dp, Color(0xFFE56388), RoundedCornerShape(3.dp))
+                        } else Modifier
+                    )
+            )
+        }
+    }
+}

@@ -1,0 +1,308 @@
+"""构建 debug 包并发布到官方服务器，供应用内「检查更新」自测。
+
+做四件事：
+  1. 运行 :app:assembleDebug（可 --skip-build 跳过）
+  2. 把 APK 上传到服务器 /opt/fitnote/update/fitnote-debug-<versionName>.apk
+  3. 用实际 versionCode / versionName / sizeBytes / sha256 生成 update.json 并上传
+  4. 从公网回读清单与 APK 校验，并在真机 46edb721 在线时 adb install -r；
+     安装成功后自动执行 ART 全量 AOT 编译（speed），否则侧载新包会退回 verify，全程解释/JIT 执行
+
+用法（本机）：
+  & D:\\家政系统\\housekeeping-system\\.venv\\Scripts\\python.exe D:\\FitNote\\scripts\\publish_debug_update.py
+  ... --skip-build --notes "自定义更新说明"
+  ... --bump            # 发布前自动把 versionCode +1、versionName 末段 +1（改完代码发布时建议带上）
+  ... --no-adb          # 不装手机
+  ... --force           # 清单 force=true
+  ... --min-version-code 1
+
+服务器 SSH 密码从环境变量 FITNOTE_SSH_PW 读取，没有则回退到
+D:\\家政系统\\.deploy_credentials.json（与家政系统共用同一台服务器凭据）。
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+import paramiko
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APK = os.path.join(REPO, "app", "build", "outputs", "apk", "debug", "app-debug.apk")
+PERF_APK = os.path.join(REPO, "app", "build", "outputs", "apk", "perf", "app-perf.apk")
+GRADLE_FILE = os.path.join(REPO, "app", "build.gradle.kts")
+CRED_FILE = r"D:\家政系统\.deploy_credentials.json"
+ADB = r"D:\SDK\platform-tools\adb.exe"
+PHONE = "46edb721"
+DEBUG_PKG = "com.fitnote.app.debug"
+PERF_PKG = "com.fitnote.app.perf"
+PUBLIC_BASE = "http://47.106.64.79:5303/fitnote"
+REMOTE_DIR = "/opt/fitnote/update"
+DEFAULT_NOTES = "调试包在线更新：1. 悬浮窗玻璃更通透，基础样式间距减半 2. debug 包支持检查更新（同版本可更新） 3. 下载后校验 sha256 与包名"
+
+
+def load_cred():
+    pw = os.environ.get("FITNOTE_SSH_PW", "")
+    host, port, user = "47.106.64.79", 22, "root"
+    if os.path.exists(CRED_FILE):
+        c = json.load(open(CRED_FILE, "r", encoding="utf-8"))
+        host = c.get("host", host)
+        port = int(c.get("port", port))
+        user = c.get("username", user)
+        pw = pw or c.get("password", "")
+    if not pw:
+        sys.exit("缺少服务器密码（FITNOTE_SSH_PW 或 .deploy_credentials.json）")
+    return host, port, user, pw
+
+
+def ssh_connect(cred):
+    c = paramiko.SSHClient()
+    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    c.connect(*cred[:3], password=cred[3], timeout=25, banner_timeout=25,
+              auth_timeout=25, allow_agent=False, look_for_keys=False)
+    return c
+
+
+def ssh_run(cred, cmd, timeout=180):
+    c = ssh_connect(cred)
+    try:
+        _in, out, err = c.exec_command(cmd, timeout=timeout)
+        o = out.read().decode("utf-8", "replace")
+        e = err.read().decode("utf-8", "replace")
+        return out.channel.recv_exit_status(), o, e
+    finally:
+        c.close()
+
+
+def upload(cred, local, remote, chunk=120000):
+    # 优先 SFTP；该服务器若拒绝 sftp 子系统则退回 base64 分块追加
+    try:
+        c = ssh_connect(cred)
+        try:
+            sftp = c.open_sftp()
+            sftp.put(local, remote)
+            sftp.close()
+            return "sftp"
+        finally:
+            c.close()
+    except Exception:
+        pass
+    b64 = base64.b64encode(open(local, "rb").read()).decode("ascii")
+    first = True
+    total = (len(b64) + chunk - 1) // chunk
+    for i in range(0, len(b64), chunk):
+        part = b64[i:i + chunk]
+        redir = ">" if first else ">>"
+        c = ssh_connect(cred)
+        try:
+            cmd = "base64 -d %s %s <<'EOF'\n%s\nEOF" % (redir, remote, part)
+            _in, out, err = c.exec_command(cmd, timeout=180)
+            out.read()
+            e = err.read().decode("utf-8", "replace")
+            st = out.channel.recv_exit_status()
+            if st != 0:
+                sys.exit("上传分块失败: %s" % e)
+        finally:
+            c.close()
+        first = False
+        if (i // chunk) % 10 == 0:
+            print("  上传中 %d/%d" % (i // chunk + 1, total), flush=True)
+    return "base64"
+
+
+def read_version():
+    text = open(GRADLE_FILE, "r", encoding="utf-8").read()
+    vc = re.search(r"versionCode\s*=\s*(\d+)", text)
+    vn = re.search(r'versionName\s*=\s*"([^"]+)"', text)
+    if not vc or not vn:
+        sys.exit("无法从 app/build.gradle.kts 读取 versionCode/versionName")
+    return int(vc.group(1)), vn.group(1)
+
+
+def bump_version():
+    """versionCode +1，versionName 末段 +1（如 1.1.0 -> 1.1.1），确保每次发布都是可区分的新版本。"""
+    text = open(GRADLE_FILE, "r", encoding="utf-8").read()
+    vc = re.search(r"versionCode\s*=\s*(\d+)", text)
+    vn = re.search(r'versionName\s*=\s*"(\d+)\.(\d+)\.(\d+)"', text)
+    if not vc or not vn:
+        sys.exit("无法自动递增版本号：请检查 app/build.gradle.kts 的 versionCode/versionName 格式")
+    new_vc = int(vc.group(1)) + 1
+    new_vn = "%s.%s.%d" % (vn.group(1), vn.group(2), int(vn.group(3)) + 1)
+    text = re.sub(r"versionCode\s*=\s*\d+", "versionCode = %d" % new_vc, text, count=1)
+    text = re.sub(r'versionName\s*=\s*"[^"]+"', 'versionName = "%s"' % new_vn, text, count=1)
+    open(GRADLE_FILE, "w", encoding="utf-8").write(text)
+    print("== 版本号递增 -> versionCode %d / versionName %s" % (new_vc, new_vn))
+
+
+def build():
+    print("== 构建 :app:assembleDebug", flush=True)
+    r = subprocess.run(["cmd", "/c", "gradlew.bat", ":app:assembleDebug", "--console=plain", "-q"],
+                       cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        print(r.stdout[-3000:])
+        print(r.stderr[-3000:])
+        sys.exit("构建失败（exit=%d）" % r.returncode)
+
+
+def build_perf():
+    print("== 构建 :app:assemblePerf（R8 + release Compose，包名 .perf）", flush=True)
+    r = subprocess.run(["cmd", "/c", "gradlew.bat", ":app:assemblePerf", "--console=plain", "-q"],
+                       cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        print(r.stdout[-3000:])
+        print(r.stderr[-3000:])
+        sys.exit("perf 构建失败（exit=%d）" % r.returncode)
+
+
+def http_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, resp.headers, resp.read()
+
+
+def adb_install(apk, pkg=DEBUG_PKG):
+    if not os.path.exists(ADB):
+        print("未找到 adb，跳过真机安装")
+        return
+    out = subprocess.run([ADB, "devices"], capture_output=True, text=True).stdout
+    if PHONE not in out:
+        print("真机 %s 未连接，跳过安装（连上后再跑一次 --skip-build 即可）" % PHONE)
+        return
+    r = subprocess.run([ADB, "-s", PHONE, "install", "-r", apk], capture_output=True, text=True)
+    msg = (r.stdout + r.stderr).strip()
+    print("真机安装:", msg)
+    if r.returncode != 0 or "Success" not in msg:
+        print("安装未成功，跳过 AOT 编译")
+        return
+    adb_aot_compile(pkg)
+
+
+def adb_aot_compile(pkg=DEBUG_PKG):
+    """重装会把旧 odex 作废、退回 verify（解释+JIT）；装完立刻做一次全量 speed AOT，测帧才不受运行模式拖累。"""
+    print("== 真机 AOT 编译（speed）: %s" % pkg, flush=True)
+    t0 = time.time()
+    try:
+        c = subprocess.run(
+            [ADB, "-s", PHONE, "shell", "cmd", "package", "compile", "-m", "speed", "-f", pkg],
+            capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        print("  警告：AOT 编译超时（>300s），包已安装但本次仍是 verify")
+        return
+    out = (c.stdout + c.stderr).strip()
+    print("  编译结果: %s（%.1fs）" % (out or "exit=%d" % c.returncode, time.time() - t0))
+    try:
+        d = subprocess.run([ADB, "-s", PHONE, "shell", "pm", "art", "dump", pkg],
+                           capture_output=True, text=True, timeout=30)
+        m = re.search(r"\[status=([^\]]+)\]", d.stdout + d.stderr)
+        status = m.group(1) if m else "unknown"
+    except Exception as ex:
+        status = "unknown(%s)" % ex
+    if status == "speed":
+        print("  已确认 ART 状态: status=speed")
+    else:
+        print("  警告：AOT 后 ART 状态为 %s（预期 speed），部分代码可能仍走解释/JIT" % status)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--no-adb", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--min-version-code", type=int, default=1)
+    ap.add_argument("--notes", default=DEFAULT_NOTES)
+    ap.add_argument("--bump", action="store_true", help="发布前自动递增 versionCode 与 versionName 末段")
+    ap.add_argument("--perf", action="store_true",
+                    help="只构建 perf 性能包（R8+release Compose，包名 com.fitnote.app.perf）并装真机测帧，不上传更新")
+    args = ap.parse_args()
+
+    if args.perf:
+        if args.bump:
+            bump_version()
+        if not args.skip_build:
+            build_perf()
+        if not os.path.exists(PERF_APK):
+            sys.exit("找不到 perf APK: %s" % PERF_APK)
+        version_code, version_name = read_version()
+        print("== perf 包 v%s (versionCode %s)  %d 字节" % (version_name, version_code, os.path.getsize(PERF_APK)))
+        if not args.no_adb:
+            adb_install(PERF_APK, PERF_PKG)
+        print("== 完成：perf 包已就绪（包名 %s，可与正式版/debug 包共存）" % PERF_PKG)
+        return
+
+    cred = load_cred()
+    if args.bump:
+        bump_version()
+    if not args.skip_build:
+        build()
+    if not os.path.exists(APK):
+        sys.exit("找不到 APK: %s" % APK)
+    version_code, version_name = read_version()
+    size = os.path.getsize(APK)
+    sha = hashlib.sha256(open(APK, "rb").read()).hexdigest()
+    fname = "fitnote-debug-%s.apk" % version_name
+    apk_url = "%s/%s" % (PUBLIC_BASE, fname)
+    manifest = {
+        "versionCode": version_code,
+        "versionName": version_name,
+        "apkUrl": apk_url,
+        "sizeBytes": size,
+        "sha256": sha,
+        "force": bool(args.force),
+        "minVersionCode": args.min_version_code,
+        "notes": args.notes,
+    }
+    mjson = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    print("== 版本 v%s (versionCode %s)  %d 字节  sha256=%s" % (version_name, version_code, size, sha))
+
+    st, o, e = ssh_run(cred, "mkdir -p %s && ls -la %s" % (REMOTE_DIR, REMOTE_DIR))
+    if st != 0:
+        sys.exit("SSH 失败: %s" % e)
+
+    print("== 上传 APK -> %s/%s (%s)" % (REMOTE_DIR, fname, apk_url), flush=True)
+    mode = upload(cred, APK, "%s/%s" % (REMOTE_DIR, fname))
+    print("  已上传（通道: %s）" % mode)
+
+    # 清单走 base64 写入，避免引号/中文转义问题
+    m64 = base64.b64encode(mjson.encode("utf-8")).decode("ascii")
+    st, o, e = ssh_run(cred, "echo '%s' | base64 -d > %s/update.json && chmod 644 %s/update.json && sha256sum %s/%s && stat -c '%%s' %s/%s" % (
+        m64, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, fname, REMOTE_DIR, fname))
+    if st != 0:
+        sys.exit("写清单失败: %s" % e)
+    lines = [l.strip() for l in o.strip().splitlines() if l.strip()]
+    remote_sha = lines[0].split()[0] if lines else ""
+    remote_size = lines[1] if len(lines) > 1 else ""
+    if remote_sha != sha or remote_size != str(size):
+        sys.exit("服务器文件校验不一致: remote=%s/%s local=%s/%s" % (remote_sha, remote_size, sha, size))
+    print("== 服务器文件 sha256/大小 一致")
+
+    # 公网回读
+    ok = False
+    for _ in range(5):
+        try:
+            s, h, body = http_get("%s/update.json?t=%d" % (PUBLIC_BASE, int(time.time())))
+            got = json.loads(body.decode("utf-8"))
+            if s == 200 and got.get("sha256") == sha and "json" in (h.get("Content-Type") or ""):
+                ok = True
+                break
+        except Exception as ex:
+            last = ex
+        time.sleep(1.5)
+    if not ok:
+        sys.exit("公网回读 update.json 未通过校验")
+    s, h, _ = http_get("%s?t=%d" % (apk_url, int(time.time())), timeout=30)
+    print("== 公网校验通过: update.json 200 application/json; APK HTTP %s, Content-Length=%s, Cache-Control=%s" % (
+        s, h.get("Content-Length"), h.get("Cache-Control")))
+
+    if not args.no_adb:
+        adb_install(APK)
+
+    print("== 完成：真机打开「更多 → 检查更新」即可看到 v%s" % version_name)
+
+
+if __name__ == "__main__":
+    main()

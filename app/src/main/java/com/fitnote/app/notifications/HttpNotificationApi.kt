@@ -36,7 +36,7 @@ class HttpNotificationApi(
         val response = envelope(
             method = "GET",
             url = "${serverUrl.trimEnd('/')}/api/notification/list" +
-                "?page=$safePage&size=$safeSize&includeAnnouncements=true",
+                "?page=$safePage&size=$safeSize&includeAnnouncements=false",
             accessToken = accessToken,
             timeoutMillis = timeoutMillis
         )
@@ -67,7 +67,8 @@ class HttpNotificationApi(
                 val announcements = data.nonNegativeNumber("announcementUnread") ?: 0L
                 val notifications = data.nonNegativeNumber("notificationUnread")
                     ?: (total - announcements).coerceAtLeast(0L)
-                ApiResult.Success(NotificationUnreadCounts(total, announcements, notifications))
+                // 系统公告已移除，只统计普通通知的未读数。
+                ApiResult.Success(NotificationUnreadCounts(notifications))
             }
         }
     }
@@ -91,7 +92,7 @@ class HttpNotificationApi(
         accessToken: String,
         timeoutMillis: Int
     ): ApiResult<Unit> = mutation(
-        "${serverUrl.trimEnd('/')}/api/notification/read-all?includeAnnouncements=true",
+        "${serverUrl.trimEnd('/')}/api/notification/read-all?includeAnnouncements=false",
         accessToken,
         timeoutMillis
     )

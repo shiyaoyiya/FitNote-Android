@@ -38,6 +38,7 @@ import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 @Composable
 fun FeedbackRoute(
@@ -100,10 +101,12 @@ fun FeedbackScreen(
         }
     }
 
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("feedback-screen"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        overscrollEffect = pageOverscrollEffect
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

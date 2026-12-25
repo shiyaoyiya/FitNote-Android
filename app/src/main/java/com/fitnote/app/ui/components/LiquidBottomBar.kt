@@ -1,104 +1,96 @@
 package com.fitnote.app.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.paint
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastCoerceIn
+import androidx.compose.ui.util.fastRoundToInt
+import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.BackdropEffectScope
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import com.kyant.shapes.Capsule
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.sign
 
-data class LiquidTab(val target: String, val label: String)
-
-private val BarShape = RoundedCornerShape(percent = 50)
-private val PillShape = RoundedCornerShape(percent = 50)
-
-// Brighter, tighter rim light than Highlight.Default to lean toward the iOS 26 lens look.
-private fun glassHighlight() = Highlight(
-    width = 0.75.dp,
-    blurRadius = 0.375.dp,
-    alpha = 1f,
-    style = HighlightStyle.Default(
-        color = Color.White.copy(alpha = 0.55f),
-        angle = 45f,
-        falloff = 1.2f
-    )
-)
-
-private fun pillHighlight(progress: Float): Highlight = Highlight(
-    width = (0.5f + 0.5f * progress).dp,
-    blurRadius = (0.25f + 0.25f * progress).dp,
-    alpha = progress.coerceIn(0f, 1f),
-    style = HighlightStyle.Default(
-        color = Color.White.copy(alpha = 0.75f),
-        angle = 45f,
-        falloff = 1.15f
-    )
-)
+data class LiquidTab(val target: String, val label: String, val iconRes: Int? = null)
 
 /**
- * Liquid bottom tab bar modelled on the Kyant0/AndroidLiquidGlass catalog `LiquidBottomTabs`:
- * - outer capsule: vibrancy -> blur(8dp) -> lens(24dp, 24dp), Default highlight, shadow, inner shadow
- * - press whole-bar "expanding" spring: scale to (width + 16dp) / width inside layerBlock so the
- *   sampled backdrop is not scaled
- * - active pill: its own clear-glass lens (10dp, 14dp) with chromatic aberration, sliding between
- *   tabs with a damped spring, stretching with distance while dragging
- * - drag horizontally across the bar to scrub the pill and release to snap to the nearest tab
+ * 底部导航栏 — 内部实现按 Kyant0 Backdrop Catalog 的 `LiquidBottomTabs` / `LiquidBottomTab` 原样搬运：
+ * - 玻璃底板：capsule、vibrancy + blur 8dp + lens(24dp, 24dp)，容器色保持 Catalog 的 #FAFAFA 40% / #121212 40%；
+ * - 按压整条缩放 1 + 16dp/宽度、选中药丸按压 78/56 放大、拖动跟手高光、横向拖动切 tab 时整条反向偏移；
+ * - 药丸折射出选中 tab 的图标与文字，强调色换成 FitNote 主题主色（MaterialTheme.colorScheme.primary）；
+ * - tab 内容为 28dp 图标 + 12sp 文案。玻璃不可用 / 关闭背景采样时回落到不透明胶囊样式。
+ *
+ * 性能说明：三层玻璃画面放在独立的 [BottomBarGlass] 子组合里，并且它收到的所有参数都是
+ * remember 下来的同一实例。切换 tab 时 selectedIndex 变化只会重组外层壳，子组合被跳过，
+ * 不会重建 drawBackdrop 的 ModifierNode（backdrop 库里的 ShapeProvider 没有 equals，
+ * 每次重建都会让 DrawBackdropElement 判定参数变化、重新创建整条 RenderEffect 链并作废绘制缓存，
+ * 这正是之前每次点底栏都掉好几帧的原因）。
  */
 @Composable
 fun LiquidBottomBar(
@@ -110,308 +102,527 @@ fun LiquidBottomBar(
     pillEnabled: Boolean = true,
     useBackdrop: Boolean = true,
     fallbackTint: Color = MaterialTheme.colorScheme.surface,
-    dark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    dark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+    /**
+     * 可选：外部驱动的药丸位置（小数下标，如 0.4 表示在 0 号与 1 号之间 40%）。
+     * 传入非空 State 的页面（FitNoteRoot）在顶部五页轻推期间会把药丸位置与页面滑动进度绑定，
+     * 保证药丸与画面同速同步到达；值为 null 时照旧走内部弹簧/拖拽动画。
+     */
+    pillPositionOverride: State<Float?>? = null
 ) {
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val pillPos = remember { Animatable(selectedIndex.toFloat()) }
-    val movingSignal = remember { mutableStateOf(false) }
-    val skipNextSelectionAnim = remember { mutableStateOf(false) }
-    // 0f = settled flat highlight, 1f = liquid tall pill while moving.
-    val liquidMorph by animateFloatAsState(
-        targetValue = if (movingSignal.value) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f),
-        label = "pillLiquidMorph"
-    )
-    var tabWidthPx by remember { mutableFloatStateOf(0f) }
-    // Gesture handlers are long-lived pointerInput closures; always read the latest selection/callback.
-    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
-    val latestOnSelect by rememberUpdatedState(onSelect)
-    val settleSpec = remember { spring(dampingRatio = 0.72f, stiffness = 300f, visibilityThreshold = 0.001f) }
+    if (!useBackdrop || tabs.isEmpty()) {
+        OpaqueBottomBar(tabs, selectedIndex, onSelect, modifier, fallbackTint, dark)
+        return
+    }
 
-    // Tap / navigation selection: distance-scaled tween instead of a spring, so long hops don't
-    // peak faster and the liquid morph stays on screen long enough to read.
-    LaunchedEffect(selectedIndex) {
-        if (skipNextSelectionAnim.value) {
-            skipNextSelectionAnim.value = false
-            return@LaunchedEffect
+    val isLightTheme = !dark
+    val accentColor = MaterialTheme.colorScheme.primary
+    val containerColor =
+        if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
+        else Color(0xFF121212).copy(0.4f)
+    val contentColor = if (isLightTheme) Color.Black else Color.White
+
+    val tabsCount = tabs.size
+    val tabsBackdrop = rememberLayerBackdrop()
+    val pillBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
+    val accentFilter = remember(accentColor) { ColorFilter.tint(accentColor) }
+
+    BoxWithConstraints(
+        modifier,
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val density = LocalDensity.current
+        val tabWidth = with(density) {
+            (constraints.maxWidth.toFloat() - 8.dp.toPx()) / tabsCount
         }
-        val target = selectedIndex.toFloat()
-        val distance = abs(target - pillPos.value)
-        if (distance > 0.001f) {
-            movingSignal.value = true
-            try {
-                val durationMs = (420 + 140 * distance).toInt().coerceAtMost(900)
-                pillPos.animateTo(
-                    target,
-                    tween(
-                        durationMillis = durationMs,
-                        easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
-                    )
-                )
-            } finally {
-                movingSignal.value = false
+
+        val offsetAnimation = remember { Animatable(0f) }
+        val panelOffsetState = remember(density) {
+            derivedStateOf {
+                val fraction = (offsetAnimation.value / constraints.maxWidth).fastCoerceIn(-1f, 1f)
+                with(density) {
+                    4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
+                }
             }
         }
-    }
 
-    val selectedBlue = if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
-    val barSurface = if (dark) Color(0xFF121212).copy(alpha = 0.4f) else Color(0xFFFAFAFA).copy(alpha = 0.4f)
-    val shadowColor = Color.Black.copy(alpha = if (dark) 0.38f else 0.12f)
-    val innerLight = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)
+        val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val animationScope = rememberCoroutineScope()
+        var currentIndex by remember { mutableIntStateOf(selectedIndex) }
+        val latestOnSelect by rememberUpdatedState(onSelect)
+        // 宿主传入覆写 State 时：药丸位置完全由页面轻推进度驱动（Tap 立刻触发换页，不再等药丸先落位），
+        // 避免“药丸先到、页面后到”的脱节。
+        val externallyDriven = pillPositionOverride != null
 
-    val glassModifier = if (useBackdrop) {
-        Modifier.drawBackdrop(
-            backdrop = backdrop,
-            shape = { BarShape },
-            effects = {
-                vibrancy()
-                blur(6.dp.toPx())
-                lens(
-                    refractionHeight = 24.dp.toPx(),
-                    refractionAmount = 26.dp.toPx(),
-                    depthEffect = true,
-                    chromaticAberration = true
-                )
-            },
-            highlight = { glassHighlight() },
-            shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = shadowColor) },
-            innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = innerLight) },
-            onDrawSurface = { drawRect(barSurface) }
-        )
-    } else {
-        Modifier.background(fallbackTint, BarShape)
-    }
-
-    Box(
-        modifier
-            .semantics { stateDescription = if (useBackdrop) "液态玻璃已启用" else "实体表面降级" }
-    ) {
-        // Outer capsule drawn as its own sibling: drawBackdrop clips child content to the capsule
-        // shape, so putting the labels/pill inside it used to slice off the taller moving pill.
-        Box(Modifier.fillMaxSize().then(glassModifier))
-        BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
-            val tabWidth = maxWidth / tabs.size
-            val tabWidthPxValue = with(density) { tabWidth.toPx() }
-            if (tabWidthPx != tabWidthPxValue) tabWidthPx = tabWidthPxValue
-            // Records an accent-tinted copy of the tab labels so the sliding pill can refract them.
-            val labelsBackdrop = rememberLayerBackdrop()
-
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    // Horizontal scrub: drag the pill across the bar; release snaps to the nearest tab.
-                    // The drag maths runs synchronously inside the restricted pointer coroutine; the
-                    // Animatable is only touched on `scope`, and every snap reads the shared
-                    // `dragTarget` at execution time so an older queued snap can never overwrite a newer one.
-                    .pointerInput(tabs.size, tabWidthPxValue) {
-                        if (tabWidthPxValue <= 0f) return@pointerInput
-                        val slop = viewConfiguration.touchSlop
-                        val lastIndex = (tabs.size - 1).toFloat()
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var dragging = false
-                            var completed = false
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            var startPill = 0f
-                            var dragTarget = 0f
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        completed = true
-                                        break
-                                    }
-                                    val delta = change.positionChange()
-                                    if (!dragging) {
-                                        if (change.isConsumed) break
-                                        totalDx += delta.x
-                                        totalDy += delta.y
-                                        if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy)) {
-                                            dragging = true
-                                            movingSignal.value = true
-                                            change.consume()
-                                            startPill = pillPos.value
-                                            scope.launch { pillPos.stop() }
-                                            dragTarget = (startPill + totalDx / tabWidthPxValue).coerceIn(0f, lastIndex)
-                                            scope.launch { pillPos.snapTo(dragTarget) }
-                                        }
-                                    } else {
-                                        change.consume()
-                                        totalDx += delta.x
-                                        dragTarget = (startPill + totalDx / tabWidthPxValue).coerceIn(0f, lastIndex)
-                                        scope.launch { pillPos.snapTo(dragTarget) }
-                                    }
-                                }
-                            } finally {
-                                if (dragging) {
-                                    if (completed) {
-                                        val target = dragTarget.roundToInt().coerceIn(0, tabs.size - 1)
-                                        val alreadySelected = latestSelectedIndex
-                                        dragTarget = target.toFloat()
-                                        val selectionChanged = target != alreadySelected
-                                        if (selectionChanged) skipNextSelectionAnim.value = true
-                                        scope.launch {
-                                            try {
-                                                pillPos.animateTo(dragTarget, settleSpec)
-                                            } finally {
-                                                movingSignal.value = false
-                                            }
-                                        }
-                                        if (selectionChanged) latestOnSelect(target)
-                                    } else {
-                                        scope.launch {
-                                            try {
-                                                pillPos.animateTo(latestSelectedIndex.toFloat(), settleSpec)
-                                            } finally {
-                                                movingSignal.value = false
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                tabs.forEachIndexed { index, tab ->
-                    val selected = index == selectedIndex
-                    val interaction = remember { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
-                    val labelScale by animateFloatAsState(
-                        targetValue = if (pressed) 0.86f else 1f,
-                        animationSpec = spring(dampingRatio = 0.5f, stiffness = 550f),
-                        label = "tabPressScale"
-                    )
-                    val pillText = when {
-                        !selected -> null
-                        pillEnabled -> "气泡填充已启用"
-                        else -> "气泡填充已关闭"
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .then(
-                                if (pillText != null) {
-                                    Modifier.semantics { stateDescription = pillText }
-                                } else Modifier
-                            )
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null
-                            ) {
-                                if (index != selectedIndex) onSelect(index)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = tab.label,
-                            color = if (selected) selectedBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = labelScale
-                                scaleY = labelScale
-                            }
+        val dampedDragAnimation = remember(animationScope) {
+            DampedDragAnimation(
+                animationScope = animationScope,
+                initialValue = selectedIndex.toFloat(),
+                valueRange = 0f..(tabsCount - 1).toFloat(),
+                visibilityThreshold = 0.001f,
+                initialScale = 1f,
+                pressedScale = 78f / 56f,
+                onDragStarted = {},
+                onDragStopped = {
+                    val animation = this
+                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    val switched = targetIndex != currentIndex
+                    if (switched) currentIndex = targetIndex
+                    animateToValue(targetIndex.toFloat())
+                    animationScope.launch {
+                        offsetAnimation.animateTo(
+                            0f,
+                            spring(1f, 300f, 0.5f)
                         )
                     }
+                    if (switched) {
+                        if (externallyDriven) {
+                            // 覆写模式下药丸由换页进度驱动，拖拽落点后立刻触发换页即可
+                            latestOnSelect(targetIndex)
+                        } else {
+                            // 切页的重导航帧会吞掉药丸动画的帧：先让药丸落位并回弹完毕，再切页。
+                            animationScope.launch {
+                                waitForPillArrival(animation, targetIndex)
+                                if (currentIndex == targetIndex) latestOnSelect(targetIndex)
+                            }
+                        }
+                    }
+                },
+                onDrag = { _, dragAmount ->
+                    updateValue(
+                        (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
+                            .fastCoerceIn(0f, (tabsCount - 1).toFloat())
+                    )
+                    animationScope.launch {
+                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                    }
+                }
+            )
+        }
+
+        // 覆写是否正在进行（读取 State 建立依赖，变回 null 时重组会触发下方 LaunchedEffect 重新落位）。
+        val overrideActive by remember(pillPositionOverride) {
+            derivedStateOf { pillPositionOverride?.value != null }
+        }
+        // 拖拽松手后接入外部换页进度时，外部进度是从旧标签（from）的 0 起步的，而药丸此刻已经在松手位置
+        // （目标附近）。若直接按进度值渲染，药丸会先被拉回旧标签再滑过去。这里记下接管瞬间药丸的实际位置，
+        // 把 [from, to] 的进度重映射为“从松手位置接入终点”，落点动画保持连续不回头。
+        var handoverFrom by remember { mutableFloatStateOf(Float.NaN) }
+        var handoverStart by remember { mutableFloatStateOf(Float.NaN) }
+        val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+        val pillPosition: () -> Float = remember(dampedDragAnimation, pillPositionOverride) {
+            {
+                val override = pillPositionOverride?.value
+                if (override == null) {
+                    dampedDragAnimation.value
+                } else {
+                    val from = handoverFrom
+                    val start = handoverStart
+                    val to = currentSelectedIndex.toFloat()
+                    if (from.isNaN() || start.isNaN() || abs(to - from) < 0.0001f) {
+                        override
+                    } else {
+                        val t = ((override - from) / (to - from)).fastCoerceIn(0f, 1f)
+                        start + (to - start) * t
+                    }
                 }
             }
+        }
+        LaunchedEffect(selectedIndex, overrideActive, externallyDriven) {
+            if (overrideActive) {
+                // 轻推动画进行中：药丸由外部进度逐帧驱动，不在这里改位置
+                currentIndex = selectedIndex
+                return@LaunchedEffect
+            }
+            if (externallyDriven) {
+                // 不能抢在外部换页进度接管之前把药丸直接 snap 到新标签：那样点击时药丸会瞬移，
+                // 外部进度随后从旧标签起步也带不出滑动动效。等一两帧看进度是否接管；
+                // 确实没有过渡（例如外部路由变化）再直接落位。
+                currentIndex = selectedIndex
+                kotlinx.coroutines.withTimeoutOrNull(150) {
+                    androidx.compose.runtime.snapshotFlow { overrideActive }.first { it }
+                }
+                if (!overrideActive) {
+                    dampedDragAnimation.snapTo(selectedIndex.toFloat())
+                }
+            } else if (currentIndex != selectedIndex) {
+                currentIndex = selectedIndex
+                dampedDragAnimation.animateToValue(selectedIndex.toFloat())
+            }
+        }
+        // 覆写模式：把内部位置随时对齐到外部进度。
+        if (pillPositionOverride != null) {
+            LaunchedEffect(pillPositionOverride) {
+                androidx.compose.runtime.snapshotFlow { pillPositionOverride.value }
+                    .collect { v ->
+                        if (v != null) {
+                            if (handoverFrom.isNaN()) {
+                                handoverFrom = v
+                                handoverStart = dampedDragAnimation.value
+                            }
+                            dampedDragAnimation.snapTo(v)
+                        } else {
+                            handoverFrom = Float.NaN
+                            handoverStart = Float.NaN
+                            // 换页进度结束（或本就没在过渡）：收掉点击时按下的玻璃按压/放大态
+                            dampedDragAnimation.releasePress()
+                        }
+                    }
+            }
+        }
 
-            if (pillEnabled && useBackdrop) {
-                // Hidden accent-tinted label copy sampled by the pill; alpha(0) keeps it off-screen.
-                Row(
-                    Modifier
-                        .fillMaxSize()
-                        .clearAndSetSemantics {}
-                        .alpha(0f)
-                        .layerBackdrop(labelsBackdrop),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    tabs.forEachIndexed { index, tab ->
-                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = tab.label,
-                                color = selectedBlue,
-                                fontSize = 13.sp,
-                                fontWeight = if (index == selectedIndex) FontWeight.Bold else FontWeight.Medium
-                            )
+        val interactiveHighlight = remember(animationScope, externallyDriven, pillPosition) {
+            InteractiveHighlight(
+                animationScope = animationScope,
+                position = { size, _ ->
+                    val position = pillPosition()
+                    Offset(
+                        if (isLtr) (position + 0.5f) * tabWidth + panelOffsetState.value
+                        else size.width - (position + 0.5f) * tabWidth + panelOffsetState.value,
+                        size.height / 2f
+                    )
+                }
+            )
+        }
+
+        val scaleProvider: () -> Float = remember(dampedDragAnimation) {
+            { lerp(1f, 1.2f, dampedDragAnimation.pressProgress) }
+        }
+
+        val selectTab: (Int) -> Unit = remember(dampedDragAnimation, externallyDriven) {
+            { index ->
+                if (index != currentIndex) {
+                    currentIndex = index
+                    if (externallyDriven) {
+                        // 立刻触发换页：药丸与页面画面共用同一进度条，同时起步、同时到达；
+                        // 同时进入按压态，让药丸滑动期间带透镜折射/高光/阴影，到位后再回弹。
+                        dampedDragAnimation.pressForExternalDrive()
+                        latestOnSelect(index)
+                    } else {
+                        dampedDragAnimation.animateToValue(index.toFloat())
+                        animationScope.launch {
+                            waitForPillArrival(dampedDragAnimation, index)
+                            if (currentIndex == index) latestOnSelect(index)
                         }
                     }
                 }
+            }
+        }
 
-                val stretch = 1f + (abs(pillPos.value - pillPos.value.roundToInt()).coerceAtMost(0.5f) * 0.36f)
-                val morph = liquidMorph.coerceIn(0f, 1f)
-                // Settled: quiet flat highlight. Moving: taller lens reaching the outer capsule height,
-                // with stronger refraction and spectral fringes for the iOS 26 liquid feel.
-                val restSurface = if (dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)
-                val moveSurface = if (dark) Color.Black.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
-                val surfaceColor = androidx.compose.ui.graphics.lerp(restSurface, moveSurface, morph)
-                val growToOuterHeight: androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit = {
-                    scaleX = stretch
-                    // Matches the outer capsule height while moving, then overshoots 5px above and below it.
-                    scaleY = if (size.height > 0f) 1f + ((8.dp.toPx() + 10f) / size.height) * morph else 1f
-                }
-                Box(
-                    Modifier
-                        .offset { IntOffset((tabWidthPx * pillPos.value).roundToInt(), 0) }
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                ) {
-                    // Base clear-glass pill over the page backdrop.
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .drawBackdrop(
-                                backdrop = backdrop,
-                                shape = { PillShape },
-                                effects = {
-                                    vibrancy()
-                                    blur(4.dp.toPx())
-                                    lens(
-                                        refractionHeight = 14.dp.toPx() * morph,
-                                        refractionAmount = 40.dp.toPx() * morph,
-                                        depthEffect = true,
-                                        chromaticAberration = true
-                                    )
-                                },
-                                highlight = { pillHighlight(morph) },
-                                shadow = {
-                                    Shadow(
-                                        radius = (4f + 6f * morph).dp,
-                                        offset = DpOffset(0.dp, (0.5f + 1.5f * morph).dp),
-                                        color = Color.Black.copy(alpha = if (dark) 0.30f else 0.10f),
-                                        alpha = morph
-                                    )
-                                },
-                                innerShadow = { InnerShadow(radius = 6.dp, offset = DpOffset(0.dp, 1.dp), color = innerLight, alpha = morph) },
-                                layerBlock = growToOuterHeight,
-                                onDrawSurface = { drawRect(surfaceColor) }
-                            )
+        val tabContent: @Composable RowScope.() -> Unit = remember(tabs, contentColor, scaleProvider, selectTab) {
+            {
+                tabs.forEachIndexed { index, tab ->
+                    BottomBarTabItem(
+                        tab = tab,
+                        color = contentColor,
+                        scale = scaleProvider,
+                        onClick = { selectTab(index) }
                     )
-                    // Same lens without blur so a label under the glass bends sharply with spectral fringes.
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .drawBackdrop(
-                                backdrop = labelsBackdrop,
-                                shape = { PillShape },
-                                effects = {
-                                    lens(
-                                        refractionHeight = 14.dp.toPx() * morph,
-                                        refractionAmount = 40.dp.toPx() * morph,
-                                        depthEffect = true,
-                                        chromaticAberration = true
-                                    )
-                                },
-                                highlight = null,
-                                shadow = null,
-                                innerShadow = null,
-                                layerBlock = growToOuterHeight
-                            )
+                }
+            }
+        }
+
+        BottomBarGlass(
+            backdrop = backdrop,
+            tabsBackdrop = tabsBackdrop,
+            pillBackdrop = pillBackdrop,
+            accentFilter = accentFilter,
+            containerColor = containerColor,
+            isLightTheme = isLightTheme,
+            tabsCount = tabsCount,
+            tabWidth = tabWidth,
+            isLtr = isLtr,
+            panelOffsetState = panelOffsetState,
+            dampedDragAnimation = dampedDragAnimation,
+            interactiveHighlight = interactiveHighlight,
+            pillPosition = pillPosition,
+            content = tabContent
+        )
+    }
+}
+
+/** Suspends until the pill has arrived at [index] and its press bounce has settled (or timeout). */
+private suspend fun waitForPillArrival(animation: DampedDragAnimation, index: Int) {
+    kotlinx.coroutines.withTimeoutOrNull(500) {
+        androidx.compose.runtime.snapshotFlow {
+            abs(animation.value - index) < 0.01f && animation.pressProgress < 0.02f
+        }
+            .filter { it }
+            .first()
+    }
+}
+
+/**
+ * The three Catalog glass surfaces (bar, hidden tinted row recorded into tabsBackdrop, sliding pill).
+ * Every parameter is a stable / remembered instance so this composable is skipped when only
+ * `selectedIndex` (in the caller) changes. Modifier lambdas are remembered as well so
+ * `DrawBackdropElement.equals` keeps returning true and the RenderEffect chains are not rebuilt.
+ */
+@Composable
+private fun BottomBarGlass(
+    backdrop: Backdrop,
+    tabsBackdrop: LayerBackdrop,
+    pillBackdrop: Backdrop,
+    accentFilter: ColorFilter,
+    containerColor: Color,
+    isLightTheme: Boolean,
+    tabsCount: Int,
+    tabWidth: Float,
+    isLtr: Boolean,
+    panelOffsetState: State<Float>,
+    dampedDragAnimation: DampedDragAnimation,
+    interactiveHighlight: InteractiveHighlight,
+    pillPosition: () -> Float,
+    content: @Composable RowScope.() -> Unit
+) {
+    val capsuleShape: () -> Shape = remember { { Capsule() } }
+    val panelTranslation: GraphicsLayerScope.() -> Unit = remember(panelOffsetState) {
+        { translationX = panelOffsetState.value }
+    }
+    val containerSurface: DrawScope.() -> Unit = remember(containerColor) {
+        { drawRect(containerColor) }
+    }
+    val mainEffects: BackdropEffectScope.() -> Unit = remember {
+        {
+            vibrancy()
+            blur(8.dp.toPx())
+            lens(24.dp.toPx(), 24.dp.toPx())
+        }
+    }
+    val mainLayerBlock: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation) {
+        {
+            val progress = dampedDragAnimation.pressProgress
+            val scale = lerp(1f, 1f + 16.dp.toPx() / size.width, progress)
+            scaleX = scale
+            scaleY = scale
+        }
+    }
+    val hiddenEffects: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation) {
+        {
+            val progress = dampedDragAnimation.pressProgress
+            vibrancy()
+            blur(8.dp.toPx())
+            lens(
+                24.dp.toPx() * progress,
+                24.dp.toPx() * progress
+            )
+        }
+    }
+    val hiddenHighlight: () -> Highlight? = remember(dampedDragAnimation) {
+        { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
+    }
+    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition) {
+        {
+            // 位置在 graphicsLayer 延迟读取，逐帧只重绘不重组；外部进度驱动时由 pillPosition 完成接管重映射
+            val position = pillPosition()
+            translationX =
+                if (isLtr) position * tabWidth + panelOffsetState.value
+                else size.width - (position + 1f) * tabWidth + panelOffsetState.value
+        }
+    }
+    val pillEffects: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation) {
+        {
+            val progress = dampedDragAnimation.pressProgress
+            lens(
+                10.dp.toPx() * progress,
+                14.dp.toPx() * progress,
+                chromaticAberration = true
+            )
+        }
+    }
+    val pillHighlight: () -> Highlight? = remember(dampedDragAnimation) {
+        { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
+    }
+    val pillShadow: () -> Shadow? = remember(dampedDragAnimation) {
+        { Shadow(alpha = dampedDragAnimation.pressProgress) }
+    }
+    val pillInnerShadow: () -> InnerShadow? = remember(dampedDragAnimation) {
+        {
+            val progress = dampedDragAnimation.pressProgress
+            InnerShadow(
+                radius = 8.dp * progress,
+                alpha = progress
+            )
+        }
+    }
+    val pillLayerBlock: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation) {
+        {
+            scaleX = dampedDragAnimation.scaleX
+            scaleY = dampedDragAnimation.scaleY
+            val velocity = dampedDragAnimation.velocity / 10f
+            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+        }
+    }
+    val pillSurface: DrawScope.() -> Unit = remember(dampedDragAnimation, isLightTheme) {
+        {
+            val progress = dampedDragAnimation.pressProgress
+            drawRect(
+                if (isLightTheme) Color.Black.copy(0.1f)
+                else Color.White.copy(0.1f),
+                alpha = 1f - progress
+            )
+            drawRect(Color.Black.copy(alpha = 0.03f * progress))
+        }
+    }
+
+    Row(
+        Modifier
+            .graphicsLayer(panelTranslation)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = capsuleShape,
+                effects = mainEffects,
+                layerBlock = mainLayerBlock,
+                onDrawSurface = containerSurface
+            )
+            .then(interactiveHighlight.modifier)
+            .height(72.dp)
+            .fillMaxWidth()
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+
+    Row(
+        Modifier
+            .clearAndSetSemantics {}
+            .alpha(0f)
+            .layerBackdrop(tabsBackdrop)
+            .graphicsLayer(panelTranslation)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = capsuleShape,
+                effects = hiddenEffects,
+                highlight = hiddenHighlight,
+                onDrawSurface = containerSurface
+            )
+            .then(interactiveHighlight.modifier)
+            .height(64.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .graphicsLayer(colorFilter = accentFilter),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+
+    Box(
+        Modifier
+            .padding(horizontal = 4.dp)
+            .graphicsLayer(pillTranslation)
+            .then(interactiveHighlight.gestureModifier)
+            .then(dampedDragAnimation.modifier)
+            .drawBackdrop(
+                backdrop = pillBackdrop,
+                shape = capsuleShape,
+                effects = pillEffects,
+                highlight = pillHighlight,
+                shadow = pillShadow,
+                innerShadow = pillInnerShadow,
+                layerBlock = pillLayerBlock,
+                onDrawSurface = pillSurface
+            )
+            .height(64.dp)
+            .fillMaxWidth(1f / tabsCount)
+    )
+}
+
+@Composable
+private fun RowScope.BottomBarTabItem(
+    tab: LiquidTab,
+    color: Color,
+    scale: () -> Float,
+    onClick: () -> Unit
+) {
+    val scaleBlock: GraphicsLayerScope.() -> Unit = remember(scale) {
+        {
+            val currentScale = scale()
+            scaleX = currentScale
+            scaleY = currentScale
+        }
+    }
+    Column(
+        Modifier
+            .clip(Capsule())
+            .clickable(
+                interactionSource = null,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .fillMaxHeight()
+            .weight(1f)
+            .graphicsLayer(scaleBlock),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (tab.iconRes != null) {
+            val iconFilter = remember(color) { ColorFilter.tint(color) }
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .paint(
+                        painter = painterResource(tab.iconRes),
+                        colorFilter = iconFilter
+                    )
+            )
+        }
+        BasicText(
+            text = tab.label,
+            style = TextStyle(color = color, fontSize = 12.sp),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun OpaqueBottomBar(
+    tabs: List<LiquidTab>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier,
+    fallbackTint: Color,
+    dark: Boolean
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val baseColor = if (dark) Color.White else Color.Black
+    Box(
+        modifier
+            .clip(Capsule())
+            .background(fallbackTint),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val selected = index == selectedIndex
+                val color = if (selected) accent else baseColor.copy(alpha = if (dark) 0.72f else 0.6f)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(Capsule())
+                        .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable(role = Role.Tab) { onSelect(index) },
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (tab.iconRes != null) {
+                        Icon(
+                            painter = painterResource(tab.iconRes),
+                            contentDescription = null,
+                            tint = color,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    BasicText(
+                        text = tab.label,
+                        style = TextStyle(color = color, fontSize = 12.sp),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

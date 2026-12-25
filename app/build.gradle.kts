@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.androidx.baselineprofile)
 }
 
 // 生产签名只从本机环境变量或 ~/.gradle/gradle.properties 读取，不入库。
@@ -27,8 +28,8 @@ android {
         applicationId = "com.fitnote.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 88
+        versionName = "1.1.85"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -46,6 +47,22 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 调试包使用独立包名（com.fitnote.app.debug），可与手机上已安装的正式版/其他版本共存，
+            // 避免覆盖或卸载正式版。
+            applicationIdSuffix = ".debug"
+            isDebuggable = false
+            // 仅本机模拟器端到端（androidTest）时传 -PfitnoteE2eNoOpt=true：优化过的 debug 包会把
+            // androidx.tracing.Trace.endSection 裁掉，AndroidJUnitRunner 在 onCreate 即 NoSuchMethodError。
+            // 正常打包（不传该属性）行为不变。
+            val e2eNoOpt = providers.gradleProperty("fitnoteE2eNoOpt").orNull == "true"
+            optimization {
+                enable = !e2eNoOpt
+                if (!e2eNoOpt) {
+                    packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                }
+            }
+        }
         release {
             if (!releaseKeystorePath.orNull.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
@@ -55,6 +72,14 @@ android {
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
+        // 真机性能对照包：继承 release 的 R8 优化与 release 版 Compose 运行时（debug 包里的
+        // Compose 调试检查 / LiveLiteral 开销 AOT 消不掉），用 debug 签名、独立包名 .perf，
+        // 可与正式版和 debug 包共存，仅用于本机装包测帧，不发布到在线更新。
+        create("perf") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".perf"
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -62,6 +87,9 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -73,6 +101,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -83,6 +112,7 @@ dependencies {
     implementation(libs.androidx.datastore)
     implementation(libs.gson)
     implementation(libs.kyant.backdrop)
+    implementation(libs.kyant.shapes)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
@@ -91,4 +121,5 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    baselineProfile(project(":baselineprofile"))
 }

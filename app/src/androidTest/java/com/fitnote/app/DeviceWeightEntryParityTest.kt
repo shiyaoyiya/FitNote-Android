@@ -11,6 +11,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -63,10 +66,22 @@ class DeviceWeightEntryParityTest {
         compose.onNode(hasText("我的") and hasClickAction()).performClick()
         settle()
 
-        compose.onNodeWithTag("body-weight-calendar-previous").performScrollTo()
-        // The test window stays inside the current month; the previous button must be enabled.
-        compose.onNodeWithTag("weight-calendar-next").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithTag("weight-calendar-day-$recorded").performScrollTo().performClick()
+        compose.onNodeWithTag("body-weight-calendar-month").performScrollTo()
+            .assertTextContains("${today.year} 年 ${today.monthValue} 月")
+            // The test window stays inside the current month; swiping forward must not enter a future month.
+            compose.onNodeWithTag("body-weight-calendar-pager").performScrollTo().performTouchInput { swipeLeft() }
+            settle()
+            compose.onNodeWithTag("body-weight-calendar-month").assertTextContains("${today.year} 年 ${today.monthValue} 月")
+            // Swiping backward flips to the previous month.
+            compose.onNodeWithTag("body-weight-calendar-pager").performTouchInput { swipeRight() }
+            settle()
+            val previousMonth = today.minusMonths(1)
+            compose.onNodeWithTag("body-weight-calendar-month")
+                .assertTextContains("${previousMonth.year} 年 ${previousMonth.monthValue} 月")
+            compose.onNodeWithTag("body-weight-calendar-pager").performTouchInput { swipeLeft() }
+            settle()
+            compose.onNodeWithTag("body-weight-calendar-month").assertTextContains("${today.year} 年 ${today.monthValue} 月")
+            compose.onNodeWithTag("weight-calendar-day-$recorded").performScrollTo().performClick()
         settle()
         compose.onNodeWithTag("body-weight-selected-date").performScrollTo()
             .assertTextContains("已选日期：$recorded · 已有 70.4 kg")

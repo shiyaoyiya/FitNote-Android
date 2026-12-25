@@ -37,7 +37,7 @@ class TrainingPlanRulesTest {
     }
 
     @Test
-    fun `cycle starts at saved offset without history and preserves explicit rest slots`() {
+    fun `cycle starts from day one without recent history and ignores stale legacy offset`() {
         val slots = listOf(
             slot("cycle", 0, "push"),
             slot("cycle", 1),
@@ -45,10 +45,29 @@ class TrainingPlanRulesTest {
         )
         val startingAtTwo = PlanEntity(enabled = true, mode = "cycle", cycleLength = 3, startOffset = 2)
 
-        assertEquals("legs", recommendation(startingAtTwo, slots, LocalDate.of(2026, 12, 15)))
+        assertEquals("push", recommendation(startingAtTwo, slots, LocalDate.of(2026, 12, 15)))
         val startingAtOne = startingAtTwo.copy(startOffset = 1)
-        assertTrue(resolve(startingAtOne, slots, LocalDate.of(2026, 12, 15)) is PlanDayResolution.Rest)
-        assertNull(recommendation(startingAtOne, slots, LocalDate.of(2026, 12, 15)))
+        assertEquals("push", recommendation(startingAtOne, slots, LocalDate.of(2026, 12, 15)))
+    }
+
+    @Test
+    fun `cycle resets to day one after a full cycle without planned training`() {
+        val plan = PlanEntity(enabled = true, mode = "cycle", cycleLength = 3, startOffset = 2)
+        val slots = listOf(
+            slot("cycle", 0, "push"),
+            slot("cycle", 1, "pull"),
+            slot("cycle", 2, "legs")
+        )
+        val today = LocalDate.of(2026, 12, 19)
+        // 15 号练了拉日（第 2 天），16~19 连续 4 天没有计划内训练（>= 一个 3 天循环），
+        // 今天应重新从第 1 天推日开始，而不是按日历日继续推到腿日。
+        val snapshots = listOf(snapshot("2026-12-15", "拉日"))
+        assertEquals("push", recommendation(plan, slots, today, snapshots))
+        // 仍在循环长度以内的间隔仍按日历日往后推：昨天推日 -> 今天拉日。
+        assertEquals(
+            "pull",
+            recommendation(plan, slots, LocalDate.of(2026, 12, 16), listOf(snapshot("2026-12-15", "推日")))
+        )
     }
 
     @Test
@@ -79,26 +98,31 @@ class TrainingPlanRulesTest {
             "push",
             recommendation(plan, slots, today, snapshots, listOf(DayEntity("2026-12-14", isRestDay = true)))
         )
-        // The fourteenth previous day is still inside the original lookback and maps to rest.
-        assertTrue(
-            resolve(plan, slots, today, listOf(snapshot("2026-12-01", "推日"))) is PlanDayResolution.Rest
+        // 第十四天前的训练已超过一个完整循环，按停练重新从第 1 天推日开始。
+        assertEquals(
+            "push",
+            recommendation(plan, slots, today, listOf(snapshot("2026-12-01", "推日")))
         )
     }
 
     @Test
-    fun `history older than fourteen days falls back to offset and missing templates never recommend`() {
+    fun `history older than fourteen days restarts from day one and missing templates never recommend`() {
         val plan = PlanEntity(enabled = true, mode = "cycle", cycleLength = 3, startOffset = 2)
         val slots = listOf(
             slot("cycle", 0, "push"),
-            slot("cycle", 1, "deleted"),
+            slot("cycle", 1),
             slot("cycle", 2, "legs")
         )
         val today = LocalDate.of(2026, 12, 15)
 
-        assertEquals("legs", recommendation(plan, slots, today, listOf(snapshot("2026-11-30", "推日"))))
-        val atDeleted = plan.copy(startOffset = 1)
-        assertNull(recommendation(atDeleted, slots, today))
-        assertTrue(resolve(atDeleted, slots, today) is PlanDayResolution.Unavailable)
+        assertEquals("push", recommendation(plan, slots, today, listOf(snapshot("2026-11-30", "推日"))))
+        val deletedFirst = listOf(
+            slot("cycle", 0, "deleted"),
+            slot("cycle", 1),
+            slot("cycle", 2, "legs")
+        )
+        assertNull(recommendation(plan, deletedFirst, today))
+        assertTrue(resolve(plan, deletedFirst, today) is PlanDayResolution.Unavailable)
 
         val deletedPlan = plan.copy(mode = "weekly")
         val weekly = listOf(slot("weekly", today.dayOfWeek.value - 1, "deleted"))
@@ -112,11 +136,11 @@ class TrainingPlanRulesTest {
 
         assertNull(recommendation(PlanEntity(enabled = false, mode = "cycle"), slots, today))
         assertNull(recommendation(PlanEntity(enabled = true, mode = "cycle", cycleLength = 0), slots, today))
-        // A second explicit rest slot is valid and must not be turned into index zero.
+        // An explicit rest slot as the first day stays a rest day and is never turned into day one training.
         assertNull(
             recommendation(
-                PlanEntity(enabled = true, mode = "cycle", cycleLength = 2, startOffset = 1),
-                slots + slot("cycle", 1),
+                PlanEntity(enabled = true, mode = "cycle", cycleLength = 2),
+                listOf(slot("cycle", 0), slot("cycle", 1, "push")),
                 today
             )
         )

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.fitnote.app.backup.BackupGateway
@@ -109,7 +110,13 @@ class DeviceImportedWorkflowTest {
         settle(800)
         compose.onNodeWithTag("complex-a:smoke-bench").performScrollTo().performClick()
         settle()
+        // 不再写死默认 8 次 / 20 kg：初始阶段为空，由用户先填再追加阶段（新阶段复制上一阶段）。
+        compose.onNodeWithTag("stage-reps-0").performTextReplacement("15")
+        compose.onNodeWithTag("stage-weight-0").performTextReplacement("10")
+        settle(200)
         compose.onNodeWithTag("add-stage").performClick()
+        settle(200)
+        compose.onNodeWithTag("stage-weight-1").performTextReplacement("5")
         settle(200)
         compose.onNodeWithTag("save-set").performClick()
         val today = LocalDate.now().toString()
@@ -122,9 +129,9 @@ class DeviceImportedWorkflowTest {
         val savedStages = runBlocking { dao.stages().filter { it.entryId == entry.id }.sortedBy { it.position } }
         assertEquals("DROP", entry.type)
         assertEquals(2, savedStages.size)
-        assertEquals(listOf(8 to 20.0, 8 to 20.0), savedStages.map { it.reps to it.weightKg })
+        assertEquals(listOf(15 to 10.0, 15 to 5.0), savedStages.map { it.reps to it.weightKg })
         settle()
-        compose.onNodeWithText("递减 · 8×20kg + 8×20kg", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("递减 · 15×10kg + 15×5kg", substring = true).performScrollTo().assertIsDisplayed()
     }
 
     private fun settle(millis: Long = 500) {

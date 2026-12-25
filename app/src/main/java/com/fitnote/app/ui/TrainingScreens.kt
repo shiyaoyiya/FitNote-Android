@@ -1,20 +1,35 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.AnimatedCardEnter
+import com.fitnote.app.ui.components.AnimatedSetRow
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassBackdrop
 import com.fitnote.app.ui.components.LocalGlassDialogHost
 import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalVisualEffects
+import com.fitnote.app.ui.components.LocalWorkoutShare
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassSlider
+import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ShareStaggerItem
+import com.fitnote.app.ui.components.SwipeDragReorderColumn
+import com.fitnote.app.ui.components.StaggerRevealItem
+import com.fitnote.app.ui.components.rememberDragReorderState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.components.rememberFinishEmphasis
+import com.fitnote.app.ui.components.rememberStaggerReveal
+import com.fitnote.app.ui.components.rememberTickPulse
 import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.TopChromeFade
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.rememberTopChromeState
-import com.fitnote.app.platform.playRestFinishedAlert
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -24,8 +39,14 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -63,10 +84,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.Dialog
@@ -87,7 +111,11 @@ import com.fitnote.app.domain.*
 import com.kyant.backdrop.drawPlainBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.runtimeShaderEffect
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -112,13 +140,32 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     val snapshot = snapshots.firstOrNull { it.date == date && !it.isAerobic }
     val today = LocalDate.now().toString()
     val resolution = vm.resolve(date, day)
+    val entryIdsWithStages = remember(stages) { stages.mapTo(mutableSetOf()) { it.entryId } }
     val validSets = entries.count { entry ->
-        entry.date == date && !entry.isPlaceholder && stages.any { it.entryId == entry.id }
+        entry.date == date && !entry.isPlaceholder && entry.id in entryIdsWithStages
     }
     var complexActionId by remember { mutableStateOf<String?>(null) }
-    var complexSeed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var complexSeed by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var complexMode by remember { mutableStateOf<BodyweightMode?>(null) }
+    var complexSwitchable by remember { mutableStateOf(false) }
+    var complexSide by remember { mutableStateOf<SetSide?>(null) }
     var editingEntryId by remember { mutableStateOf<String?>(null) }
+    val cardStateStore = remember { WorkoutCardStateStore(vm.getApplication<android.app.Application>()) }
+    // 训练页列内算出的“下一组提醒”顺序与有效目标组数（无目标动作沿用上次组数），供组编辑器保存后启动休息使用。
+    var restTargets by remember(date) { mutableStateOf(emptyList<String>() to emptyMap<String, Int>()) }
+    var restOpenAsFinished by remember { mutableStateOf(false) }
     var restOverlayOpen by remember { mutableStateOf(false) }
+    // 悬浮窗点按后的一次性提示：不依赖生命周期恢复时机，收集到就立刻展开倒计时弹窗。
+    LaunchedEffect(Unit) {
+        com.fitnote.app.platform.RestCountdownPrompt.pending.collect { pending ->
+            if (pending) {
+                // 通知栏“休息结束”点进来时计时已停止，直接以结束态弹出；运行中点按则照常显示剩余时间。
+                restOpenAsFinished = vm.timer.value?.running != true
+                restOverlayOpen = true
+                com.fitnote.app.platform.RestCountdownPrompt.consume()
+            }
+        }
+    }
     var confirmFinish by remember(date) { mutableStateOf(false) }
     var dayActionEditorOpen by remember(date) { mutableStateOf(false) }
     var pendingDayActionRemoval by remember(date) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -132,13 +179,44 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
     val topChrome = rememberTopChromeState()
     val topBarHeight = topChrome.chromeHeight()
+    val workoutOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    // —— 日历→训练页共享元素 + 错峰入场 ——
+    // 只有从日历带共享元素导航进来时才会认领到会话；普通入口（通知栏、恢复会话等）为 null，页面保持原样。
+    val shareHost = LocalWorkoutShare.current
+    val sharedClaim = remember(date) { shareHost?.claimForWorkout(date) }
+    val activeShare = shareHost?.session?.takeIf { it === sharedClaim }
+    val shareScope = rememberCoroutineScope()
+    // 训练页被 NavHost 真正移除时通知会话：FitNoteRoot 等这个信号才清理会话，
+    // 否则退场占位动画期间会话先被清掉会让隐藏中的训练页整页露出来闪一帧。
+    DisposableEffect(Unit) { onDispose { sharedClaim?.markScreenDisposed() } }
+    SideEffect { sharedClaim?.anchorReady = snapshot != null }
+    // 模板写入超时/失败兜底：会话结束、回退到正常的「选择今天要用的模板」状态。
+    LaunchedEffect(sharedClaim, snapshot) {
+        val s = sharedClaim ?: return@LaunchedEffect
+        if (snapshot == null) {
+            delay(1800)
+            if (snapshot == null) shareHost?.abort(s)
+        }
+    }
+    val handleWorkoutBack: () -> Unit = {
+        val s = activeShare
+        if (s != null && !s.reversedDone && !s.reversing) {
+            shareHost?.startReverse(s, shareScope) { nav.popBackStack() }
+        } else if (s == null) {
+            nav.popBackStack()
+        }
+    }
+    BackHandler(enabled = activeShare != null && !activeShare.reversedDone) {
+        handleWorkoutBack()
+    }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
         if (snapshot == null) {
-            Column(
+            // 共享元素入场但当天模板快照还在异步写入：先留空（顶栏标题用会话携带的模板名），写好后内容再错峰出现。
+            if (activeShare == null) Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState(), overscrollEffect = workoutOverscrollEffect)
                     .padding(top = topBarHeight + 12.dp)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -152,71 +230,175 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
         } else Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(scroll)
+                .verticalScroll(scroll, overscrollEffect = workoutOverscrollEffect)
                 .padding(horizontal = 14.dp)
                 .padding(top = topBarHeight + 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            RestTimerPanel(
-                vm = vm,
-                overlayOpen = restOverlayOpen,
-                onOverlayOpenChange = { restOverlayOpen = it }
-            )
             val snapshotActions = dayActions.filter { it.date == date && it.templateId == snapshot.id }
             val controlledActionIds = snapshotActions.mapTo(mutableSetOf()) { it.actionId }
             val planned = snapshotActions.filter { it.included }.sortedBy { it.position }
             val extra = entries.filter {
                 it.date == date && it.actionId !in controlledActionIds
             }.map { it.actionId }.distinct()
-            (planned.map { it.actionId to it.targetSets } + extra.map { it to 0 }).forEach { (actionId, target) ->
+            val cardItems = planned.map { it.actionId to it.targetSets } + extra.map { it to 0 }
+            val cardActionIds = cardItems.map { it.first }
+            // 新动作卡入场：和上一帧对比，只给本次新出现的动作卡播一次淡入 + 上移。
+            val previousCardIds = remember(date) { mutableStateOf<Set<String>?>(null) }
+            val currentCardIds = cardActionIds.toSet()
+            val freshCardActionIds = previousCardIds.value?.let { prev -> currentCardIds - prev }.orEmpty()
+            SideEffect { if (previousCardIds.value != currentCardIds) previousCardIds.value = currentCardIds }
+            // 所有动作卡共用一次历史事实扫描；逐卡各算一次会把全量组记录反复排序。
+            // 这一大段主线程计算会拖慢训练页首帧（点击后先空白一下才出页面），先给空结果让首帧立刻画出来，
+            // 再在后台线程算好后更新卡片里的历史提示。
+            var comparisons by remember(cardActionIds, date, entries, stages, actions, days, snapshots, settings.sideRestEnabled) {
+                mutableStateOf<Map<String, TrainingCardComparison>>(emptyMap())
+            }
+            LaunchedEffect(cardActionIds, date, entries, stages, actions, days, snapshots, settings.sideRestEnabled) {
+                if (cardActionIds.isEmpty()) {
+                    comparisons = emptyMap()
+                } else {
+                    val computed = withContext(Dispatchers.Default) {
+                        TrainingCardComparisonRules.calculateAll(
+                            trainingDate = date,
+                            entries = entries,
+                            stages = stages,
+                            actions = cardActionIds.map { id -> actions.firstOrNull { it.id == id } },
+                            days = days,
+                            dayTemplates = snapshots,
+                            sideRestEnabled = settings.sideRestEnabled
+                        )
+                    }
+                    // 共享元素入场：等错峰入场播完再回填历史提示数据。否则卡片刚浮现时整列重组一次，
+                    // 会卡住入场动画，出现「只有顶栏、下面空着」的停顿。
+                    val claim = sharedClaim
+                    if (claim != null) {
+                        withTimeoutOrNull(1200) { snapshotFlow { claim.contentStarted }.first { it } }
+                        delay(700)
+                    }
+                    comparisons = computed
+                }
+            }
+            // 当天动作顺序（模板内动作按顺序，外加没有配置到模板的补录动作）。
+            val orderedActionIds = cardItems.map { it.first }
+            // 有效目标组数：模板/当天动作自带目标就用它；手动加入当天或旧导入数据没有目标（0）时，
+            // 优先沿用该动作上次有效训练的组数，没有历史就按新增模板动作的默认 3 组，
+            // 进度分母、自动收起和“下一组”提醒共用同一口径。
+            val effectiveTargets = cardItems.associate { (id, rawTarget) ->
+                id to effectiveGoalSets(rawTarget, comparisons[id]?.latestSets?.size ?: 0)
+            }
+            val doneCountsByAction = remember(entries, date, entryIdsWithStages) {
+                entries
+                    .filter { it.date == date && !it.isPlaceholder && it.id in entryIdsWithStages }
+                    .groupBy { it.actionId }
+                    .mapValues { (_, list) -> TrainingRules.recordedSetCount(list.map { it.side }) }
+            }
+            // 组编辑器保存后启动休息也要拿到同一份顺序与目标，先把它们同步到外层状态。
+            val currentRestTargets = orderedActionIds to effectiveTargets
+            SideEffect { if (restTargets != currentRestTargets) restTargets = currentRestTargets }
+            // 手动点“开始休息 / 重新计时 / 再来一组”时也要带上“下一组”的动作名（与录完一组自动开始休息一致），
+            // 取当天按顺序第一个还没练满目标组数的动作；都练满了就取最后一个动作。
+            val nextActionLabel = remember(planned, extra, entries, actions, date, entryIdsWithStages, settings.sideRestEnabled, comparisons, effectiveTargets) {
+                val validByAction = entries
+                    .filter { it.date == date && !it.isPlaceholder && it.id in entryIdsWithStages }
+                    .groupBy { it.actionId }
+                val doneByAction = doneCountsByAction
+                val nextId = planned.firstOrNull {
+                    (doneByAction[it.actionId] ?: 0) < (effectiveTargets[it.actionId] ?: it.targetSets)
+                }?.actionId
+                    ?: extra.firstOrNull { (doneByAction[it] ?: 0) == 0 }
+                    ?: planned.lastOrNull()?.actionId
+                    ?: extra.firstOrNull()
+                nextId?.let { id ->
+                    val action = actions.firstOrNull { it.id == id }
+                    val name = action?.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
+                    if (action.isUnilateral && settings.sideRestEnabled) {
+                        "$name · ${nextSideFor(validByAction[id].orEmpty()).label}"
+                    } else {
+                        name
+                    }
+                }
+            }
+            ShareStaggerItem(staggerIndex = 1) {
+                RestTimerPanel(
+                    vm = vm,
+                    date = date,
+                    nextActionLabel = nextActionLabel,
+                    overlayOpen = restOverlayOpen,
+                    onOverlayOpenChange = { restOverlayOpen = it },
+                    openAsFinished = restOpenAsFinished,
+                    onOpenAsFinishedConsumed = { restOpenAsFinished = false }
+                )
+            }
+            cardItems.forEachIndexed { cardIndex, (actionId, target) ->
                 val action = actions.firstOrNull { it.id == actionId }
                 val actionEntries = entries.filter { it.date == date && it.actionId == actionId }.sortedBy { it.position }
                 val matchingDraft = draft?.takeIf { it.selectedActionId == actionId }
-                val comparison = remember(actionId, date, entries, stages, actions, days, snapshots) {
-                    TrainingCardComparisonRules.calculate(
-                        action = action,
+                val comparison = remember(actionId, date, comparisons) {
+                    comparisons[actionId] ?: TrainingCardComparison(
+                        actionId = actionId,
                         trainingDate = date,
-                        entries = entries,
-                        stages = stages,
-                        days = days,
-                        dayTemplates = snapshots,
-                        actionId = actionId
+                        latestDate = null,
+                        latestSets = emptyList(),
+                        sets = emptyList()
                     )
                 }
+                ShareStaggerItem(staggerIndex = 2 + cardIndex) {
+                AnimatedCardEnter(animateIn = actionId in freshCardActionIds) {
                 ActionEntryCard(
                     action = action, actionId = actionId, target = target, entries = actionEntries, stages = stages,
                     comparison = comparison,
                     initialWeight = matchingDraft?.weightInput.orEmpty(),
                     initialReps = matchingDraft?.repsInput.orEmpty(),
                     settings = settings,
+                    date = date,
+                    cardState = cardStateStore,
+                    sideRestEnabled = settings.sideRestEnabled,
                     onHistory = { nav.navigate("action-history/${Uri.encode(actionId)}") },
-                    onAdd = { w, r ->
+                    onAdd = { w, r, inputMode, side ->
                         val reps = r.toIntOrNull()?.takeIf { it > 0 }
-                        val weightValue = w.toDoubleOrNull() ?: 0.0
+                        val weightValue = if (inputMode == BodyweightMode.BODYWEIGHT) 0.0 else (w.toDoubleOrNull() ?: 0.0)
                         if (reps == null) {
                             false
                         } else {
-                            vm.saveEntry(date, actionId, SetType.NORMAL, listOf(reps to weightValue))
+                            val switchable = isSwitchableMode(action?.bodyweightMode)
+                            vm.saveEntry(
+                                date, actionId, SetType.NORMAL, listOf(reps to weightValue),
+                                side = side?.key,
+                                mode = if (switchable) inputMode.name else null
+                            )
                             vm.clearDraft(date)
-                            autoStartRestAfterSet(vm, actionId) { restOverlayOpen = true }
+                            startRestAfterSet(
+                                vm, date, actionId, effectiveTargets[actionId] ?: target, side,
+                                orderedActionIds, effectiveTargets
+                            ) { restOverlayOpen = true }
                             true
                         }
                     },
-                    onComplex = { w, r ->
-                        complexSeed = r to w
+                    onComplex = { seedStages, inputMode, side ->
+                        complexSeed = seedStages
+                        complexMode = inputMode
+                        complexSwitchable = isSwitchableMode(action?.bodyweightMode)
+                        complexSide = side
                         complexActionId = actionId
                         editingEntryId = null
                     },
-                    onEdit = { entry ->
+                    onEdit = { entry, placeholderSide ->
                         complexSeed = null
+                        complexMode = null
+                        complexSwitchable = false
+                        complexSide = if (entry.isPlaceholder) placeholderSide else null
                         complexActionId = actionId
                         editingEntryId = entry.id
                     },
                     onDelete = { entry -> vm.deleteEntry(entry.id) },
                     onDraft = { w, r -> vm.saveDraft(date, snapshot.id, scroll.value, w, r, actionId) }
                 )
+                }
+                }
             }
             if (date == today && validSets > 0 && resolution.state in setOf(SessionState.ACTIVE, SessionState.COMPLETED)) {
+                ShareStaggerItem(staggerIndex = 2 + cardItems.size) {
                 Panel(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
@@ -235,29 +417,49 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                         ) { Text(if (resolution.state == SessionState.ACTIVE) "结束训练" else "已结束") }
                     }
                 }
+                }
             }
             Spacer(Modifier.height(80.dp))
         }
         }
-        TopChromeFade(
-            state = topChrome,
-            backdrop = combined,
-            tintIntensity = if (pageDark) 0.74f else 0.62f,
-            modifier = Modifier.align(Alignment.TopCenter),
-            extraHeight = 26.dp
-        )
+        ShareStaggerItem(staggerIndex = 0, modifier = Modifier.align(Alignment.TopCenter), instant = true) {
+            TopChromeFade(
+                state = topChrome,
+                backdrop = combined,
+                tintIntensity = if (pageDark) 0.74f else 0.62f,
+                modifier = Modifier,
+                extraHeight = 26.dp
+            )
+        }
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            ShareStaggerItem(staggerIndex = 0, modifier = Modifier.align(Alignment.TopCenter), instant = true) {
             TopChrome(
                 state = topChrome,
-                modifier = Modifier.align(Alignment.TopCenter).testTag("workout-top-bar")
+                modifier = Modifier.testTag("workout-top-bar")
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LiquidGlassButton(text = "返回", onClick = { nav.popBackStack() }, compact = true)
+                    LiquidGlassButton(text = "返回", onClick = handleWorkoutBack, compact = true)
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                        Text(snapshot?.name ?: "安排训练", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        val titleStyle = MaterialTheme.typography.titleLarge
+                        val titleModifier = if (activeShare != null) {
+                            Modifier
+                                .onGloballyPositioned { coords ->
+                                    activeShare.reportTarget(
+                                        coords.boundsInRoot(),
+                                        with(density) { titleStyle.fontSize.toPx() }
+                                    )
+                                }
+                                .graphicsLayer { alpha = if (activeShare.titleLanded) 1f else 0f }
+                        } else Modifier
+                        Text(
+                            snapshot?.name ?: activeShare?.titleText ?: "安排训练",
+                            style = titleStyle,
+                            fontWeight = FontWeight.Bold,
+                            modifier = titleModifier
+                        )
                         Text("$date · ${stateLabel(resolution.state)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (snapshot != null) {
@@ -270,8 +472,16 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                     }
                 }
             }
+            }
         }
     }
+    // sheetHost 保存的是注册那一刻的 lambda；用 rememberUpdatedState 让已打开的弹窗始终读到
+    // 最新的 Room 数据，避免“排序已落库但弹窗还渲染旧列表”的回弹问题。
+    val latestDayActions by rememberUpdatedState(dayActions)
+    val latestEntries by rememberUpdatedState(entries)
+    val latestActions by rememberUpdatedState(actions)
+    val latestStages by rememberUpdatedState(stages)
+    val latestSettings by rememberUpdatedState(settings)
     val daySheetOpen = dayActionEditorOpen && snapshot != null
     LaunchedEffect(daySheetOpen, snapshot?.id, sheetHost) {
         val snap = snapshot
@@ -282,9 +492,9 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                 DayActionEditorSheet(
                     date = date,
                     snapshotId = snap.id,
-                    dayActions = dayActions,
-                    entries = entries,
-                    actions = actions,
+                    dayActions = latestDayActions,
+                    entries = latestEntries,
+                    actions = latestActions,
                     onDismiss = { if (pendingDayActionRemoval == null) dayActionEditorOpen = false },
                     onAdd = { actionId -> vm.addDayAction(date, actionId) },
                     onReorder = { orderedIds, onResult ->
@@ -304,33 +514,84 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
         }
     }
     val editingSheetOpen = complexActionId != null
-    LaunchedEffect(editingSheetOpen, editingEntryId, sheetHost) {
+    LaunchedEffect(editingSheetOpen, editingEntryId, sheetHost, complexMode, complexSwitchable, complexSide) {
         val actionId = complexActionId
         if (actionId != null && sheetHost != null) {
-            val editing = entries.firstOrNull { it.id == editingEntryId }
+            val action = latestActions.firstOrNull { it.id == actionId }
+            val libraryMode = action?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() }
+                ?: BodyweightMode.EXTERNAL
+            val editing = latestEntries.firstOrNull { it.id == editingEntryId }
             val editingPlaceholder = editing?.isPlaceholder == true
-            val seeded = complexSeed?.let { (r, w) ->
-                if (r.isNotBlank() || w.isNotBlank()) listOf(r.ifBlank { "8" } to w.ifBlank { "20" }) else null
+            // 编辑已有记录用该记录自己的模式；新建/把占位组转为正式组用卡片当前选的模式。
+            val sheetMode = if (editing != null && !editingPlaceholder) {
+                TrainingRules.entryMode(editing.mode, action?.bodyweightMode)
+            } else {
+                complexMode ?: libraryMode
             }
-            val initialStages = if (editingPlaceholder) listOf("" to "")
-                else if (editing != null) stages.filter { it.entryId == editing.id }.sortedBy { it.position }.map { it.reps.toString() to formatNumber(it.weightKg) }
-                else seeded ?: listOf("8" to "20")
+            val sheetSwitchable = isSwitchableMode(action?.bodyweightMode)
+            // 只在主输入框确有内容时带入已填的那一项，另一项保持空白；不再写死 8 次 / 20 kg。
+            // 复合组气泡会把历史记录的全部阶段一起带入编辑器。
+            val seeded = complexSeed?.let { rawStages ->
+                val mapped = rawStages.map { (r, w) ->
+                    r to if (sheetMode == BodyweightMode.BODYWEIGHT) "" else w
+                }.filter { (r, w) -> r.isNotBlank() || w.isNotBlank() }
+                mapped.ifEmpty { null }
+            }
+            val initialStages = when {
+                editingPlaceholder -> listOf("" to "")
+                editing != null -> latestStages
+                    .filter { it.entryId == editing.id }
+                    .sortedBy { it.position }
+                    .map {
+                        it.reps.toString() to if (sheetMode == BodyweightMode.BODYWEIGHT) "" else formatNumber(abs(it.weightKg))
+                    }
+                else -> seeded ?: listOf("" to "")
+            }
             sheetHost.show(
-                onDismissRequest = { complexActionId = null; editingEntryId = null; complexSeed = null }
+                onDismissRequest = {
+                    complexActionId = null; editingEntryId = null; complexSeed = null
+                    complexMode = null; complexSwitchable = false; complexSide = null
+                }
             ) {
                 SetEditorSheet(
-                    actionName = actions.firstOrNull { it.id == actionId }?.name ?: "动作",
+                    actionName = action?.name ?: "动作",
+                    mode = sheetMode,
+                    entryOrder = latestSettings.entryOrder,
                     initialIsPlaceholder = editingPlaceholder,
                     initialStages = initialStages,
                     onSave = { values ->
-                        val input = values.map { (r, w) -> (r.toIntOrNull() ?: 0) to (w.toDoubleOrNull() ?: Double.NaN) }
-                        val type = TrainingRules.classifySetType(input.map { it.second })
+                        val input = values.map { (r, w) ->
+                            (r.toIntOrNull() ?: 0) to if (sheetMode == BodyweightMode.BODYWEIGHT) 0.0
+                            else (w.toDoubleOrNull() ?: Double.NaN)
+                        }
+                        val type = if (sheetMode == BodyweightMode.BODYWEIGHT) SetType.NORMAL
+                        else TrainingRules.classifySetType(input.map { it.second })
                         val isNewSet = editing == null || editingPlaceholder
-                        if (editingPlaceholder) vm.convertPlaceholder(requireNotNull(editing).id, type, input)
-                        else vm.saveEntry(date, actionId, type, input, editing?.id)
+                        val savedSide = if (editing != null && !editingPlaceholder) null else complexSide
+                        val savedModeParam = when {
+                            editing != null && !editingPlaceholder -> editing.mode
+                            sheetSwitchable -> sheetMode.name
+                            else -> null
+                        }
+                        if (editingPlaceholder) {
+                            vm.convertPlaceholder(requireNotNull(editing).id, type, input, side = savedSide?.key, mode = savedModeParam)
+                        } else {
+                            vm.saveEntry(date, actionId, type, input, editing?.id, side = savedSide?.key, mode = savedModeParam)
+                        }
                         vm.clearDraft(date)
-                        if (isNewSet) autoStartRestAfterSet(vm, actionId) { restOverlayOpen = true }
+                        if (isNewSet) {
+                            val target = latestDayActions.firstOrNull {
+                                it.date == date && it.actionId == actionId && it.included
+                            }?.targetSets ?: 0
+                            val restOrder = restTargets.first
+                            val restTargetMap = restTargets.second
+                            startRestAfterSet(
+                                vm, date, actionId, restTargetMap[actionId] ?: target, savedSide,
+                                restOrder, restTargetMap
+                            ) { restOverlayOpen = true }
+                        }
                         complexSeed = null; complexActionId = null; editingEntryId = null
+                        complexMode = null; complexSwitchable = false; complexSide = null
                     }
                 )
             }
@@ -407,139 +668,82 @@ private fun DayActionEditorSheet(
             .map { it.actionId }
             .distinct()
             .toList()
-    val orderState = remember(date, snapshotId) { mutableStateOf(activeIds) }
-    var draggedActionId by remember(date, snapshotId) { mutableStateOf<String?>(null) }
-    var dragOffsetY by remember(date, snapshotId) { mutableFloatStateOf(0f) }
-    val cardHeights = remember(date, snapshotId) { mutableStateMapOf<String, Int>() }
-    var searchQuery by remember(date, snapshotId) { mutableStateOf("") }
-    val haptics = LocalHapticFeedback.current
-    LaunchedEffect(activeIds) {
-        if (orderState.value.toSet() != activeIds.toSet() || orderState.value.size != activeIds.size) {
-            orderState.value = activeIds
-        }
-    }
     val density = LocalDensity.current
     val spacingPx = with(density) { 10.dp.toPx() }
-    val fallbackCardHeightPx = with(density) { 56.dp.toPx() }
+    // 与模板排序共用同一套绝对定位拖拽列：松手后卡片落回新槽位，其他卡片弹性让位；
+    // 事实列表 activeIds 是唯一顺序来源，落库被拒绝时用 sync 回滚。
+    val dragState = rememberDragReorderState(
+        keys = activeIds,
+        spacingPx = spacingPx,
+        fallbackItemHeightPx = with(density) { 56.dp.toPx() }
+    )
+    val latestActiveIds by rememberUpdatedState(activeIds)
+    val scroll = rememberScrollState()
+    var viewport by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    var searchQuery by remember(date, snapshotId) { mutableStateOf("") }
     val byId = actions.associateBy { it.id }
     val addable = actions.filter {
         it.deletedAt == null && !it.archived && it.id !in activeIds
     }
     val query = searchQuery.trim()
     val filteredAddable = if (query.isEmpty()) addable else addable.filter { it.name.contains(query, ignoreCase = true) }
+    val orderedIds = dragState.order.toList()
 
     Column(
         Modifier
             .fillMaxWidth()
             .heightIn(max = 636.dp)
-            .verticalScroll(rememberScrollState())
+            .onGloballyPositioned { viewport = it }
+            .verticalScroll(scroll)
             .padding(horizontal = 20.dp)
             .padding(top = 14.dp, bottom = 24.dp)
             .testTag("day-action-editor"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text("调整当天动作", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text("只改变 $date；模板定义和其他日期不变。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                LiquidGlassButton(
-                    text = "完成",
-                    onClick = onDismiss,
-                    compact = true,
-                    modifier = Modifier.testTag("day-action-close")
-                )
+                // 右上角 × 关闭弹层（沿用原「完成」按钮的 testTag）。
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("day-action-close"))
             }
-            Text("长按动作卡片或左侧手柄拖动排序。移除动作不会删除已记录的组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (orderState.value.isEmpty()) {
+            Text("长按动作卡片或左侧手柄拖动排序；左滑或点右侧 × 移除动作。移除动作不会删除已记录的组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (orderedIds.isEmpty()) {
                 Text("当天当前没有动作，请从下方动作库加入。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            orderState.value.forEachIndexed { index, actionId ->
+            SwipeDragReorderColumn(
+                keys = activeIds,
+                state = dragState,
+                onDragFinished = { newOrder ->
+                    if (newOrder != latestActiveIds) {
+                        onReorder(newOrder) { result ->
+                            if (result is DayActionChangeResult.Rejected) dragState.sync(latestActiveIds)
+                        }
+                    }
+                },
+                onDeleteClick = { actionId -> onRemove(actionId) },
+                modifier = Modifier.fillMaxWidth(),
+                spacing = 10.dp,
+                cornerRadius = 18.dp,
+                actionWidth = 88.dp,
+                actionLabel = "移除",
+                fallbackItemHeight = 56.dp,
+                scrollState = scroll,
+                viewportCoordinates = viewport,
+                itemModifier = { actionId -> Modifier.fillMaxWidth().testTag("day-action-row-$actionId") },
+                actionModifier = { actionId -> Modifier.testTag("day-action-swipe-remove-$actionId") }
+            ) { actionId ->
+                val index = orderedIds.indexOf(actionId)
                 val actionName = byId[actionId]?.name ?: "已删除动作（历史保留）"
-                val isDragging = draggedActionId == actionId
-                key(actionId) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(
-                        alpha = if (isDragging) .95f else .58f
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .onGloballyPositioned { coordinates ->
-                            if (coordinates.size.height > 0) cardHeights[actionId] = coordinates.size.height
-                        }
-                        .graphicsLayer {
-                            translationY = if (isDragging) dragOffsetY else 0f
-                            if (isDragging) {
-                                scaleX = 1.02f
-                                scaleY = 1.02f
-                            }
-                        }
-                        .testTag("day-action-row-$actionId")
-                        .pointerInput(actionId, activeIds) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    dragOffsetY = 0f
-                                    draggedActionId = actionId
-                                },
-                                onDragEnd = {
-                                    draggedActionId = null
-                                    dragOffsetY = 0f
-                                    val finalOrder = orderState.value
-                                    if (finalOrder != activeIds) {
-                                        onReorder(finalOrder) { result ->
-                                            if (result is DayActionChangeResult.Rejected) {
-                                                orderState.value = activeIds
-                                            }
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    draggedActionId = null
-                                    dragOffsetY = 0f
-                                    orderState.value = activeIds
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragOffsetY += dragAmount.y
-                                    while (true) {
-                                        val current = orderState.value
-                                        val from = current.indexOf(actionId)
-                                        if (from < 0) break
-                                        val draggedHeight = (cardHeights[actionId] ?: fallbackCardHeightPx.toInt()).toFloat()
-                                        if (dragOffsetY > 0f && from < current.lastIndex) {
-                                            val nextId = current[from + 1]
-                                            val nextHeight = (cardHeights[nextId] ?: fallbackCardHeightPx.toInt()).toFloat()
-                                            val threshold = draggedHeight / 2f + spacingPx + nextHeight / 2f
-                                            if (dragOffsetY > threshold) {
-                                                orderState.value = current.toMutableList().apply {
-                                                    val moved = removeAt(from)
-                                                    add(from + 1, moved)
-                                                }
-                                                dragOffsetY -= draggedHeight + spacingPx
-                                                continue
-                                            }
-                                        }
-                                        if (dragOffsetY < 0f && from > 0) {
-                                            val prevId = current[from - 1]
-                                            val prevHeight = (cardHeights[prevId] ?: fallbackCardHeightPx.toInt()).toFloat()
-                                            val threshold = draggedHeight / 2f + spacingPx + prevHeight / 2f
-                                            if (dragOffsetY < -threshold) {
-                                                orderState.value = current.toMutableList().apply {
-                                                    val moved = removeAt(from)
-                                                    add(from - 1, moved)
-                                                }
-                                                dragOffsetY += prevHeight + spacingPx
-                                                continue
-                                            }
-                                        }
-                                        break
-                                    }
-                                }
-                            )
-                        }
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .58f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -559,7 +763,7 @@ private fun DayActionEditorSheet(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
-                        Text("${index + 1}", Modifier.padding(horizontal = 6.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text("${(index + 1).coerceAtLeast(1)}", Modifier.padding(horizontal = 6.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         Text(actionName, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                         IconButton(
                             onClick = { onRemove(actionId) },
@@ -573,7 +777,6 @@ private fun DayActionEditorSheet(
                             )
                         }
                     }
-                }
                 }
             }
             HorizontalDivider()
@@ -627,8 +830,12 @@ private fun DayActionEditorSheet(
 @Composable
 private fun RestTimerPanel(
     vm: FitNoteViewModel,
+    date: String,
+    nextActionLabel: String?,
     overlayOpen: Boolean,
-    onOverlayOpenChange: (Boolean) -> Unit
+    onOverlayOpenChange: (Boolean) -> Unit,
+    openAsFinished: Boolean = false,
+    onOpenAsFinishedConsumed: () -> Unit = {}
 ) {
     val timer by vm.timer.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -654,9 +861,9 @@ private fun RestTimerPanel(
             lastRemaining = remaining
             if (restFinished && remaining > 0) restFinished = false
             if (remaining <= 0) {
+                // 提醒（响铃、震动、通知）统一由后台服务/广播在到点时触发一次；
+                // 界面这里只切到“休息结束”状态，不再重复响铃或抢先销毁计时服务。
                 restFinished = true
-                vm.completeRest()
-                playRestFinishedAlert(context)
             }
         } else if (wasRunning) {
             wasRunning = false
@@ -670,10 +877,27 @@ private fun RestTimerPanel(
             }
         }
     }
+    LaunchedEffect(overlayOpen, openAsFinished) {
+        if (overlayOpen && openAsFinished) {
+            restFinished = true
+            onOpenAsFinishedConsumed()
+        }
+    }
+    // 页内计时文本与弹窗圆环共用同一套节拍：最后 5 秒每秒脉冲一次，休息结束时标题柔和放大强调。
+    val miniPulse by rememberTickPulse(beat = remaining, active = running && remaining in 1..5)
+    val miniFinish by rememberFinishEmphasis(restFinished && !running)
     Panel(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("组间休息", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "组间休息",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.graphicsLayer {
+                        val s = 1f + 0.08f * miniFinish
+                        scaleX = s
+                        scaleY = s
+                    }
+                )
                 if (running) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
@@ -681,7 +905,12 @@ private fun RestTimerPanel(
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.testTag("rest-timer-mini")
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = miniPulse
+                                    scaleY = miniPulse
+                                }
+                                .testTag("rest-timer-mini")
                         )
                         TextButton(
                             onClick = { onOverlayOpenChange(true) },
@@ -700,7 +929,9 @@ private fun RestTimerPanel(
                 text = if (running) "重新计时" else "开始休息",
                 onClick = {
                     restFinished = false
-                    vm.startRest()
+                    val seconds = restDraft.roundToInt().coerceIn(15, 300)
+                    vm.updateSettings { it.copy(defaultRestSeconds = seconds) }
+                    vm.startRest(seconds, nextActionLabel, date)
                     onOverlayOpenChange(true)
                     if (!granted) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
@@ -716,26 +947,35 @@ private fun RestTimerPanel(
                 value = restDraft,
                 onValueChange = { restDraft = it },
                 valueRange = 15f..300f,
-                onValueChangeFinished = {
-                    val seconds = ((restDraft / 5f).roundToInt() * 5).coerceIn(15, 300)
-                    restDraft = seconds.toFloat()
-                    vm.updateSettings { it.copy(defaultRestSeconds = seconds) }
-                },
                 modifier = Modifier.fillMaxWidth().testTag("rest-duration-slider")
             )
+            LaunchedEffect(restDraft) {
+                delay(400)
+                val seconds = restDraft.roundToInt().coerceIn(15, 300)
+                if (seconds != settings.defaultRestSeconds) {
+                    vm.updateSettings { it.copy(defaultRestSeconds = seconds) }
+                }
+            }
         }
         if (!granted) Text("未授予通知权限：训练仍会保存，但应用被系统暂停或回收后无法保证到点提醒。", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
     }
     if (overlayOpen && (running || restFinished)) {
+        val dialogLabel = timer?.label?.takeIf {
+            it.isNotBlank() && it != com.fitnote.app.platform.TimerScheduler.DEFAULT_LABEL
+        } ?: nextActionLabel
         RestCountdownDialog(
             remainingSeconds = if (running) remaining else 0,
             totalSeconds = (timer?.durationSeconds ?: lastDuration).coerceAtLeast(1),
             finished = restFinished,
+            label = dialogLabel,
             onMinus10 = { vm.adjustRest(-10) },
             onPlus10 = { vm.adjustRest(10) },
             onAgain = {
                 restFinished = false
-                vm.startRest(lastDuration)
+                // 沿用本次休息记住的“下一组”动作名；没有则回退到当前下一个待练动作。
+                val againLabel = timer?.label?.takeIf { it.isNotBlank() && it != com.fitnote.app.platform.TimerScheduler.DEFAULT_LABEL }
+                    ?: nextActionLabel
+                vm.startRest(lastDuration, againLabel, date)
             },
             onFinish = {
                 restFinished = false
@@ -755,6 +995,7 @@ private fun RestCountdownDialog(
     remainingSeconds: Int,
     totalSeconds: Int,
     finished: Boolean,
+    label: String?,
     onMinus10: () -> Unit,
     onPlus10: () -> Unit,
     onAgain: () -> Unit,
@@ -772,65 +1013,16 @@ private fun RestCountdownDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(if (finished) "休息结束" else "组间休息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val stroke = 11.dp.toPx()
-                    val inset = stroke / 2
-                    val diameter = size.minDimension - stroke
-                    val radius = diameter / 2
-                    val center = Offset(size.width / 2, size.height / 2)
-                    val fraction = if (finished) 0f else (remainingSeconds.toFloat() / totalSeconds.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    drawCircle(
-                        color = colors.primary.copy(alpha = 0.07f),
-                        radius = (radius - stroke).coerceAtLeast(0f),
-                        center = center
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(colors.primary.copy(alpha = 0.10f), Color.Transparent),
-                            center = center,
-                            radius = radius
-                        ),
-                        radius = radius,
-                        center = center
-                    )
-                    drawArc(
-                        color = colors.outlineVariant.copy(alpha = .55f),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = Size(diameter, diameter),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    if (fraction > 0f) {
-                        drawArc(
-                            color = colors.primary,
-                            startAngle = -90f,
-                            sweepAngle = 360f * fraction,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = Size(diameter, diameter),
-                            style = Stroke(width = stroke, cap = StrokeCap.Round)
-                        )
-                    }
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60),
-                        style = MaterialTheme.typography.displayMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (finished) colors.primary else colors.onSurface,
-                        modifier = Modifier.testTag("rest-countdown-time")
-                    )
-                    Text(
-                        if (finished) "休息结束" else "剩余时间",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.testTag("rest-countdown-status")
-                    )
-                }
+            if (!label.isNullOrBlank()) {
+                Text(
+                    "下一组：$label",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("rest-countdown-label")
+                )
             }
+            RestCountdownDial(remainingSeconds, totalSeconds, finished)
             if (finished) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -880,45 +1072,280 @@ private fun RestCountdownDialog(
     }
 }
 
+/**
+ * 组间休息倒计时圆盘（倒计时弹窗与动效演示页共用）。
+ * - 圆环进度按剩余秒数每秒线性补间，弧线连续走而不是一秒跳一格；
+ * - 最后 5 秒数字每秒脉冲一次；
+ * - 休息结束时文字放大并向外扩散一圈主色涟漪。
+ */
+@Composable
+internal fun RestCountdownDial(
+    remainingSeconds: Int,
+    totalSeconds: Int,
+    finished: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = LocalMotionEnabled.current
+    val targetFraction = if (finished) 0f else (remainingSeconds.toFloat() / totalSeconds.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val fraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = if (motion) Motion.tweenTimerTick() else snap(),
+        label = "rest-dial-fraction"
+    )
+    val pulse by rememberTickPulse(beat = remainingSeconds, active = !finished && remainingSeconds in 1..5)
+    val finish by rememberFinishEmphasis(finished)
+    Box(modifier.size(240.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 11.dp.toPx()
+            val inset = stroke / 2
+            val diameter = size.minDimension - stroke
+            val radius = diameter / 2
+            val center = Offset(size.width / 2, size.height / 2)
+            drawCircle(
+                color = colors.primary.copy(alpha = 0.07f),
+                radius = (radius - stroke).coerceAtLeast(0f),
+                center = center
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.primary.copy(alpha = 0.10f), Color.Transparent),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+            drawArc(
+                color = colors.outlineVariant.copy(alpha = .55f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(diameter, diameter),
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            if (fraction > 0f) {
+                drawArc(
+                    color = colors.primary,
+                    startAngle = -90f,
+                    sweepAngle = 360f * fraction,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = Size(diameter, diameter),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
+            // 结束强调：一圈主色涟漪从圆环向外扩散并淡出。
+            val f = finish
+            if (f > 0f && f < 1f) {
+                drawCircle(
+                    color = colors.primary.copy(alpha = 0.45f * (1f - f)),
+                    radius = radius + 12.dp.toPx() * f,
+                    center = center,
+                    style = Stroke(width = 3.dp.toPx())
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60),
+                style = MaterialTheme.typography.displayMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (finished) colors.primary else colors.onSurface,
+                modifier = Modifier
+                    .graphicsLayer {
+                        val s = pulse * (1f + 0.06f * finish)
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .testTag("rest-countdown-time")
+            )
+            Text(
+                if (finished) "休息结束" else "剩余时间",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.testTag("rest-countdown-status")
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActionEntryCard(
     action: ActionEntity?, actionId: String, target: Int, entries: List<EntryEntity>, stages: List<StageEntity>,
     comparison: TrainingCardComparison,
     initialWeight: String, initialReps: String, settings: ThemeSettings,
+    date: String,
+    cardState: WorkoutCardStateStore,
+    sideRestEnabled: Boolean,
     onHistory: () -> Unit,
-    onAdd: (String, String) -> Boolean, onComplex: (String, String) -> Unit, onEdit: (EntryEntity) -> Unit,
+    onAdd: (String, String, BodyweightMode, SetSide?) -> Boolean,
+    onComplex: (List<Pair<String, String>>, BodyweightMode, SetSide?) -> Unit,
+    onEdit: (EntryEntity, SetSide?) -> Unit,
     onDelete: (EntryEntity) -> Unit, onDraft: (String, String) -> Unit
 ) {
-    var weight by remember(actionId) { mutableStateOf(initialWeight) }
+    val libraryMode = action?.bodyweightMode?.let { raw -> runCatching { BodyweightMode.valueOf(raw) }.getOrNull() } ?: BodyweightMode.EXTERNAL
+    // 只有动作库标成自重/辅助/负重自重的动作才在输入框与确认按钮之间显示三选一下拉。
+    val switchable = isSwitchableMode(libraryMode)
+    var selectedModeRaw by remember(actionId, date) {
+        mutableStateOf(
+            cardState.modeOverride(date, actionId)?.takeIf { isSwitchableMode(it) } ?: libraryMode
+        )
+    }
+    val activeMode = if (switchable) selectedModeRaw else libraryMode
+    val isBodyweight = activeMode == BodyweightMode.BODYWEIGHT
+    val weightPlaceholder = when (activeMode) {
+        BodyweightMode.ASSISTED -> "辅助重量"
+        BodyweightMode.WEIGHTED -> "附加重量"
+        else -> "重量"
+    }
+    var weight by remember(actionId) { mutableStateOf(if (isBodyweight) "" else initialWeight) }
     var reps by remember(actionId) { mutableStateOf(initialReps) }
     var touched by remember(actionId) { mutableStateOf(false) }
+    var filledKey by remember(actionId) { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<EntryEntity?>(null) }
-    var expanded by rememberSaveable(actionId) { mutableStateOf(true) }
+    // 折叠状态按「训练日期 + 动作」持久化：返回日历或切到其他页面再回来仍保持折叠/展开。
+    var expanded by remember(actionId, date) { mutableStateOf(!cardState.isCollapsed(date, actionId)) }
     val weightFocus = remember { FocusRequester() }
     val repsFocus = remember { FocusRequester() }
-    val mode = action?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL
-    if (touched) LaunchedEffect(weight, reps) { onDraft(weight, reps) }
-    val effectiveCount = entries.count { !it.isPlaceholder }
-    val entryVolumes = entries.filter { !it.isPlaceholder }.associate { entry ->
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val validEntries = entries.filter { !it.isPlaceholder }
+    val sideFlow = action?.isUnilateral == true && sideRestEnabled
+    val leftCount = validEntries.count { TrainingRules.normalizeSide(it.side) == SetSide.LEFT.key }
+    val rightCount = validEntries.count { TrainingRules.normalizeSide(it.side) == SetSide.RIGHT.key }
+    val effectiveCount = TrainingRules.recordedSetCount(validEntries.map { it.side })
+    // 没有模板目标组数（手动加入当天 / 旧导入数据 targetSets = 0）时，沿用上次同动作的有效组数，
+    // 没有历史就按默认 3 组：避免进度分母拿“已记录组数”凑成 N/N 却永远等不到自动收起。
+    val goalSets = effectiveGoalSets(target, comparison.latestSets.size)
+    // 当前侧别由当天左右记录数自动推算（右多→下一次左侧，相等→右侧），也可手动点选，保存一组后回到自动推算。
+    val derivedSide = if (rightCount > leftCount) SetSide.LEFT else SetSide.RIGHT
+    var sideManualRaw by remember(actionId, date) {
+        mutableStateOf(cardState.sideOverride(date, actionId)?.key)
+    }
+    val currentSide = if (sideFlow) SetSide.fromKey(sideManualRaw) ?: derivedSide else null
+    val currentSideOrdinal = when (currentSide) {
+        SetSide.LEFT -> leftCount + 1
+        SetSide.RIGHT -> rightCount + 1
+        null -> 0
+    }
+    val progressText = when {
+        sideFlow -> "已记录 $effectiveCount/${goalSets.coerceAtLeast(effectiveCount)} 组（右 $rightCount · 左 $leftCount）"
+        goalSets > 0 -> "已记录 $effectiveCount/${goalSets.coerceAtLeast(effectiveCount)} 组"
+        else -> "已记录 $effectiveCount 组"
+    }
+    // 达到目标组数后自动收起：每张卡每天只在首次达到时触发一次，之后完全听用户手动操作。
+    LaunchedEffect(effectiveCount, goalSets, date, actionId) {
+        if (goalSets > 0 && effectiveCount >= goalSets && !cardState.isAutoCollapsed(date, actionId)) {
+            cardState.markAutoCollapsed(date, actionId)
+            cardState.setCollapsed(date, actionId, true)
+            expanded = false
+        }
+    }
+
+    val entryModes = validEntries.associate { entry -> entry.id to TrainingRules.entryMode(entry.mode, libraryMode.name) }
+    val entrySides = validEntries.associate { entry -> entry.id to TrainingRules.normalizeSide(entry.side) }
+    if (touched) LaunchedEffect(weight, reps) { onDraft(if (isBodyweight) "" else weight, reps) }
+    // 自动带入：常规记录取该动作最近一次有有效组的训练日里同一序号的组；
+    // 单边休息开启后按“同侧同序号”取（这次做右侧第 2 组就带入上次右侧第 2 组）。
+    val autoFillSet = if (sideFlow && currentSide != null) {
+        comparison.latestSets.firstOrNull { it.side == currentSide.key && it.sideOrdinal == currentSideOrdinal }
+    } else {
+        comparison.latestSets.getOrNull(effectiveCount)
+    }
+    val autoFillStage = autoFillSet?.stages?.firstOrNull()
+    val autoFillWeight = if (isBodyweight) "" else autoFillStage?.let { formatNumber(abs(it.weightKg)) }.orEmpty()
+    val autoFillReps = autoFillStage?.reps?.toString().orEmpty()
+    val fillKey = "$effectiveCount:${activeMode.name}:${currentSide?.key.orEmpty()}"
+    LaunchedEffect(settings.autoFill, fillKey, autoFillWeight, autoFillReps, activeMode) {
+        if (!settings.autoFill) return@LaunchedEffect
+        if (filledKey == fillKey) return@LaunchedEffect
+        if (touched) return@LaunchedEffect
+        // First composition with a real draft: the user's own unconfirmed input wins.
+        if (filledKey == null && (initialWeight.isNotEmpty() || initialReps.isNotEmpty())) {
+            filledKey = fillKey
+            return@LaunchedEffect
+        }
+        weight = autoFillWeight
+        reps = autoFillReps
+        touched = false
+        filledKey = fillKey
+    }
+    val entryVolumes = validEntries.associate { entry ->
         val ss = stages.filter { it.entryId == entry.id }.sortedBy { it.position }
         val type = runCatching { SetType.valueOf(entry.type) }.getOrDefault(SetType.NORMAL)
-        val domain = Entry(entry.id, entry.actionId, type, false, ss.map { Stage(it.id, it.position, it.reps, it.weightKg) })
-        entry.id to TrainingRules.entryTotal(domain, mode, action?.isUnilateral == true)
+        val entryMode = entryModes.getValue(entry.id)
+        val side = entrySides.getValue(entry.id)
+        val domain = Entry(entry.id, entry.actionId, type, false, ss.map { Stage(it.id, it.position, it.reps, it.weightKg) }, side = side, mode = entryMode)
+        entry.id to TrainingRules.entryTotal(domain, libraryMode, action?.isUnilateral == true)
     }
     val actionTotalVolume = entryVolumes.values.sum()
-    val volumeText = "总容量 ${formatNumber(actionTotalVolume)} kg"
+    val totalReps = validEntries.sumOf { entry -> stages.filter { it.entryId == entry.id }.sumOf { it.reps.coerceAtLeast(0) } }
+    val assistEntries = validEntries.filter { entryModes[it.id] == BodyweightMode.ASSISTED }
+    val assistReps = assistEntries.sumOf { entry -> stages.filter { it.entryId == entry.id }.sumOf { it.reps.coerceAtLeast(0) } }
+    val assistVolume = assistEntries.sumOf { entry ->
+        stages.filter { it.entryId == entry.id }.sumOf { abs(it.weightKg) * it.reps.coerceAtLeast(0) }
+    }
+    val averageAssist = if (assistReps > 0) assistVolume / assistReps else 0.0
+    val bodyweightReps = validEntries.filter { entryModes[it.id] == BodyweightMode.BODYWEIGHT }
+        .sumOf { entry -> stages.filter { it.entryId == entry.id }.sumOf { it.reps.coerceAtLeast(0) } }
+    val distinctModes = entryModes.values.distinct()
+    val volumeText = if (distinctModes.size <= 1) {
+        when (distinctModes.firstOrNull() ?: activeMode) {
+            BodyweightMode.BODYWEIGHT -> "总次数 $totalReps 次"
+            BodyweightMode.ASSISTED ->
+                if (totalReps > 0) "总次数 $totalReps 次 · 平均辅助 ${formatNumber(TrainingRules.roundWeight(averageAssist))} kg"
+                else "总次数 0 次"
+            BodyweightMode.WEIGHTED -> "附加容量 ${formatNumber(actionTotalVolume)} kg"
+            BodyweightMode.EXTERNAL -> "总容量 ${formatNumber(actionTotalVolume)} kg"
+        }
+    } else {
+        val hasLoad = distinctModes.any { it == BodyweightMode.EXTERNAL || it == BodyweightMode.WEIGHTED }
+        val hasAssist = distinctModes.contains(BodyweightMode.ASSISTED)
+        val hasBodyweight = distinctModes.contains(BodyweightMode.BODYWEIGHT)
+        buildList {
+            if (hasLoad) add("总容量 ${formatNumber(actionTotalVolume)} kg")
+            if (hasAssist) {
+                add(
+                    if (assistReps > 0) "辅助 $assistReps 次 · 平均辅助 ${formatNumber(TrainingRules.roundWeight(averageAssist))} kg"
+                    else "辅助 0 次"
+                )
+            }
+            if (hasBodyweight) add("自重 $bodyweightReps 次")
+        }.joinToString(" · ")
+    }
+    val selectedModeLabel = when (activeMode) {
+        BodyweightMode.BODYWEIGHT -> "自重"
+        BodyweightMode.WEIGHTED -> "负重"
+        BodyweightMode.ASSISTED -> "辅助"
+        BodyweightMode.EXTERNAL -> "负重"
+    }
     val submitSet = {
-        val saved = onAdd(weight, reps)
+        val saved = onAdd(if (isBodyweight) "" else weight, reps, activeMode, currentSide)
         if (saved) {
             touched = false
+            if (sideFlow) {
+                sideManualRaw = null
+                cardState.setSideOverride(date, actionId, null)
+            }
             if (!settings.autoFill) {
                 weight = ""
                 reps = ""
             }
+            // 回车/确认提交后主动收起键盘并释放输入框焦点，避免键盘挡住后面的动作卡片和计时面板。
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
         }
         saved
     }
+    // 新记录的组行入场：和上一帧的 entry id 集合对比，只给本次新出现的行播一次入场动画。
+    val currentEntryIds = entries.mapTo(LinkedHashSet()) { it.id }
+    val previousEntryIds = remember(actionId, date) { mutableStateOf<Set<String>?>(null) }
+    val freshEntryIds = previousEntryIds.value?.let { prev -> currentEntryIds - prev }.orEmpty()
+    SideEffect { if (previousEntryIds.value != currentEntryIds) previousEntryIds.value = currentEntryIds }
     Panel(Modifier.fillMaxWidth().testTag("workout-action-card-$actionId")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -931,15 +1358,48 @@ private fun ActionEntryCard(
                     .clickable(onClick = onHistory)
                     .testTag("workout-action-history-$actionId")
             )
+            // 只有单边休息开关打开时，卡片才显示“单侧”标识与左右侧流程。
+            if (sideFlow) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = .14f)
+                ) {
+                    Text(
+                        "单侧",
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("workout-action-unilateral-$actionId"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             TextButton(
-                onClick = { expanded = !expanded },
+                onClick = {
+                    val next = !expanded
+                    expanded = next
+                    cardState.setCollapsed(date, actionId, !next)
+                },
                 modifier = Modifier.testTag("workout-action-toggle-$actionId")
             ) { Text(if (expanded) "收起" else "展开") }
         }
-        if (!expanded) {
+        // 气泡填充只控制这条“上次第 N 组”快捷气泡；自动带入开启时两者互斥，不显示气泡。
+        val bubbleSet = if (sideFlow && currentSide != null) {
+            comparison.latestSets.firstOrNull { it.side == currentSide.key && it.sideOrdinal == currentSideOrdinal }
+        } else {
+            comparison.latestSets.getOrNull(effectiveCount)
+        }
+        val showSideRow = sideFlow && currentSide != null
+        val showBubble = settings.bubbleFill && !settings.autoFill && bubbleSet != null
+        // 展开体里的条目数：单侧行（可选）+ 每组一行 + 上次气泡（可选）+ 输入行 + 进度行 + 历史摘要。
+        val bodyItemCount = (if (showSideRow) 1 else 0) + entries.size + (if (showBubble) 1 else 0) + 3
+        val stagger = rememberStaggerReveal(visible = expanded, itemCount = bodyItemCount)
+        val collapsedSummary: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "已记录 $effectiveCount/${target.coerceAtLeast(effectiveCount)} 组",
+                    progressText,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("workout-action-total-volume-$actionId")
@@ -952,12 +1412,49 @@ private fun ActionEntryCard(
                     modifier = Modifier.testTag("workout-action-volume-$actionId")
                 )
             }
-        } else {
+        }
+        val expandedBody: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.Top) {
+            var itemIndex = 0
+            if (showSideRow && currentSide != null) {
+                StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "第${chineseNumber(currentSideOrdinal)}组 · 当前${currentSide.label}",
+                        modifier = Modifier.weight(1f).testTag("workout-current-side-$actionId"),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    listOf(SetSide.RIGHT, SetSide.LEFT).forEach { side ->
+                        FilterChip(
+                            selected = currentSide == side,
+                            onClick = {
+                                sideManualRaw = side.key
+                                cardState.setSideOverride(date, actionId, side)
+                            },
+                            label = { Text(side.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("workout-side-${side.key}-$actionId")
+                        )
+                    }
+                }
+                }
+            }
             var effectiveIndex = 0
             var placeholderIndex = 0
+            val sideIndexes = mutableMapOf<String, Int>()
             entries.forEach { entry ->
                 if (entry.isPlaceholder) {
                     placeholderIndex++
+                    StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
+                    AnimatedSetRow(
+                        animateIn = entry.id in freshEntryIds,
+                        highlightColor = MaterialTheme.colorScheme.primary
+                    ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .45f),
                         shape = RoundedCornerShape(14.dp),
@@ -965,7 +1462,7 @@ private fun ActionEntryCard(
                             .fillMaxWidth()
                             .testTag("placeholder-row-$actionId-$placeholderIndex")
                             .combinedClickable(
-                                onClick = { onEdit(entry) },
+                                onClick = { onEdit(entry, currentSide) },
                                 onLongClick = { pendingDelete = entry }
                             )
                     ) {
@@ -984,27 +1481,47 @@ private fun ActionEntryCard(
                             }
                         }
                     }
+                    }
+                    }
                 } else {
                     effectiveIndex++
                     val ss = stages.filter { it.entryId == entry.id }.sortedBy { it.position }
                     val type = runCatching { SetType.valueOf(entry.type) }.getOrDefault(SetType.NORMAL)
-                    val domain = Entry(entry.id, entry.actionId, type, false, ss.map { Stage(it.id, it.position, it.reps, it.weightKg) })
+                    val entryMode = entryModes.getValue(entry.id)
+                    val side = entrySides[entry.id]
+                    val rowLabel = if (side != null) {
+                        val n = (sideIndexes[side] ?: 0) + 1
+                        sideIndexes[side] = n
+                        "第${chineseNumber(n)}组${SetSide.labelOf(side)}"
+                    } else {
+                        "第${chineseNumber(effectiveIndex)}组"
+                    }
                     val setComparison = comparison.sets.firstOrNull { it.entryId == entry.id }
-                    val stageSummary = ss.joinToString(" + ") { "${it.reps}×${formatNumber(it.weightKg)}kg" }
+                    val stageSummary = ss.joinToString(" + ") { stageSummaryText(it.reps, it.weightKg, entryMode) }
                     val recordSummary = if (type == SetType.NORMAL) stageSummary else "${type.label} · $stageSummary"
-                    val deltaText = comparisonDeltaText(setComparison)
+                    val deltaText = comparisonDeltaText(setComparison, entryMode)
+                    StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
+                    AnimatedSetRow(
+                        animateIn = entry.id in freshEntryIds,
+                        highlightColor = MaterialTheme.colorScheme.primary
+                    ) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .65f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .combinedClickable(
-                                onClick = { onEdit(entry) },
+                                onClick = { onEdit(entry, null) },
                                 onLongClick = { pendingDelete = entry }
                             )
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("第${chineseNumber(effectiveIndex)}组：", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "$rowLabel：",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("workout-set-label-$actionId-$effectiveIndex")
+                            )
                             Spacer(Modifier.width(10.dp))
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1027,13 +1544,15 @@ private fun ActionEntryCard(
                             }
                         }
                     }
+                    }
+                    }
                 }
             }
-            // 只提示“下一组”的建议值：这次已经做满（或超过）上次组数时，不再回退显示最后一组。
-            val bubbleSet = comparison.latestSets.getOrNull(effectiveCount)
-            if (settings.bubbleFill && bubbleSet != null) {
-                val bubbleNumber = effectiveCount + 1
-                val bubbleStage = bubbleSet.stages.firstOrNull()
+            if (showBubble && bubbleSet != null) {
+                val bubbleNumber = bubbleSet.side?.let { bubbleSet.sideOrdinal } ?: (effectiveCount + 1)
+                val bubbleSideLabel = SetSide.labelOf(bubbleSet.side)
+                val bubbleStages = bubbleSet.stages
+                StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -1041,15 +1560,27 @@ private fun ActionEntryCard(
                         modifier = Modifier
                             .testTag("history-bubble-$actionId")
                             .clickable {
-                                if (bubbleStage != null) {
-                                    weight = formatNumber(abs(bubbleStage.weightKg))
-                                    reps = bubbleStage.reps.toString()
-                                    touched = true
+                                if (bubbleStages.size > 1) {
+                                    // 复合组（多个阶段）：单组输入框只能装一段，直接把上次全部阶段带入组编辑器。
+                                    onComplex(
+                                        bubbleStages.map { stage ->
+                                            stage.reps.toString() to if (isBodyweight) "" else formatNumber(abs(stage.weightKg))
+                                        },
+                                        activeMode,
+                                        currentSide
+                                    )
+                                } else {
+                                    val bubbleStage = bubbleStages.firstOrNull()
+                                    if (bubbleStage != null) {
+                                        weight = if (isBodyweight) "" else formatNumber(abs(bubbleStage.weightKg))
+                                        reps = bubbleStage.reps.toString()
+                                        touched = true
+                                    }
                                 }
                             }
                     ) {
                         Text(
-                            "上次第${bubbleNumber}组 ${historicalSetText(bubbleSet, mode)}",
+                            "上次第${bubbleNumber}组$bubbleSideLabel ${historicalSetText(bubbleSet, bubbleSet.mode)}",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1057,25 +1588,41 @@ private fun ActionEntryCard(
                         )
                     }
                 }
+                }
             }
+            StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val firstIsWeight = settings.entryOrder != "repsFirst"
-                if (firstIsWeight) {
+                if (isBodyweight) {
+                    // 自重：只有次数一个输入框，回车/完成直接提交本组。
+                    SetValueField(
+                        value = reps,
+                        onValueChange = { reps = it; touched = true },
+                        placeholder = "次数",
+                        unit = "次",
+                        modifier = Modifier.weight(1f),
+                        focusRequester = repsFocus,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitSet() }, onNext = { submitSet() }),
+                        testTag = "reps-$actionId",
+                        filled = true
+                    )
+                } else if (firstIsWeight) {
                     SetValueField(
                         value = weight,
                         onValueChange = { weight = it; touched = true },
-                        placeholder = "重量",
+                        placeholder = weightPlaceholder,
                         unit = "kg",
                         modifier = Modifier.weight(1f),
                         focusRequester = weightFocus,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                         keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }, onDone = { submitSet() }),
                         testTag = "weight-$actionId",
-                        filled = settings.bubbleFill
+                        filled = true
                     )
                     SetValueField(
                         value = reps,
@@ -1087,7 +1634,7 @@ private fun ActionEntryCard(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitSet() }, onNext = { weightFocus.requestFocus() }),
                         testTag = "reps-$actionId",
-                        filled = settings.bubbleFill
+                        filled = true
                     )
                 } else {
                     SetValueField(
@@ -1100,19 +1647,42 @@ private fun ActionEntryCard(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                         keyboardActions = KeyboardActions(onNext = { weightFocus.requestFocus() }, onDone = { submitSet() }),
                         testTag = "reps-$actionId",
-                        filled = settings.bubbleFill
+                        filled = true
                     )
                     SetValueField(
                         value = weight,
                         onValueChange = { weight = it; touched = true },
-                        placeholder = "重量",
+                        placeholder = weightPlaceholder,
                         unit = "kg",
                         modifier = Modifier.weight(1f),
                         focusRequester = weightFocus,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onNext = { repsFocus.requestFocus() }, onDone = { submitSet() }),
                         testTag = "weight-$actionId",
-                        filled = settings.bubbleFill
+                        filled = true
+                    )
+                }
+                // 自重类动作：下拉选择器放在输入框与确认按钮之间，逐组切换 自重 / 负重 / 辅助。
+                if (switchable) {
+                    GlassDropdown(
+                        label = "",
+                        selectedLabel = selectedModeLabel,
+                        selectedValue = activeMode.name,
+                        options = listOf(
+                            GlassDropdownOption(BodyweightMode.BODYWEIGHT.name, "自重", "mode-option-$actionId-BODYWEIGHT"),
+                            GlassDropdownOption(BodyweightMode.WEIGHTED.name, "负重", "mode-option-$actionId-WEIGHTED"),
+                            GlassDropdownOption(BodyweightMode.ASSISTED.name, "辅助", "mode-option-$actionId-ASSISTED")
+                        ),
+                        onSelect = { raw ->
+                            val next = runCatching { BodyweightMode.valueOf(raw) }.getOrNull()
+                            if (next != null) {
+                                selectedModeRaw = next
+                                cardState.setModeOverride(date, actionId, next)
+                            }
+                        },
+                        modifier = Modifier.width(82.dp).testTag("mode-dropdown-$actionId"),
+                        menuTestTag = "mode-menu-$actionId",
+                        minMenuWidth = 120.dp
                     )
                 }
                 Button(
@@ -1129,9 +1699,11 @@ private fun ActionEntryCard(
                     )
                 }
             }
+            }
+            StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "已记录 $effectiveCount/${target.coerceAtLeast(effectiveCount)} 组",
+                    progressText,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.bodySmall,
@@ -1145,13 +1717,34 @@ private fun ActionEntryCard(
                     modifier = Modifier.testTag("workout-action-volume-$actionId")
                 )
                 Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = { onComplex(weight, reps) },
-                    modifier = Modifier.testTag("complex-$actionId"),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) { Text("复合组", style = MaterialTheme.typography.labelMedium) }
+                if (!isBodyweight) {
+                    TextButton(
+                        onClick = { onComplex(listOf(reps to weight), activeMode, currentSide) },
+                        modifier = Modifier.testTag("complex-$actionId"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("复合组", style = MaterialTheme.typography.labelMedium) }
+                }
             }
-            LatestTrainingSummary(actionId, mode, comparison)
+            }
+            StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth()) {
+            LatestTrainingSummary(actionId, comparison)
+            }
+            }
+        }
+        // 展开 / 折叠：组数据逐行铺开 / 逐行收起（StaggerRevealItem）；摘要行与展开体互斥淡入淡出。
+        // 关闭动效时直接切分支，不做逐行过程。
+        val motion = LocalMotionEnabled.current
+        if (motion) {
+            AnimatedVisibility(
+                visible = !expanded,
+                enter = fadeIn(Motion.tweenBase()),
+                exit = fadeOut(Motion.tweenFast())
+            ) { collapsedSummary() }
+            if (stagger.rendered) expandedBody()
+        } else if (expanded) {
+            expandedBody()
+        } else {
+            collapsedSummary()
         }
     }
     pendingDelete?.let { entry ->
@@ -1255,7 +1848,6 @@ private fun SetValueField(
 @Composable
 private fun LatestTrainingSummary(
     actionId: String,
-    mode: BodyweightMode,
     comparison: TrainingCardComparison
 ) {
     Column(
@@ -1271,8 +1863,10 @@ private fun LatestTrainingSummary(
             style = MaterialTheme.typography.bodySmall
         )
         comparison.latestSets.forEachIndexed { index, set ->
+            val number = if (set.side != null) set.sideOrdinal else index + 1
+            val sideLabel = SetSide.labelOf(set.side)
             Text(
-                "上次第${index + 1}组：${historicalSetText(set, mode)}",
+                "上次第${number}组$sideLabel：${historicalSetText(set, set.mode)}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("workout-last-set-$actionId-${index + 1}")
@@ -1281,20 +1875,23 @@ private fun LatestTrainingSummary(
     }
 }
 
-private fun historicalSetText(set: HistoricalTrainingSet, mode: BodyweightMode): String {
-    val stages = set.stages.joinToString(" + ") { stage ->
-        val weight = formatNumber(kotlin.math.abs(stage.weightKg))
-        when (mode) {
-            BodyweightMode.BODYWEIGHT -> "${stage.reps}次"
-            BodyweightMode.ASSISTED -> "${stage.reps}次(-${weight}kg)"
-            BodyweightMode.WEIGHTED -> "${stage.reps}次(+${weight}kg)"
-            BodyweightMode.EXTERNAL -> if (stage.weightKg > 0) "${stage.reps}×${formatNumber(stage.weightKg)}kg" else "${stage.reps}次"
-        }
+/** 单阶段展示文本：常规 9×60kg；自重 15次；辅助 15次(-10kg)；负重自重 15次(+10kg)；重量为 0 时只显示次数。 */
+private fun stageSummaryText(reps: Int, weightKg: Double, mode: BodyweightMode): String {
+    val w = formatNumber(abs(weightKg))
+    return when (mode) {
+        BodyweightMode.BODYWEIGHT -> "${reps}次"
+        BodyweightMode.ASSISTED -> if (abs(weightKg) > 0) "${reps}次(-${w}kg)" else "${reps}次"
+        BodyweightMode.WEIGHTED -> if (abs(weightKg) > 0) "${reps}次(+${w}kg)" else "${reps}次"
+        BodyweightMode.EXTERNAL -> if (weightKg > 0) "${reps}×${formatNumber(weightKg)}kg" else "${reps}次"
     }
+}
+
+private fun historicalSetText(set: HistoricalTrainingSet, mode: BodyweightMode): String {
+    val stages = set.stages.joinToString(" + ") { stage -> stageSummaryText(stage.reps, stage.weightKg, mode) }
     return stages + if (set.type != SetType.NORMAL) " · ${set.type.label}" else ""
 }
 
-private fun comparisonDeltaText(comparison: TrainingSetComparison?): String? {
+private fun comparisonDeltaText(comparison: TrainingSetComparison?, mode: BodyweightMode = BodyweightMode.EXTERNAL): String? {
     if (comparison == null) return null
     val unit = when (comparison.unit) {
         ComparisonUnit.LOAD_KG -> "kg"
@@ -1305,7 +1902,10 @@ private fun comparisonDeltaText(comparison: TrainingSetComparison?): String? {
         SetComparisonOutcome.UNCHANGED -> "±0$unit"
         SetComparisonOutcome.IMPROVED, SetComparisonOutcome.REGRESSED -> {
             val previous = comparison.previousAmount ?: return null
-            val delta = TrainingRules.roundWeight(comparison.currentAmount - previous)
+            val rawDelta = TrainingRules.roundWeight(comparison.currentAmount - previous)
+            // 辅助组容量以负数计算（-辅助重量×次数），进度改善时负数变小；展示按“辅助量”方向翻转，
+            // 这样辅助减少会显示为 -Xkg（绿色），与主界面比较颜色一致。
+            val delta = if (mode == BodyweightMode.ASSISTED) -rawDelta else rawDelta
             when {
                 delta > 0 -> "+${formatNumber(abs(delta))}$unit"
                 delta < 0 -> "-${formatNumber(abs(delta))}$unit"
@@ -1325,13 +1925,102 @@ private fun comparisonColor(outcome: SetComparisonOutcome?): Color = when (outco
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SetEditorSheet(
-    actionName: String, initialIsPlaceholder: Boolean, initialStages: List<Pair<String, String>>,
+    actionName: String,
+    mode: BodyweightMode,
+    entryOrder: String,
+    initialIsPlaceholder: Boolean,
+    initialStages: List<Pair<String, String>>,
     onSave: (List<Pair<String, String>>) -> Unit
 ) {
+    val showWeight = mode != BodyweightMode.BODYWEIGHT
+    val weightLabel = when (mode) {
+        BodyweightMode.ASSISTED -> "辅助重量 kg"
+        BodyweightMode.WEIGHTED -> "附加重量 kg"
+        else -> "重量 kg"
+    }
+    val weightFirst = entryOrder != "repsFirst"
     var rows by remember { mutableStateOf(initialStages.ifEmpty { listOf("" to "") }) }
     var error by remember { mutableStateOf<String?>(null) }
-    val allFilled = rows.all { it.first.isNotBlank() && it.second.isNotBlank() }
-    val detectedType = if (allFilled) TrainingRules.classifySetType(rows.map { it.second.toDoubleOrNull() ?: 0.0 }) else null
+    val focusManager = LocalFocusManager.current
+    val requesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun requester(key: String): FocusRequester = requesters.getOrPut(key) { FocusRequester() }
+    fun fieldKey(index: Int, kind: String): String = "$kind-$index"
+    // 与主卡片一致：录入顺序设置决定焦点链；自重模式只有一个（次数）输入框。
+    val fieldOrder = buildList {
+        rows.indices.forEach { index ->
+            if (!showWeight) add(index to "reps")
+            else if (weightFirst) { add(index to "weight"); add(index to "reps") }
+            else { add(index to "reps"); add(index to "weight") }
+        }
+    }
+    val lastField = fieldOrder.lastOrNull()
+    fun isLast(index: Int, kind: String): Boolean = lastField == (index to kind)
+    fun nextField(index: Int, kind: String): FocusRequester? {
+        val next = fieldOrder.getOrNull(fieldOrder.indexOf(index to kind) + 1) ?: return null
+        return requesters[fieldKey(next.first, next.second)]
+    }
+    val allFilled = rows.all { (reps, weight) ->
+        reps.isNotBlank() && (!showWeight || weight.isNotBlank())
+    }
+    val detectedType = if (showWeight && allFilled) {
+        TrainingRules.classifySetType(rows.map { it.second.toDoubleOrNull() ?: 0.0 })
+    } else null
+    fun submit() {
+        val valid = rows.isNotEmpty() && rows.all { (reps, weight) ->
+            (reps.toIntOrNull() ?: 0) > 0 &&
+                (!showWeight || (weight.toDoubleOrNull() ?: Double.NaN).let { it.isFinite() && it >= 0 })
+        }
+        if (!valid) {
+            error = if (showWeight) "请至少填写一个有效阶段；次数需为正整数，重量需为有效数字。"
+            else "请至少填写一个有效阶段；次数需为正整数。"
+        } else {
+            error = null
+            focusManager.clearFocus()
+            onSave(rows)
+        }
+    }
+    @Composable
+    fun RowScope.RepsField(index: Int, value: String) {
+        OutlinedTextField(
+            value,
+            { newValue ->
+                rows = rows.toMutableList().also { list -> list[index] = newValue to list[index].second }
+                error = null
+            },
+            Modifier.weight(1f).focusRequester(requester(fieldKey(index, "reps"))).testTag("stage-reps-$index"),
+            label = { Text("次数") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = if (isLast(index, "reps")) ImeAction.Done else ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { nextField(index, "reps")?.requestFocus() },
+                onDone = { submit() }
+            )
+        )
+    }
+    @Composable
+    fun RowScope.WeightField(index: Int, value: String) {
+        OutlinedTextField(
+            value,
+            { newValue ->
+                rows = rows.toMutableList().also { list -> list[index] = list[index].first to newValue }
+                error = null
+            },
+            Modifier.weight(1f).focusRequester(requester(fieldKey(index, "weight"))).testTag("stage-weight-$index"),
+            label = { Text(weightLabel) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = if (isLast(index, "weight")) ImeAction.Done else ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { nextField(index, "weight")?.requestFocus() },
+                onDone = { submit() }
+            )
+        )
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -1344,35 +2033,23 @@ private fun SetEditorSheet(
             Text(if (initialIsPlaceholder) "转换为正式组" else "编辑组记录", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(actionName, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "不再手动选择组类型：比第一组轻→递减组，比第一组重→递增组，与第一组相同→暂停组，有轻有重→复合组。",
+                if (showWeight) "不再手动选择组类型：比第一组轻→递减组，比第一组重→递增组，与第一组相同→暂停组，有轻有重→复合组。"
+                else "自重动作只记录每组次数。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
             rows.forEachIndexed { index, row ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("阶段 ${index + 1}", Modifier.width(52.dp), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
-                        row.first,
-                        { value ->
-                            rows = rows.toMutableList().also { list -> list[index] = value to list[index].second }
-                            error = null
-                        },
-                        Modifier.weight(1f).testTag("stage-reps-$index"),
-                        label = { Text("次数") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                    )
-                    OutlinedTextField(
-                        row.second,
-                        { value ->
-                            rows = rows.toMutableList().also { list -> list[index] = list[index].first to value }
-                            error = null
-                        },
-                        Modifier.weight(1f).testTag("stage-weight-$index"),
-                        label = { Text("重量 kg") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-                    )
+                    if (!showWeight) {
+                        RepsField(index, row.first)
+                    } else if (weightFirst) {
+                        WeightField(index, row.second)
+                        RepsField(index, row.first)
+                    } else {
+                        RepsField(index, row.first)
+                        WeightField(index, row.second)
+                    }
                     if (rows.size > 1) TextButton(onClick = { rows = rows.filterIndexed { i, _ -> i != index } }) { Text("删") }
                 }
             }
@@ -1385,17 +2062,18 @@ private fun SetEditorSheet(
                     modifier = Modifier.testTag("set-detected-type")
                 )
             }
-            LiquidGlassButton(
-                text = "增加阶段",
-                onClick = {
-                    val next = rows.lastOrNull()?.takeIf { it.first.isNotBlank() || it.second.isNotBlank() }
-                        ?: (rows.lastOrNull()?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() } ?: ("8" to "20"))
-                    rows = rows + next
-                    error = null
-                },
-                enabled = true,
-                modifier = Modifier.fillMaxWidth().testTag("add-stage")
-            )
+            if (showWeight) {
+                LiquidGlassButton(
+                    text = "增加阶段",
+                    // 新阶段原样复制上一阶段已填值（空白则新增空白行），不再写死 8 次 / 20 kg。
+                    onClick = {
+                        rows = rows + (rows.lastOrNull() ?: ("" to ""))
+                        error = null
+                    },
+                    enabled = true,
+                    modifier = Modifier.fillMaxWidth().testTag("add-stage")
+                )
+            }
             error?.let {
                 Text(
                     it,
@@ -1406,17 +2084,7 @@ private fun SetEditorSheet(
             }
             LiquidGlassButton(
                 text = if (initialIsPlaceholder) "转换为正式组" else "保存本组",
-                onClick = {
-                    val valid = rows.isNotEmpty() && rows.all { (reps, weight) ->
-                        (reps.toIntOrNull() ?: 0) > 0 && (weight.toDoubleOrNull() ?: Double.NaN).let { it.isFinite() && it >= 0 }
-                    }
-                    if (!valid) {
-                        error = "请至少填写一个有效阶段；次数需为正整数，重量需为有效数字。"
-                    } else {
-                        error = null
-                        onSave(rows)
-                    }
-                },
+                onClick = { submit() },
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth().testTag("save-set")
             )
@@ -1489,6 +2157,10 @@ private fun chineseNumber(n: Int): String {
     }
 }
 
+/** 当天动作的有效目标组数：优先用已配置目标，其次沿用该动作上次有效组数，最后回退到默认 3 组。 */
+private fun effectiveGoalSets(rawTarget: Int, latestSetsCount: Int): Int =
+    if (rawTarget > 0) rawTarget else latestSetsCount.takeIf { it > 0 } ?: 3
+
 private fun categoryTokensFor(vm: FitNoteViewModel, actionId: String): List<String> {
     val links = vm.actionCategories.value.filter { it.actionId == actionId }
     val categories = vm.categories.value.associateBy { it.id }
@@ -1498,10 +2170,110 @@ private fun categoryTokensFor(vm: FitNoteViewModel, actionId: String): List<Stri
     }
 }
 
-private fun autoStartRestAfterSet(vm: FitNoteViewModel, actionId: String, onOpen: () -> Unit) {
+private fun isSwitchableMode(mode: BodyweightMode): Boolean =
+    mode == BodyweightMode.BODYWEIGHT || mode == BodyweightMode.ASSISTED || mode == BodyweightMode.WEIGHTED
+
+private fun isSwitchableMode(raw: String?): Boolean =
+    raw?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() }?.let(::isSwitchableMode) == true
+
+private fun nextSideFor(actionEntries: List<EntryEntity>): SetSide {
+    val left = actionEntries.count { TrainingRules.normalizeSide(it.side) == SetSide.LEFT.key }
+    val right = actionEntries.count { TrainingRules.normalizeSide(it.side) == SetSide.RIGHT.key }
+    return if (right > left) SetSide.LEFT else SetSide.RIGHT
+}
+
+/**
+ * 保存一组后按当前设置决定启动哪种休息计时（常规 / 单边）以及“下一组”文案，并展开倒计时弹窗。
+ * [orderedActionIds] / [targets] 与训练页卡片使用同一份动作顺序和有效目标组数（无模板目标时沿用上次组数）。
+ */
+private fun startRestAfterSet(
+    vm: FitNoteViewModel,
+    date: String,
+    actionId: String,
+    target: Int,
+    savedSide: SetSide?,
+    orderedActionIds: List<String>,
+    targets: Map<String, Int>,
+    onOpen: () -> Unit
+) {
     val settings = vm.settings.value
     if (!settings.autoStartRest) return
+    val action = vm.actions.value.firstOrNull { it.id == actionId }
+    val actionName = action?.name?.trim().orEmpty()
+    val sideFlow = action?.isUnilateral == true && settings.sideRestEnabled && savedSide != null
+    if (sideFlow && savedSide != null) {
+        val stageEntryIds = vm.stages.value.mapTo(mutableSetOf()) { it.entryId }
+        val before = vm.entries.value.filter {
+            it.date == date && it.actionId == actionId && !it.isPlaceholder && it.id in stageEntryIds
+        }
+        val leftBefore = before.count { TrainingRules.normalizeSide(it.side) == SetSide.LEFT.key }
+        val rightBefore = before.count { TrainingRules.normalizeSide(it.side) == SetSide.RIGHT.key }
+        val leftAfter = leftBefore + if (savedSide == SetSide.LEFT) 1 else 0
+        val rightAfter = rightBefore + if (savedSide == SetSide.RIGHT) 1 else 0
+        val reachedTargetNow = target > 0 &&
+            minOf(leftAfter, rightAfter) >= target &&
+            minOf(leftBefore, rightBefore) < target
+        if (reachedTargetNow) {
+            // 只有最后一组的最后一边改为常规组间休息（按部位时长），之后切到下一个动作。
+            val seconds = TrainingRestRules.secondsFor(categoryTokensFor(vm, actionId), settings)
+            val nextLabel = nextLabelAfterFinishing(vm, date, actionId, orderedActionIds, targets)
+            vm.startRest(seconds, nextLabel, date)
+        } else {
+            val label = listOfNotNull(actionName.takeIf { it.isNotBlank() }, savedSide.other.label).joinToString(" · ")
+            vm.startRest(settings.sideRestSeconds, label, date)
+        }
+        onOpen()
+        return
+    }
     val seconds = TrainingRestRules.secondsFor(categoryTokensFor(vm, actionId), settings)
-    vm.startRest(seconds)
+    // 这组如果刚好练满当前动作的目标，就应该提醒下一个动作，而不是继续念当前动作。
+    val stageEntryIds = vm.stages.value.mapTo(mutableSetOf()) { it.entryId }
+    val before = vm.entries.value.filter {
+        it.date == date && it.actionId == actionId && !it.isPlaceholder && it.id in stageEntryIds
+    }
+    val doneAfter = TrainingRules.recordedSetCount(before.map { it.side }) + 1
+    val completedNow = target > 0 && doneAfter >= target
+    val label = if (completedNow) {
+        nextLabelAfterFinishing(vm, date, actionId, orderedActionIds, targets)
+    } else {
+        actionName.takeIf { it.isNotBlank() }
+    }
+    vm.startRest(seconds, label, date)
     onOpen()
+}
+
+/**
+ * 练满当前动作后，按当天卡片顺序找下一个还没练满目标组数的动作，带上其当前侧别。
+ * vm.entries 的 Flow 回填在保存协程之后才到主线程，这里取保存前快照（当前动作已完成不再参与比较），
+ * 避免把刚保存的组当成“下一组”或漏掉后面已经练一半的动作。
+ */
+private fun nextLabelAfterFinishing(
+    vm: FitNoteViewModel,
+    date: String,
+    finishedActionId: String,
+    orderedActionIds: List<String>,
+    targets: Map<String, Int>
+): String? {
+    val settings = vm.settings.value
+    val stageEntryIds = vm.stages.value.mapTo(mutableSetOf()) { it.entryId }
+    val validByAction = vm.entries.value
+        .filter { it.date == date && !it.isPlaceholder && it.id in stageEntryIds }
+        .groupBy { it.actionId }
+    val order = orderedActionIds.distinct()
+    val currentIndex = order.indexOf(finishedActionId)
+    val afterCurrent = if (currentIndex >= 0) order.drop(currentIndex + 1) else order
+    val beforeCurrent = if (currentIndex > 0) order.take(currentIndex) else emptyList()
+    val nextId = (afterCurrent + beforeCurrent).firstOrNull { id ->
+        if (id == finishedActionId) return@firstOrNull false
+        val goal = targets[id] ?: 0
+        if (goal <= 0) return@firstOrNull false
+        TrainingRules.recordedSetCount(validByAction[id].orEmpty().map { it.side }) < goal
+    } ?: return null
+    val action = vm.actions.value.firstOrNull { it.id == nextId } ?: return null
+    val name = action.name.trim().takeIf { it.isNotEmpty() } ?: return null
+    return if (action.isUnilateral && settings.sideRestEnabled) {
+        "$name · ${nextSideFor(validByAction[nextId].orEmpty()).label}"
+    } else {
+        name
+    }
 }

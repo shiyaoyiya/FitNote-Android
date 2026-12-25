@@ -5,6 +5,10 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import com.fitnote.app.account.AccountSession
+import com.fitnote.app.account.SessionState
+import com.fitnote.app.backup.AutoBackupState
+import com.fitnote.app.backup.AutoBackupStore
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.ParsedBackup
 import com.fitnote.app.backup.TemplateImportPreview
@@ -16,11 +20,15 @@ import com.fitnote.app.trainingtext.TrainingTextPreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -36,6 +44,25 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     private val settingsStore = SettingsStore(app)
     private val themeCache = ThemeModeCache(app)
     val statPartDisplay = StatPartDisplayStore(app)
+    private val guidePromptStore = GuidePromptStore(app)
+    private val _guidePromptDismissedForever = MutableStateFlow(guidePromptStore.isDismissedForever())
+    val guidePromptDismissedForever: StateFlow<Boolean> = _guidePromptDismissedForever
+
+    fun dismissFirstWorkoutGuideForever() {
+        guidePromptStore.setDismissedForever(true)
+        _guidePromptDismissedForever.value = true
+    }
+
+    /** 是否已有至少一条「已完成」的训练记录；用于决定第一次训练新手指引弹窗是否还要出现。 */
+    fun hasCompletedWorkout(now: Long = System.currentTimeMillis()): Boolean =
+        FirstWorkoutGuide.hasCompletedWorkout(
+            days = days.value,
+            entries = entries.value,
+            stages = stages.value,
+            dayActions = dayActions.value,
+            idleMinutes = settings.value.idleMinutes,
+            now = now
+        )
 
     val message = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -43,42 +70,71 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         message.tryEmit(text)
     }
 
-    private fun <T> kotlinx.coroutines.flow.Flow<T>.cached(initial: T) =
-        stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
+    // 首屏数据门控：所有 Room 观察流在 ViewModel 创建时就以 Eagerly 启动并各自打上 key，
+    // 只有每一路都至少发出过一次真实查询结果（空表也会发空列表），dataReady 才变 true。
+    // FitNoteRoot 在此之前只画环境光背景，避免先渲染“空数据骨架”再逐块跳成真实内容。
+    private val coreReadyKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val requiredCoreKeys = setOf(
+        "actions", "templates", "templateActions", "days", "dayTemplates", "dayActions",
+        "entries", "stages", "profile", "weights", "anniversaries", "plan", "planSlots",
+        "backupRecords", "timer", "preferences", "categories", "subcategories",
+        "actionCategories", "actionSubcategories", "statConfig", "statBaselines"
+    )
+    val dataReady: StateFlow<Boolean> = coreReadyKeys
+        .map { it.containsAll(requiredCoreKeys) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val actions = dao.observeActions().cached(emptyList())
-    val templates = dao.observeTemplates().cached(emptyList())
-    val templateActions = dao.observeTemplateActions().cached(emptyList())
-    val days = dao.observeDays().cached(emptyList())
-    val dayTemplates = dao.observeDayTemplates().cached(emptyList())
-    val dayActions = dao.observeDayActions().cached(emptyList())
-    val entries = dao.observeEntries().cached(emptyList())
-    val stages = dao.observeStages().cached(emptyList())
-    val profile = dao.observeProfile().cached(null)
-    val weights = dao.observeWeights().cached(emptyList())
-    val anniversaries = dao.observeAnniversaries().cached(emptyList())
-    val plan = dao.observePlan().cached(null)
-    val planSlots = dao.observePlanSlots().cached(emptyList())
-    val backupRecords = dao.observeBackupRecords().cached(emptyList())
-    val timer = dao.observeTimer().cached(null)
-    val preferences = dao.observePreferences().cached(TrainingPreferencesEntity())
-    val settings: StateFlow<ThemeSettings> = preferences
+    private fun <T> kotlinx.coroutines.flow.Flow<T>.tracked(key: String): kotlinx.coroutines.flow.Flow<T> =
+        onEach { coreReadyKeys.update { ready -> ready + key } }
+
+    private fun <T> kotlinx.coroutines.flow.Flow<T>.cached(initial: T, coreKey: String? = null): StateFlow<T> =
+        if (coreKey == null) {
+            stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
+        } else {
+            tracked(coreKey).stateIn(viewModelScope, SharingStarted.Eagerly, initial)
+        }
+
+    val actions = dao.observeActions().cached(emptyList(), "actions")
+    val templates = dao.observeTemplates().cached(emptyList(), "templates")
+    val templateActions = dao.observeTemplateActions().cached(emptyList(), "templateActions")
+    val days = dao.observeDays().cached(emptyList(), "days")
+    val dayTemplates = dao.observeDayTemplates().cached(emptyList(), "dayTemplates")
+    val dayActions = dao.observeDayActions().cached(emptyList(), "dayActions")
+    val entries = dao.observeEntries().cached(emptyList(), "entries")
+    val stages = dao.observeStages().cached(emptyList(), "stages")
+    val profile = dao.observeProfile().cached(null, "profile")
+    val weights = dao.observeWeights().cached(emptyList(), "weights")
+    val anniversaries = dao.observeAnniversaries().cached(emptyList(), "anniversaries")
+    val plan = dao.observePlan().cached(null, "plan")
+    val planSlots = dao.observePlanSlots().cached(emptyList(), "planSlots")
+    val backupRecords = dao.observeBackupRecords().cached(emptyList(), "backupRecords")
+    val timer = dao.observeTimer().cached(null, "timer")
+    val preferences = dao.observePreferences().cached(TrainingPreferencesEntity(), "preferences")
+    // 直接监听 Room 的 preferences 表，不要经过带占位默认值（themeMode = "system"）的
+    // `preferences` StateFlow：否则在真实设置读出来之前会先冒出一帧 "system"，
+    // 系统是深色的用户会看到“浅色启动后闪一下深色页面再跳回保存的浅色”。
+    val settings: StateFlow<ThemeSettings> = dao.observePreferences()
+        .tracked("preferences")
         .map { (it ?: TrainingPreferencesEntity()).toThemeSettings() }
         .stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(5_000),
+            SharingStarted.Eagerly,
             ThemeSettings(themeMode = themeCache.readOrDefault())
         )
-    val categories = dao.observeCategories().cached(emptyList())
-    val subcategories = dao.observeSubcategories().cached(emptyList())
-    val actionCategories = dao.observeActionCategories().cached(emptyList())
-    val actionSubcategories = dao.observeActionSubcategories().cached(emptyList())
-    val statConfig = dao.observeStatConfig().cached(null)
-    val statBaselines = dao.observeStatBaselines().cached(emptyList())
+    val categories = dao.observeCategories().cached(emptyList(), "categories")
+    val subcategories = dao.observeSubcategories().cached(emptyList(), "subcategories")
+    val actionCategories = dao.observeActionCategories().cached(emptyList(), "actionCategories")
+    val actionSubcategories = dao.observeActionSubcategories().cached(emptyList(), "actionSubcategories")
+    val statConfig = dao.observeStatConfig().cached(null, "statConfig")
+    val statBaselines = dao.observeStatBaselines().cached(emptyList(), "statBaselines")
 
     private val bodyPlan = BodyPlanUseCases(db, { LocalDate.now().toString() }, System::currentTimeMillis, ::notify)
+    private val planImportCoordinator = com.fitnote.app.planshare.RoomPlanImportCoordinator(db)
+    private val _hasImportBackup = MutableStateFlow(false)
+    val hasImportBackup: StateFlow<Boolean> = _hasImportBackup.asStateFlow()
     private val trainingCatalog = TrainingCatalogUseCases(db, ::notify)
     private val localBackups = LocalBackupUseCases(app, gateway)
+    private val autoBackupStore = AutoBackupStore(app)
     private val trainingDay = TrainingDayCoordinator(
         app = app,
         db = db,
@@ -101,10 +157,29 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         db = db,
         gateway = gateway,
         localBackups = localBackups,
+        autoBackupStore = autoBackupStore,
         scope = viewModelScope,
         reconcileSessions = { trainingDay.reconcileSessions() },
         notify = ::notify
     )
+    private val autoBackup = AutoBackupCoordinator(
+        app = app,
+        gateway = gateway,
+        localBackups = localBackups,
+        backupExchange = backupExchange,
+        store = autoBackupStore,
+        scope = viewModelScope
+    )
+
+    val autoBackupState: StateFlow<AutoBackupState> get() = autoBackup.state
+
+    fun setAutoBackupEnabled(enabled: Boolean) = autoBackup.setEnabled(enabled)
+    fun retryAutoBackupNow() = autoBackup.retryNow()
+    fun bindAutoBackupAccount(
+        serverUrl: String,
+        session: SessionState,
+        onSessionExpired: suspend (AccountSession, String) -> Unit
+    ) = autoBackup.bindAccount(serverUrl, session, onSessionExpired)
 
     val pendingImport: StateFlow<ParsedBackup?> get() = backupExchange.pendingImport
     val backupDirectory: StateFlow<BackupDirectoryState> get() = backupExchange.backupDirectory
@@ -117,13 +192,25 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            // 写入/校正类维护工作放到首屏真实数据已经可读之后再做，避免启动瞬间的写事务
+            // 和首屏那批观察查询抢 Room 执行器，导致内容晚一两帧才补出来。
+            dataReady.first { it }
             val legacySettings = settingsStore.settings.first().toEntity()
-            db.withTransaction {
-                if (dao.preferences() == null) dao.putPreferences(legacySettings)
+            if (themeCache.needsDefaultLightMigration()) {
+                val current = dao.preferences()
+                val next = (current ?: legacySettings).copy(themeMode = "light")
+                if (current == null || current.themeMode != "light") dao.putPreferences(next)
+                themeCache.write("light")
+                themeCache.markDefaultLightMigrated()
+            } else {
+                db.withTransaction {
+                    if (dao.preferences() == null) dao.putPreferences(legacySettings)
+                }
+                themeCache.write((dao.preferences() ?: legacySettings).themeMode)
             }
-            themeCache.write((dao.preferences() ?: legacySettings).themeMode)
             trainingCatalog.ensureDefaultCategories()
             trainingDay.reconcileSessions()
+            _hasImportBackup.value = planImportCoordinator.hasBackup()
         }
         backupExchange.restoreSavedDirectory()
     }
@@ -136,6 +223,7 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun previewDirectoryBackup(documentUri: String) = backupExchange.previewDirectoryBackup(documentUri)
     fun selectBackupDirectory(uri: Uri) = backupExchange.selectBackupDirectory(uri)
     fun scanBackupDirectory() = backupExchange.scanBackupDirectory()
+    fun loadMoreBackupDirectory() = backupExchange.loadMoreBackupDirectory()
     fun saveBackupToDirectory() = backupExchange.saveBackupToDirectory()
     fun deleteLocalBackup(documentUri: String) = backupExchange.deleteLocalBackup(documentUri)
     fun cancelImport() = backupExchange.cancelImport()
@@ -175,7 +263,9 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     // Preferences, catalog and reusable-template commands.
     fun updateSettings(transform: (ThemeSettings) -> ThemeSettings) = viewModelScope.launch {
         val current = (dao.preferences() ?: TrainingPreferencesEntity()).toThemeSettings()
-        val next = transform(current)
+        val next = transform(current).let {
+            if (it.showTodayEntry) it else it.copy(showQuickWeightEntry = false)
+        }
         themeCache.write(next.themeMode)
         settingsStore.update { next }
         dao.putPreferences(next.toEntity())
@@ -288,16 +378,23 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         actionId: String,
         type: SetType,
         inputStages: List<Pair<Int, Double>>,
-        editingId: String? = null
-    ) = trainingDay.saveEntry(date, actionId, type, inputStages, editingId)
-    fun convertPlaceholder(id: String, type: SetType, inputStages: List<Pair<Int, Double>>) =
-        trainingDay.convertPlaceholder(id, type, inputStages)
+        editingId: String? = null,
+        side: String? = null,
+        mode: String? = null
+    ) = trainingDay.saveEntry(date, actionId, type, inputStages, editingId, side, mode)
+    fun convertPlaceholder(
+        id: String,
+        type: SetType,
+        inputStages: List<Pair<Int, Double>>,
+        side: String? = null,
+        mode: String? = null
+    ) = trainingDay.convertPlaceholder(id, type, inputStages, side, mode)
     fun addPlaceholder(date: String, actionId: String) = trainingDay.addPlaceholder(date, actionId)
     fun deleteEntry(id: String) = trainingDay.deleteEntry(id)
     fun saveDraft(date: String, templateId: String?, scroll: Int, weight: String, reps: String, actionId: String?) =
         trainingDay.saveDraft(date, templateId, scroll, weight, reps, actionId)
     fun clearDraft(date: String) = trainingDay.clearDraft(date)
-    fun startRest(seconds: Int? = null) = trainingDay.startRest(seconds)
+    fun startRest(seconds: Int? = null, label: String? = null, date: String? = null) = trainingDay.startRest(seconds, label, date)
     fun stopRest() = trainingDay.stopRest()
     fun completeRest() = trainingDay.completeRest()
     fun adjustRest(deltaSeconds: Int) = trainingDay.adjustRest(deltaSeconds)
@@ -332,4 +429,16 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             bodyPlan.savePlan(mode, cycleLength, slots)
         }
+
+    /** 刷新「是否存在计划导入前备份」，供分化计划页决定恢复入口是否可见。 */
+    fun refreshImportBackup() = viewModelScope.launch(Dispatchers.IO) {
+        _hasImportBackup.value = planImportCoordinator.hasBackup()
+    }
+
+    /** 还原导入前的整套 plans 行与两种 mode 槽位；不删除导入生成的模板副本。 */
+    fun restoreImportedPlan() = viewModelScope.launch(Dispatchers.IO) {
+        val restored = planImportCoordinator.restoreLatestBackup()
+        _hasImportBackup.value = planImportCoordinator.hasBackup()
+        notify(if (restored) "已恢复导入前的计划" else "没有可恢复的计划备份")
+    }
 }

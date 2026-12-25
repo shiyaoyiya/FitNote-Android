@@ -17,6 +17,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +42,27 @@ import com.kyant.backdrop.Backdrop
  * 否则记录下来的高度会少掉整个状态栏，页面内容就会顶到顶栏下面被遮住。
  */
 @Stable
-class TopChromeState internal constructor() {
-    var heightPx by mutableIntStateOf(0)
+class TopChromeState internal constructor(initialHeightPx: Int = 0) {
+    var heightPx by mutableIntStateOf(initialHeightPx)
         internal set
 }
 
+/**
+ * 高度用 rememberSaveable 保存：底部标签切走时 NavHost 会销毁整页组合，普通 remember 会归零，
+ * 切回来第一帧内容就会按 chromeHeight=0 从屏幕最顶端画出来、下一帧再跳回正确位置（闪一帧）。
+ * 保存后切回来直接用上一次量到的真实高度；首次进入才用 [initialHeightPx] 估算值。
+ */
 @Composable
-fun rememberTopChromeState(): TopChromeState = remember { TopChromeState() }
+fun rememberTopChromeState(initialHeightPx: Int = 0): TopChromeState = rememberSaveable(
+    saver = TopChromeStateSaver
+) {
+    TopChromeState(initialHeightPx)
+}
+
+private val TopChromeStateSaver = Saver<TopChromeState, Int>(
+    save = { it.heightPx },
+    restore = { TopChromeState(it) }
+)
 
 /** 顶栏实际占用高度（含状态栏）。用于给可滚动内容留出顶部空间。 */
 @Composable

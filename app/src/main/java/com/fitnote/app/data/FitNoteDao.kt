@@ -72,6 +72,12 @@ interface FitNoteDao {
     suspend fun draft(date: String): TrainingDraftEntity?
     @Query("SELECT * FROM rest_timer WHERE id=1")
     fun observeTimer(): Flow<RestTimerEntity?>
+    @Query("SELECT * FROM plan_import_backups WHERE id=1")
+    suspend fun planImportBackup(): PlanImportBackupEntity?
+    @Query("SELECT * FROM plan_share_imports ORDER BY importedAt DESC")
+    suspend fun planShareImports(): List<PlanShareImportEntity>
+    @Query("SELECT * FROM plan_share_imports WHERE serverUrl=:serverUrl AND remotePlanId=:remotePlanId ORDER BY importedAt DESC LIMIT 1")
+    suspend fun planShareImport(serverUrl: String, remotePlanId: Long): PlanShareImportEntity?
 
     @Query("SELECT * FROM actions ORDER BY name")
     suspend fun actions(): List<ActionEntity>
@@ -168,6 +174,12 @@ interface FitNoteDao {
     suspend fun putDraft(item: TrainingDraftEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putTimer(item: RestTimerEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putPlanImportBackup(item: PlanImportBackupEntity)
+    @Query("DELETE FROM plan_import_backups WHERE id=1")
+    suspend fun clearPlanImportBackup()
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putPlanShareImport(item: PlanShareImportEntity)
 
     @Query("DELETE FROM actions") suspend fun clearActions()
     @Query("DELETE FROM templates") suspend fun clearTemplates()

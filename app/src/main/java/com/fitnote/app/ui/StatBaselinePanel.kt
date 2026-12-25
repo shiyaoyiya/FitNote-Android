@@ -52,11 +52,13 @@ import com.fitnote.app.data.StatBaselineRepository
 import com.fitnote.app.data.StatBaselineSaveResult
 import com.fitnote.app.domain.StatBaselineAssessment
 import com.fitnote.app.domain.StatBaselineCalculator
+import com.fitnote.app.domain.StatBaselineConfig
 import com.fitnote.app.domain.StatBaselineInput
 import com.fitnote.app.domain.StatBaselineRules
 import com.fitnote.app.domain.StatPartDisplayRules
 import com.fitnote.app.domain.StatRangeMode
 import com.fitnote.app.domain.StatTrainingStatus
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassToggle
@@ -70,7 +72,9 @@ fun StatBaselineStatusPanel(
     vm: FitNoteViewModel,
     entries: List<EntryEntity>,
     stages: List<StageEntity>,
-    actions: List<ActionEntity>
+    actions: List<ActionEntity>,
+    onOpenBaselineSettings: () -> Unit,
+    rowLimit: Int = Int.MAX_VALUE
 ) {
     val savedConfig by vm.statConfig.collectAsStateWithLifecycle()
     val baselines by vm.statBaselines.collectAsStateWithLifecycle()
@@ -84,7 +88,9 @@ fun StatBaselineStatusPanel(
     val config = remember(savedConfig, baselines) {
         StatBaselineRepository.configFrom(savedConfig, baselines)
     }
-    val assessments = remember(
+    // 后台线程计算各部位的压力评估，首帧先留白，算完自动补上。
+    val assessments = rememberBackgroundResult(
+        "stat-baseline-assessments",
         entries, stages, actions, days, dayTemplates, categories, subcategories,
         actionCategories, actionSubcategories, config
     ) {
@@ -98,7 +104,7 @@ fun StatBaselineStatusPanel(
     val hiddenParts = remember(displayConfig) { orderedParts.filter { it.id in displayConfig.hidden } }
     val visiblePartsById = remember(visibleParts) { visibleParts.associateBy { it.id } }
     val visibleKeys = visibleParts.map { it.id }
-    val assessmentsById = assessments.associateBy { it.partId }
+    val assessmentsById = remember(assessments) { assessments?.associateBy { it.partId }.orEmpty() }
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val spacingPx = with(density) { 8.dp.toPx() }
@@ -121,14 +127,27 @@ fun StatBaselineStatusPanel(
         (rowHeightsPx[stateOrder.last()]?.toFloat() ?: fallbackItemHeightPx)
 
     Panel(Modifier.fillMaxWidth().testTag("stat-baseline-status-panel")) {
-        Text(
-            "部位压力状态",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "部位压力状态",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            LiquidGlassButton(
+                text = "基线设置",
+                onClick = onOpenBaselineSettings,
+                compact = true,
+                modifier = Modifier.testTag("stat-baseline-settings-open")
+            )
+        }
         if (config == null) {
             Text(
-                "尚未保存基线，九个部位当前显示“未知”。点击上方“基线设置”填写或确认自适应设置后保存即可启用。",
+                "尚未保存基线，各部位当前显示“未知”。点击右上角“基线设置”填写或确认自适应设置后保存即可启用。",
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("stat-baseline-unconfigured")
             )
@@ -148,6 +167,7 @@ fun StatBaselineStatusPanel(
                 // Live drag order: the lifted row follows the finger while neighbours glide to
                 // their new slots instead of jumping or rebuilding the whole panel.
                 stateOrder.forEachIndexed { index, partId ->
+                    if (index >= rowLimit) return@forEachIndexed
                     val part = visiblePartsById[partId] ?: return@forEachIndexed
                     val assessment = assessmentsById[part.id] ?: return@forEachIndexed
                     key(partId) {
@@ -348,6 +368,15 @@ fun StatBaselineSettingsDialog(
 ) {
     val savedConfig by vm.statConfig.collectAsStateWithLifecycle()
     val baselines by vm.statBaselines.collectAsStateWithLifecycle()
+    val entries by vm.entries.collectAsStateWithLifecycle()
+    val stages by vm.stages.collectAsStateWithLifecycle()
+    val actions by vm.actions.collectAsStateWithLifecycle()
+    val days by vm.days.collectAsStateWithLifecycle()
+    val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
+    val subcategories by vm.subcategories.collectAsStateWithLifecycle()
+    val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
+    val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
     val config = remember(savedConfig, baselines) {
         StatBaselineRepository.configFrom(savedConfig, baselines)
     }
@@ -362,6 +391,33 @@ fun StatBaselineSettingsDialog(
             }
         }
     }
+    // 自适应开启后输入框只读：实时用近 8 周历史算出每个部位的 ±30% 区间（组/训练日）并展示。
+    val adaptivePreviewConfig = remember(config) {
+        StatBaselineConfig(
+            adaptive = true,
+            ranges = config?.ranges ?: StatBaselineRules.parts.associate { it.id to it.defaultRange }
+        )
+    }
+    val adaptiveAssessments = rememberBackgroundResult(
+        "stat-baseline-adaptive",
+        entries, stages, actions, days, dayTemplates, categories, subcategories,
+        actionCategories, actionSubcategories, adaptivePreviewConfig
+    ) {
+        StatBaselineCalculator.calculate(
+            entries, stages, actions, categories, subcategories,
+            actionCategories, actionSubcategories, days, dayTemplates, adaptivePreviewConfig
+        )
+    }
+    val adaptiveRanges = remember(adaptiveAssessments) {
+        adaptiveAssessments.orEmpty()
+            .filter { it.rangeMode == StatRangeMode.ADAPTIVE_PER_TRAINING_DAY }
+            .mapNotNull { a ->
+                val low = a.rangeLow ?: return@mapNotNull null
+                val high = a.rangeHigh ?: return@mapNotNull null
+                a.partId to (low to high)
+            }
+            .toMap()
+    }
     var message by remember { mutableStateOf<String?>(null) }
     var invalidPart by remember { mutableStateOf<String?>(null) }
 
@@ -370,14 +426,18 @@ fun StatBaselineSettingsDialog(
             Modifier.fillMaxWidth().testTag("stat-baseline-dialog").padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     "训练基线设置",
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                TextButton(onClick = onDismiss) { Text("关闭") }
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("stat-baseline-close"))
             }
             Column(
                 Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -404,9 +464,19 @@ fun StatBaselineSettingsDialog(
                     )
                 }
                 HorizontalDivider()
-                Text("自定义固定区间（组/周，仅支持非负数字）", fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (adaptive) "自适应区间（组/训练日，按近 8 周历史实时计算，开启时不可手动修改）"
+                    else "自定义固定区间（组/周，仅支持非负数字）",
+                    fontWeight = FontWeight.SemiBold
+                )
                 StatBaselineRules.parts.forEach { part ->
                     val input = inputs[part.id] ?: StatBaselineInput("", "")
+                    val adaptiveRange = if (adaptive) adaptiveRanges[part.id] else null
+                    val displayInput = if (adaptiveRange != null) {
+                        StatBaselineInput(formatDecimal(adaptiveRange.first), formatDecimal(adaptiveRange.second))
+                    } else {
+                        input
+                    }
                     Column {
                         Text(
                             part.name,
@@ -415,7 +485,7 @@ fun StatBaselineSettingsDialog(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = input.low,
+                                value = displayInput.low,
                                 onValueChange = {
                                     inputs[part.id] = input.copy(low = it)
                                     message = null
@@ -427,7 +497,7 @@ fun StatBaselineSettingsDialog(
                                 label = { Text("下限") }
                             )
                             OutlinedTextField(
-                                value = input.high,
+                                value = displayInput.high,
                                 onValueChange = {
                                     inputs[part.id] = input.copy(high = it)
                                     message = null

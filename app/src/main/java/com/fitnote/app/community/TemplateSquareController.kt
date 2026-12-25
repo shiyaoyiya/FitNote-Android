@@ -62,6 +62,47 @@ class TemplateSquareController(
         reload(_state.value.query.copy(page = 1), keepCurrent = true, forceTags = true)
     }
 
+    /**
+     * 切回模板广场时的后台静默刷新：重拉当前查询的第一页，不清空当前列表、不进入 loading 态。
+     * 成功则用最新第一页替换并刷新缓存（离线缓存横幅随之消失）；失败完全保留现有状态，
+     * 在线列表照常显示、离线缓存横幅继续保留，不额外提示。
+     * 已加载多页（loadedPage > 1）时跳过，避免列表长度变化导致滚动位置跳动。
+     */
+    suspend fun silentRefresh() {
+        val current = _state.value
+        if (current.loading || current.loadingMore || current.loadedPage > 1) return
+        val query = current.query.copy(page = 1)
+        val generation = listGeneration
+        val result = api.list(serverUrl, query, timeoutMillis)
+        if (result !is ApiResult.Success || generation != listGeneration) return
+        val latest = _state.value
+        if (latest.query != current.query || latest.loading || latest.loadedPage > 1) return
+        val rows = uniqueTemplates(result.value.templates)
+        val total = maxOf(result.value.total, rows.size.toLong())
+        cache.writeList(
+            CachedSquareList(
+                serverUrl = serverUrl,
+                query = cacheQuery(query),
+                templates = rows,
+                total = total,
+                cachedAtMillis = now()
+            )
+        )
+        _state.value = latest.copy(
+            query = query,
+            templates = rows,
+            total = total,
+            loadedPage = 1,
+            loading = false,
+            loadingMore = false,
+            loadError = null,
+            loadMoreError = null,
+            fromCache = false,
+            cachedAtMillis = null,
+            endReached = result.value.templates.isEmpty() || rows.size.toLong() >= result.value.total
+        )
+    }
+
     suspend fun loadMore() {
         val current = _state.value
         if (current.loading || current.loadingMore || !current.hasMore) return

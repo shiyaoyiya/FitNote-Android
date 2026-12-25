@@ -92,9 +92,10 @@ class TrainingSummaryCalculatorTest {
 
         assertEquals(3, result.totals.trainingDays)
         assertEquals(6, result.totals.effectiveSets)
-        assertEquals(1010.0, result.totals.volumeKg, 0.0)
+        // 自重、辅助不计入 kg 容量；负重自重按附加重量（单侧×2）计容量。
+        assertEquals(1130.0, result.totals.volumeKg, 0.0)
         assertEquals(listOf("2026-12-01", "2026-12-02", "2026-12-03"), result.days.map { it.date })
-        assertEquals(listOf(850.0, 40.0, 120.0), result.days.map { it.volumeKg })
+        assertEquals(listOf(850.0, 160.0, 120.0), result.days.map { it.volumeKg })
         assertEquals(listOf(2, 2, 2), result.days.map { it.effectiveSets })
     }
 
@@ -112,8 +113,8 @@ class TrainingSummaryCalculatorTest {
         assertEquals(200.0, result.change(SummaryDimension.TRAINING_DAYS).percent)
         assertEquals(5.0, result.change(SummaryDimension.EFFECTIVE_SETS).absolute, 0.0)
         assertEquals(500.0, result.change(SummaryDimension.EFFECTIVE_SETS).percent)
-        assertEquals(810.0, result.change(SummaryDimension.VOLUME).absolute, 0.0)
-        assertEquals(405.0, result.change(SummaryDimension.VOLUME).percent)
+        assertEquals(930.0, result.change(SummaryDimension.VOLUME).absolute, 0.0)
+        assertEquals(465.0, result.change(SummaryDimension.VOLUME).percent)
     }
 
     @Test
@@ -141,9 +142,9 @@ class TrainingSummaryCalculatorTest {
 
         assertEquals(4, result.totals.trainingDays)
         assertEquals(7, result.totals.effectiveSets)
-        assertEquals(1110.0, result.totals.volumeKg, 0.0)
+        assertEquals(1230.0, result.totals.volumeKg, 0.0)
         assertEquals(400.0, result.previousTotals.volumeKg, 0.0)
-        assertEquals(710.0, result.change(SummaryDimension.VOLUME).absolute, 0.0)
+        assertEquals(830.0, result.change(SummaryDimension.VOLUME).absolute, 0.0)
     }
 
     @Test
@@ -159,10 +160,10 @@ class TrainingSummaryCalculatorTest {
             stages = decemberStages.filterNot { it.entryId in setOf("bodyweight", "archived") }
         )
 
-        assertEquals(1110.0, afterEdit.totals.volumeKg, 0.0)
-        assertEquals(910.0, afterEdit.change(SummaryDimension.VOLUME).absolute, 0.0)
+        assertEquals(1230.0, afterEdit.totals.volumeKg, 0.0)
+        assertEquals(1030.0, afterEdit.change(SummaryDimension.VOLUME).absolute, 0.0)
         assertEquals(2, afterDeleteLastDecemberDay.totals.trainingDays)
         assertEquals(4, afterDeleteLastDecemberDay.totals.effectiveSets)
-        assertEquals(890.0, afterDeleteLastDecemberDay.totals.volumeKg, 0.0)
+        assertEquals(1010.0, afterDeleteLastDecemberDay.totals.volumeKg, 0.0)
     }
 }

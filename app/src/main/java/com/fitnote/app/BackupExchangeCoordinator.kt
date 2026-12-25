@@ -2,6 +2,7 @@ package com.fitnote.app
 
 import android.app.Application
 import android.net.Uri
+import com.fitnote.app.backup.AutoBackupStore
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.TemplateImportRequest
 import com.fitnote.app.data.AppDatabase
@@ -18,13 +19,14 @@ internal class BackupExchangeCoordinator(
     db: AppDatabase,
     gateway: BackupGateway,
     localBackups: LocalBackupUseCases,
+    autoBackupStore: AutoBackupStore,
     scope: CoroutineScope,
     reconcileSessions: suspend () -> Unit,
     notify: (String) -> Unit
 ) {
     val busy = MutableStateFlow(false)
     private val files = BackupFileCoordinator(
-        app, db, gateway, localBackups, scope, reconcileSessions, notify, busy
+        app, db, gateway, localBackups, autoBackupStore, scope, reconcileSessions, notify, busy
     )
     private val portable = PortableExchangeCoordinator(
         app, db, scope, busy, reconcileSessions, notify
@@ -43,7 +45,10 @@ internal class BackupExchangeCoordinator(
     fun previewDirectoryBackup(documentUri: String) = files.previewDirectoryBackup(documentUri)
     fun selectBackupDirectory(uri: Uri) = files.selectBackupDirectory(uri)
     fun scanBackupDirectory() = files.scanBackupDirectory()
+    fun loadMoreBackupDirectory() = files.loadMoreDirectory()
     fun saveBackupToDirectory() = files.saveBackupToDirectory()
+    suspend fun writeAutoBackupSnapshot(json: String, nowMillis: Long): AutoLocalBackupResult =
+        files.writeAutoBackupSnapshot(json, nowMillis)
     fun deleteLocalBackup(documentUri: String) = files.deleteLocalBackup(documentUri)
     fun cancelImport() = files.cancelImport()
     fun confirmImport(overwrite: Boolean) = files.confirmImport(overwrite)

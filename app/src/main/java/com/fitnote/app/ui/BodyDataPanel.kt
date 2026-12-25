@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.data.BodyProfileEntity
 import com.fitnote.app.data.WeightRecordEntity
 import com.fitnote.app.domain.BodyField
@@ -61,6 +63,7 @@ internal fun BodyDataPanel(
     modifier: Modifier = Modifier
 ) {
     val today = LocalDate.now()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     var gender by remember(stored?.updatedAt) {
         mutableStateOf(if (stored?.gender == "female") "女" else "男")
     }
@@ -98,6 +101,34 @@ internal fun BodyDataPanel(
     val collapsed = manualCollapsed ?: initialComplete
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Panel(Modifier.fillMaxWidth().testTag("body-quick-weight-module")) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("快捷记录体重", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (settings.showTodayEntry) {
+                            "开启后首页快捷训练按钮旁显示体重记录快捷入口。"
+                        } else {
+                            "需先在「我的」开启快捷训练按钮，才能开启快捷记录体重。"
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                LiquidGlassToggle(
+                    checked = settings.showQuickWeightEntry && settings.showTodayEntry,
+                    onCheckedChange = { enabled ->
+                        vm.updateSettings { it.copy(showQuickWeightEntry = enabled) }
+                    },
+                    enabled = settings.showTodayEntry,
+                    modifier = Modifier.testTag("body-quick-weight-toggle")
+                )
+            }
+        }
         Panel(Modifier.fillMaxWidth().testTag("body-profile-module")) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

@@ -2,8 +2,6 @@ package com.fitnote.app.community
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +19,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,16 +29,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,20 +57,29 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.R
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState
-import com.fitnote.app.ui.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.colorFromHex
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.GlassPanel
 import com.fitnote.app.ui.components.GlassSearchField
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LiquidGlassIconButton
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import androidx.compose.ui.platform.LocalFocusManager
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.ResetListOnTabEnter
+import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.StaggerEnterItem
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.TopChromeState
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
@@ -79,6 +88,7 @@ import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.flow.collect
 
 @Composable
 fun TemplateSquareRoute(
@@ -91,6 +101,7 @@ fun TemplateSquareRoute(
     onSelectTab: (Int) -> Unit = {},
     header: @Composable () -> Unit = {},
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
+    chromeState: TopChromeState = rememberTopChromeState(),
     vm: TemplateSquareViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -98,7 +109,7 @@ fun TemplateSquareRoute(
     LaunchedEffect(accountState.serverUrl, accountState.session) {
         vm.bindAccount(accountState.serverUrl, accountState.session)
     }
-    LaunchedEffect(vm) { vm.start() }
+    LaunchedEffect(vm) { vm.onSquareShown() }
     TemplateSquareScreen(
         state = state,
         sourceServer = sourceServer,
@@ -107,7 +118,6 @@ fun TemplateSquareRoute(
         onManageSharing = onManageSharing,
         onSearch = vm::search,
         onSelectTag = vm::selectTag,
-        onSelectSort = vm::selectSort,
         onRefresh = vm::refresh,
         onLoadMore = vm::loadMore,
         onRetryTags = vm::retryTags,
@@ -118,12 +128,12 @@ fun TemplateSquareRoute(
         onRequestImport = vm::requestImport,
         onConfirmImport = vm::confirmImport,
         onCancelImport = vm::cancelImport,
-        onToggleCollection = vm::toggleCollection,
         embedded = embedded,
         selectedTab = selectedTab,
         onSelectTab = onSelectTab,
         header = header,
-        contentBackdrop = contentBackdrop
+        contentBackdrop = contentBackdrop,
+        chromeState = chromeState
     )
 }
 
@@ -136,7 +146,6 @@ fun TemplateSquareScreen(
     onManageSharing: () -> Unit,
     onSearch: (String) -> Unit,
     onSelectTag: (Long?) -> Unit,
-    onSelectSort: (SquareSort) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onRetryTags: () -> Unit,
@@ -147,23 +156,22 @@ fun TemplateSquareScreen(
     onRequestImport: () -> Unit,
     onConfirmImport: () -> Unit,
     onCancelImport: () -> Unit,
-    onToggleCollection: () -> Unit,
     embedded: Boolean = false,
     selectedTab: Int = 1,
     onSelectTab: (Int) -> Unit = {},
     header: @Composable () -> Unit = {},
-    contentBackdrop: LayerBackdrop = rememberLayerBackdrop()
+    contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
+    chromeState: TopChromeState = rememberTopChromeState()
 ) {
+    val focusManager = LocalFocusManager.current
     var searchInput by rememberSaveable { mutableStateOf(state.query.keyword) }
-    var showingFavorites by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
     BackHandler(
-        enabled = state.importPreview != null || state.detail != null || showingFavorites
+        enabled = state.importPreview != null || state.detail != null
     ) {
         when {
             state.importPreview != null -> onCancelImport()
             state.detail != null -> onCloseDetail()
-            else -> showingFavorites = false
         }
     }
 
@@ -171,31 +179,37 @@ fun TemplateSquareScreen(
     val dark = colors.background.luminance() < 0.5f
     val ambient = LocalSurfaceBackdrop.current
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
-    val chromeState = rememberTopChromeState()
     val headerHeight = chromeState.chromeHeight()
     val bottomInset = LocalBottomContentInset.current
     val listPadding = PaddingValues(
         start = 14.dp,
         end = 14.dp,
-        top = headerHeight + 14.dp,
+        // 顶栏只剩分段标签 + 一行筛选/搜索；再收紧一点列表上边距，内容紧跟搜索行。
+        top = headerHeight + 8.dp,
         bottom = bottomInset + 86.dp
     )
+    val squareOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val squareListState = rememberLazyListState()
+    ResetListOnTabEnter(squareListState)
+    // 模板广场列表错峰入场：模板可能异步加载（先转圈后出列表），闸门保持打开直到首批模板真正铺到列表并完成一帧布局；
+    // 顶部页常驻保活后，从其他顶部页切回模板中心时重新打开闸门并重播一次。
+    val squareEnterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(squareEnterGate)
+    val hasSquareTemplates = state.templates.isNotEmpty()
+    LaunchedEffect(squareEnterGate, hasSquareTemplates) {
+        if (!hasSquareTemplates) return@LaunchedEffect
+        // 纪元变化在协程里观察，避免页面组合期读状态导致整页重组。
+        snapshotFlow { squareEnterGate.epoch }.collect {
+            withFrameNanos { }
+            squareEnterGate.close()
+        }
+    }
 
     Box(Modifier.fillMaxSize().testTag("template-square-screen")) {
         // Scrolling content is recorded so the top header fade and the floating publish FAB can
         // genuinely sample what scrolls underneath them.
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
             when {
-                showingFavorites -> {
-                    CommunityFavoritesList(
-                        favorites = state.favorites,
-                        signedIn = signedIn,
-                        onOpen = onOpenDetail,
-                        onSignIn = onLogin,
-                        contentPadding = listPadding
-                    )
-                }
-
                 state.loading && state.templates.isEmpty() -> {
                     Column(
                         Modifier
@@ -240,8 +254,10 @@ fun TemplateSquareScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().testTag("square-list"),
+                        state = squareListState,
                         contentPadding = listPadding,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        overscrollEffect = squareOverscrollEffect
                     ) {
                         if (state.loading) {
                             item("square-loading-item") {
@@ -278,8 +294,16 @@ fun TemplateSquareScreen(
                                 }
                             }
                         }
-                        items(state.templates, key = { it.id }) { template ->
-                            TemplateSquareCard(template) { onOpenDetail(template.id) }
+                        itemsIndexed(
+                            items = state.templates,
+                            key = { _, template -> template.id }
+                        ) { index, template ->
+                            val playEnter = remember(squareEnterGate, template.id) {
+                                squareEnterGate.takeForComposition()
+                            }
+                            StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = squareEnterGate) {
+                                TemplateSquareCard(template) { onOpenDetail(template.id) }
+                            }
                         }
                         if (state.loadMoreError != null) {
                             item("more-error") {
@@ -336,12 +360,15 @@ fun TemplateSquareScreen(
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 34.dp)
         )
 
+        // 顶部悬浮栏里的玻璃控件（分段标签、标签下拉、搜索框）采样「环境+内容」合成层，
+        // 和底栏 / 其他标签页一致：卡片滑到顶栏下方时会被真正模糊折射，而不是只对静态背景做玻璃
+        // （静态渐变上玻璃几乎看不出透明感）。
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 if (embedded) {
                     header()
                     GlassSegmentedTabs(
-                        options = listOf("本地模板", "模板广场"),
+                        options = listOf("本地模板", "模板广场", "计划广场"),
                         selectedIndex = 1,
                         onSelect = { if (it != 1) onSelectTab(it) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
@@ -371,124 +398,57 @@ fun TemplateSquareScreen(
                     }
                 }
 
-                if (!showingFavorites) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassSearchField(
-                            value = searchInput,
-                            onValueChange = { searchInput = it },
-                            placeholder = "搜索模板：名称、动作或标签",
-                            onSearch = { onSearch(searchInput) },
-                            modifier = Modifier.weight(1f),
-                            inputModifier = Modifier.testTag("square-search-input")
-                        )
-                        LiquidGlassButton(
-                            text = "搜索",
-                            onClick = { onSearch(searchInput) },
-                            tint = colors.primary,
-                            compact = true,
-                            modifier = Modifier.height(42.dp).testTag("square-search-submit")
-                        )
-                        LiquidGlassIconButton(
-                            iconRes = R.drawable.ic_refresh,
-                            contentDescription = if (state.loading) "刷新中" else "刷新",
-                            onClick = onRefresh,
-                            enabled = !state.loading,
-                            size = 42.dp,
-                            modifier = Modifier.testTag("square-refresh")
-                        )
-                    }
-                    if (searchInput.isNotBlank() || state.query.keyword.isNotBlank()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    searchInput = ""
-                                    onSearch("")
-                                },
-                                modifier = Modifier.testTag("square-search-clear")
-                            ) { Text("清除搜索") }
+                // 精简后的唯一功能行：紧凑标签下拉 + 搜索框（内嵌放大镜图标与清除 ×）。
+                // 排序固定热门、刷新改为切回时静默刷新、收藏入口已移除，不再有第二行筛选按钮。
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SquareTagDropdown(
+                        selectedTag = state.tags.firstOrNull { it.id == state.query.tagId },
+                        tags = state.tags,
+                        loading = state.tagsLoading,
+                        onSelect = onSelectTag,
+                        modifier = Modifier.width(112.dp).testTag("square-tag-dropdown")
+                    )
+                    GlassSearchField(
+                        value = searchInput,
+                        onValueChange = { searchInput = it },
+                        placeholder = "搜索模板、动作或标签",
+                        onSearch = {
+                            focusManager.clearFocus()
+                            onSearch(searchInput)
+                        },
+                        modifier = Modifier.weight(1f),
+                        inputModifier = Modifier.testTag("square-search-input"),
+                        leadingIconRes = R.drawable.ic_search,
+                        showClear = searchInput.isNotEmpty() || state.query.keyword.isNotBlank(),
+                        clearContentDescription = "清除搜索",
+                        clearTestTag = "square-search-clear",
+                        onClear = {
+                            val hadSubmitted = state.query.keyword.isNotBlank()
+                            searchInput = ""
+                            focusManager.clearFocus()
+                            if (hadSubmitted) onSearch("")
                         }
-                    }
-
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("标签", fontWeight = FontWeight.SemiBold)
-                        LiquidGlassFilterChip(
-                            selected = state.query.tagId == null,
-                            onClick = { onSelectTag(null) },
-                            label = "全部",
-                            modifier = Modifier.testTag("square-tag-all")
-                        )
-                        state.tags.forEach { tag ->
-                            LiquidGlassFilterChip(
-                                selected = state.query.tagId == tag.id,
-                                onClick = { onSelectTag(tag.id) },
-                                label = tag.name,
-                                modifier = Modifier.testTag("square-tag-${tag.id}")
-                            )
-                        }
-                        if (state.tagsLoading) {
-                            Text("标签加载中…", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("排序", fontWeight = FontWeight.SemiBold)
-                        SquareSort.entries.forEach { sort ->
-                            LiquidGlassFilterChip(
-                                selected = state.query.sort == sort,
-                                onClick = { onSelectSort(sort) },
-                                label = sort.label,
-                                modifier = Modifier.testTag("square-sort-${sort.wireValue}")
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        FavoritesChip(
-                            selected = false,
-                            count = state.favorites.size,
-                            onClick = { showingFavorites = true }
-                        )
-                    }
-                    state.tagsError?.let { error ->
-                        SquareMessagePanel(
-                            title = if (state.tagsFromCache) "标签来自缓存，暂未更新" else "标签加载失败",
-                            detail = error,
-                            action = "重试标签",
-                            onAction = onRetryTags,
-                            tag = "square-tags-error"
-                        )
-                    }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FavoritesChip(
-                            selected = true,
-                            count = state.favorites.size,
-                            onClick = { showingFavorites = false }
-                        )
-                    }
+                    )
+                }
+                state.tagsError?.let { error ->
+                    SquareMessagePanel(
+                        title = if (state.tagsFromCache) "标签来自缓存，暂未更新" else "标签加载失败",
+                        detail = error,
+                        action = "重试标签",
+                        onAction = onRetryTags,
+                        tag = "square-tags-error"
+                    )
                 }
             }
         }
 
         // Floating main action at the bottom-right, exactly where "新建模板" sits on the local tab;
         // drawn above the card list so it floats over scrolling cards.
+        // 同上：右下角悬浮按钮采样合成层，卡片滚到按钮下方时能透出玻璃折射。
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             LiquidGlassIconButton(
                 iconRes = R.drawable.ic_upload,
@@ -521,28 +481,48 @@ fun TemplateSquareScreen(
                 importing = state.importing,
                 importError = state.importError,
                 importMessage = state.importMessage,
-                collectionBusy = state.collectionBusy,
-                collectionError = state.collectionError,
                 signedIn = signedIn,
                 onRetry = onRetryDetail,
                 onClose = onCloseDetail,
                 onLogin = onLogin,
-                onRequestImport = onRequestImport,
-                onToggleCollection = onToggleCollection
+                onRequestImport = onRequestImport
             )
         }
     }
 }
 
+/**
+ * 模板广场的标签下拉选择器：默认“全部”，展开后列出全部标签。
+ * 触发胶囊与弹出菜单复用通用组件 [GlassDropdown]，宽度跟随所在行剩余空间，长标签名自动省略。
+ */
 @Composable
-private fun FavoritesChip(selected: Boolean, count: Int, onClick: () -> Unit) {
-    LiquidGlassFilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = "本机收藏 $count",
-        modifier = Modifier.testTag("square-view-favorites")
+private fun SquareTagDropdown(
+    selectedTag: TemplateTag?,
+    tags: List<TemplateTag>,
+    loading: Boolean,
+    onSelect: (Long?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val options = remember(tags) {
+        listOf(GlassDropdownOption(ALL_TAGS_VALUE, "全部", "square-tag-all")) +
+            tags.map { GlassDropdownOption(it.id.toString(), it.name, "square-tag-${it.id}") }
+    }
+    GlassDropdown(
+        label = "标签：",
+        selectedLabel = selectedTag?.name ?: "全部",
+        selectedValue = selectedTag?.id?.toString() ?: ALL_TAGS_VALUE,
+        options = options,
+        onSelect = { value ->
+            onSelect(if (value == ALL_TAGS_VALUE) null else value.toLongOrNull())
+        },
+        modifier = modifier.testTag("square-tag-dropdown"),
+        menuTestTag = "square-tag-menu",
+        loadingText = if (loading) "标签加载中…" else null,
+        triggerHeight = 44.dp
     )
 }
+
+private const val ALL_TAGS_VALUE = "__all__"
 
 @Composable
 private fun TemplateSquareCard(template: SquareTemplate, onClick: () -> Unit) {
@@ -623,14 +603,11 @@ private fun TemplateSquareDetailDialog(
     importing: Boolean,
     importError: String?,
     importMessage: String?,
-    collectionBusy: Boolean,
-    collectionError: String?,
     signedIn: Boolean,
     onRetry: () -> Unit,
     onClose: () -> Unit,
     onLogin: () -> Unit,
-    onRequestImport: () -> Unit,
-    onToggleCollection: () -> Unit
+    onRequestImport: () -> Unit
 ) {
     val item = state.summary
     val colors = MaterialTheme.colorScheme
@@ -644,7 +621,12 @@ private fun TemplateSquareDetailDialog(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 标题行：模板名 + 可选「官方」徽标 + 右上角 × 关闭按钮（与计划详情弹窗同一做法，底部不再保留关闭文字按钮）。
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     item.name,
                     Modifier.weight(1f),
@@ -670,6 +652,7 @@ private fun TemplateSquareDetailDialog(
                         Text("官方", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
                 }
+                DialogCloseIcon(onClick = onClose, modifier = Modifier.testTag("square-detail-close"))
             }
             Text(
                 "作者：${item.authorLabel}",
@@ -752,120 +735,25 @@ private fun TemplateSquareDetailDialog(
                     Text("暂无动作清单", color = colors.onSurfaceVariant)
                 }
             }
-            collectionError?.let {
-                Text(it, color = colors.error, modifier = Modifier.testTag("square-collect-error"))
-            }
             importError?.takeIf { !importing }?.let {
                 Text(it, color = colors.error, modifier = Modifier.testTag("square-import-error"))
             }
             importMessage?.let {
                 Text(it, color = colors.primary, modifier = Modifier.testTag("square-import-success"))
             }
-            // Adaptive widths: the collect button hugs its label (about one character narrower),
-            // and the import button absorbs all remaining width so "导入到本地模板" stays one line.
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LiquidGlassButton(
-                    text = when {
-                        !signedIn -> "登录后收藏"
-                        collectionBusy -> "处理中…"
-                        state.collected -> "取消收藏"
-                        else -> "收藏"
-                    },
-                    onClick = { if (signedIn) onToggleCollection() else onLogin() },
-                    enabled = !state.loading && state.error == null && !collectionBusy,
-                    modifier = Modifier.testTag("square-detail-collect")
-                )
-                LiquidGlassButton(
-                    text = when {
-                        !signedIn -> "登录后导入"
-                        importing -> "正在导入…"
-                        else -> "导入到本地模板"
-                    },
-                    onClick = { if (signedIn) onRequestImport() else onLogin() },
-                    enabled = !state.loading && state.error == null &&
-                        state.templateData.isNotBlank() && !importing,
-                    tint = colors.primary,
-                    modifier = Modifier.weight(1f).testTag("square-detail-import")
-                )
-            }
+            // 收藏入口已随顶部「本机收藏」一并下线，弹窗只保留导入到本地模板这一个操作；关闭用右上角 ×。
             LiquidGlassButton(
-                text = "关闭",
-                onClick = onClose,
-                modifier = Modifier.fillMaxWidth().testTag("square-detail-close")
+                text = when {
+                    !signedIn -> "登录后导入"
+                    importing -> "正在导入…"
+                    else -> "导入到本地模板"
+                },
+                onClick = { if (signedIn) onRequestImport() else onLogin() },
+                enabled = !state.loading && state.error == null &&
+                    state.templateData.isNotBlank() && !importing,
+                tint = colors.primary,
+                modifier = Modifier.fillMaxWidth().testTag("square-detail-import")
             )
-        }
-    }
-}
-
-@Composable
-private fun CommunityFavoritesList(
-    favorites: List<CommunityFavorite>,
-    signedIn: Boolean,
-    onOpen: (Long) -> Unit,
-    onSignIn: () -> Unit,
-    contentPadding: PaddingValues
-) {
-    when {
-        !signedIn -> {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(contentPadding)
-                    .padding(horizontal = 24.dp)
-                    .testTag("square-favorites-login"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("登录后查看本机已确认的收藏", fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Text("仅显示当前账号在本机收到的服务确认结果。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LiquidGlassButton(
-                    text = "去登录",
-                    onClick = onSignIn,
-                    tint = MaterialTheme.colorScheme.primary,
-                    compact = true,
-                    modifier = Modifier.padding(top = 10.dp)
-                )
-            }
-        }
-
-        favorites.isEmpty() -> {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(contentPadding)
-                    .padding(horizontal = 24.dp)
-                    .testTag("square-favorites-empty"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text("本机还没有已确认的收藏", fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Text("服务未提供收藏列表接口；收藏成功后只在本机显示。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-
-        else -> {
-            LazyColumn(
-                Modifier.fillMaxSize().testTag("square-favorites-list"),
-                contentPadding = contentPadding,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item(key = "local-favorites-boundary") {
-                    Text(
-                        "仅显示本机已确认的收藏；服务未提供收藏列表接口，其他设备上的收藏不会自动同步。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                items(favorites, key = { "${it.serverUrl}:${it.userId}:${it.template.id}" }) { favorite ->
-                    TemplateSquareCard(favorite.template) { onOpen(favorite.template.id) }
-                }
-            }
         }
     }
 }
@@ -1009,3 +897,5 @@ private fun SquareMessagePanel(
         )
     }
 }
+
+

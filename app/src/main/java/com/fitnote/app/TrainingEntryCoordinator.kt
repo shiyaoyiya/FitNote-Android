@@ -31,7 +31,9 @@ internal class TrainingEntryCoordinator(
         actionId: String,
         type: SetType,
         inputStages: List<Pair<Int, Double>>,
-        editingId: String? = null
+        editingId: String? = null,
+        side: String? = null,
+        mode: String? = null
     ) = scope.launch(Dispatchers.IO) {
         val validStages = inputStages.filter { it.first > 0 && it.second.isFinite() }
         if (validStages.isEmpty()) {
@@ -45,7 +47,7 @@ internal class TrainingEntryCoordinator(
             return@launch
         }
         try {
-            writeFormalEntry(date, actionId, type, validStages, editingId, requirePlaceholder = false)
+            writeFormalEntry(date, actionId, type, validStages, editingId, requirePlaceholder = false, side = side, mode = mode)
         } catch (e: Exception) {
             notify("本组保存失败：${e.message ?: "写入错误"}")
             return@launch
@@ -57,7 +59,9 @@ internal class TrainingEntryCoordinator(
     fun convertPlaceholder(
         id: String,
         type: SetType,
-        inputStages: List<Pair<Int, Double>>
+        inputStages: List<Pair<Int, Double>>,
+        side: String? = null,
+        mode: String? = null
     ) = scope.launch(Dispatchers.IO) {
         val validStages = validStagesOrNull(inputStages)
         if (validStages == null) {
@@ -74,7 +78,9 @@ internal class TrainingEntryCoordinator(
                 type,
                 validStages,
                 editingId = id,
-                requirePlaceholder = true
+                requirePlaceholder = true,
+                side = side,
+                mode = mode
             )
         } catch (e: Exception) {
             notify("占位组转换失败，原占位组未改变：${e.message ?: "写入错误"}")
@@ -95,7 +101,9 @@ internal class TrainingEntryCoordinator(
         type: SetType,
         validStages: List<Pair<Int, Double>>,
         editingId: String?,
-        requirePlaceholder: Boolean
+        requirePlaceholder: Boolean,
+        side: String? = null,
+        mode: String? = null
     ) {
         val now = System.currentTimeMillis()
         val isToday = date == today()
@@ -126,7 +134,9 @@ internal class TrainingEntryCoordinator(
                     type.name,
                     isPlaceholder = false,
                     createdAt = existingEntry?.createdAt?.takeIf { it > 0 } ?: now,
-                    updatedAt = now
+                    updatedAt = now,
+                    side = TrainingRules.normalizeSide(side) ?: existingEntry?.side,
+                    mode = normalizeEntryMode(mode) ?: existingEntry?.mode
                 )
             )
             dao.putStages(
@@ -260,4 +270,8 @@ internal class TrainingEntryCoordinator(
     }
 
     fun clearDraft(date: String) = scope.launch(Dispatchers.IO) { dao.deleteDraft(date) }
+
+    private fun normalizeEntryMode(raw: String?): String? = raw?.trim()?.uppercase()?.takeIf { value ->
+        runCatching { com.fitnote.app.domain.BodyweightMode.valueOf(value) }.isSuccess
+    }
 }

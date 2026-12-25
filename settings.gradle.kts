@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "FitNoteNative"
 include(":app")
+include(":baselineprofile")

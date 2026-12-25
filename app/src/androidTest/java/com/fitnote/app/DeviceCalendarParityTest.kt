@@ -77,7 +77,7 @@ class DeviceCalendarParityTest {
         compose.onNodeWithTag("calendar-volume-$currentDate", useUnmergedTree = true).assertTextEquals("500kg")
         compose.onNodeWithTag("calendar-day-$currentDate")
             .assertContentDescriptionContains("力量训练 合成训练 容量 500 kg", substring = true)
-        compose.onNodeWithText("合成训", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("合成训练", useUnmergedTree = true).assertIsDisplayed()
 
         runBlocking { dao.putStage(currentStage.copy(reps = 14)) }
         waitForText("weekly-current-volume", "700 kg")

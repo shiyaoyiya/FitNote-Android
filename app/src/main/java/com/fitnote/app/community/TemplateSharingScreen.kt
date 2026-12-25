@@ -1,6 +1,9 @@
 package com.fitnote.app.community
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,10 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -38,18 +43,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.graphics.toColorInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.account.AccountUiState
-import com.fitnote.app.ui.GlassSegmentedTabs
+import com.fitnote.app.ui.TEMPLATE_COLORS
+import com.fitnote.app.ui.colorFromHex
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.GlassInputField
 import com.fitnote.app.ui.components.GlassSearchField
@@ -61,6 +72,7 @@ import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -151,6 +163,7 @@ fun TemplateSharingScreen(
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
     val chromeState = rememberTopChromeState()
     val chromeHeight = chromeState.chromeHeight()
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
 
     Box(Modifier.fillMaxSize().testTag("template-sharing-screen")) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
@@ -160,7 +173,8 @@ fun TemplateSharingScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize().testTag("sharing-list"),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = chromeHeight + 8.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                overscrollEffect = pageOverscrollEffect
             ) {
                 state.message?.let { message ->
                     item("message") { SharingMessage(message, state.messageIsError, onDismissMessage) }
@@ -695,17 +709,11 @@ private fun ShareFormDialog(
                         FieldSupport(form.fieldErrors[ShareField.DESCRIPTION], "${form.description.length}/2000")
                     }
                 )
-                GlassInputField(
-                    value = form.coverColor,
-                    onValueChange = { onUpdate(form.name, form.description, it, form.tagIds) },
-                    label = "封面色",
-                    placeholder = "#378BFF",
-                    modifier = Modifier.fillMaxWidth(),
-                    inputModifier = Modifier.testTag("sharing-color-input"),
+                CoverColorPicker(
+                    current = form.coverColor,
                     enabled = !form.submitting,
-                    singleLine = true,
-                    isError = form.fieldErrors.containsKey(ShareField.COVER_COLOR),
-                    supportingText = { FieldSupport(form.fieldErrors[ShareField.COVER_COLOR], "格式 #RRGGBB") }
+                    error = form.fieldErrors[ShareField.COVER_COLOR],
+                    onSelect = { hex -> onUpdate(form.name, form.description, hex, form.tagIds) }
                 )
                 Text("标签（可多选）", fontWeight = FontWeight.SemiBold)
                 Row(
@@ -795,6 +803,48 @@ private fun FieldSupport(error: String?, counter: String) {
         Text(error, modifier = Modifier.testTag("sharing-field-error"))
     } else {
         Text(counter, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 封面色改为 6 色预设圆点点选；若历史记录的颜色不在预设里，额外把它作为当前色块保留，避免改色。 */
+@Composable
+private fun CoverColorPicker(
+    current: String,
+    enabled: Boolean,
+    error: String?,
+    onSelect: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val normalized = current.trim().uppercase()
+    val custom = normalized.takeIf { it.matches(Regex("^#[0-9A-F]{6}$")) && it !in TEMPLATE_COLORS }
+    Column(
+        Modifier.fillMaxWidth().testTag("sharing-color-picker"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("封面色", style = MaterialTheme.typography.labelSmall, color = if (error != null) colors.error else colors.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            (listOfNotNull(custom) + TEMPLATE_COLORS).forEach { hex ->
+                val selected = normalized == hex
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .then(if (selected) Modifier.border(2.dp, colors.onSurface, CircleShape) else Modifier)
+                        .clickable(enabled = enabled) { onSelect(hex) }
+                        .testTag("sharing-color-${hex.removePrefix("#")}")
+                        .semantics { contentDescription = "封面色 $hex" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(Modifier.size(if (selected) 30.dp else 34.dp).background(colorFromHex(hex), CircleShape))
+                    if (selected) Text("✓", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            }
+        }
+        FieldSupport(error, "点击色块选择封面色")
     }
 }
 

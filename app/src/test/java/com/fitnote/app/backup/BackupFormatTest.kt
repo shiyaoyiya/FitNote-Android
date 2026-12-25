@@ -42,6 +42,33 @@ class BackupFormatTest {
         assertEquals(listOf("chest"), parsed.actionCategories.map { it.categoryId })
     }
 
+    @Test fun `original anniversary date formats import as normalized iso dates`() {
+        val json = """
+            {"version":"1.0","backupType":"full","data":{
+              "fitness_annivs":[
+                {"title":"第一次下定决心健身","date":"2024.10.10","daysText":"481 天"},
+                {"title":"第一次进健身房","date":"2025.1.10"},
+                {"title":"第一次杠铃深蹲100kg","date":"2025/6/18"},
+                {"title":"中文日期","date":"2024年3月5日"},
+                {"title":"横线日期","date":"2023-02-28","showOnHome":false},
+                {"title":"非法日期","date":"2024.02.30"},
+                {"title":"空日期","date":""}
+              ]
+            }}
+        """.trimIndent()
+        val parsed = BackupFormat.parse(json)
+        assertEquals(
+            listOf(
+                Triple("第一次下定决心健身", "2024-10-10", true),
+                Triple("第一次进健身房", "2025-01-10", true),
+                Triple("第一次杠铃深蹲100kg", "2025-06-18", true),
+                Triple("中文日期", "2024-03-05", true),
+                Triple("横线日期", "2023-02-28", false)
+            ),
+            parsed.anniversaries.map { Triple(it.title, it.date, it.showOnHome) }
+        )
+    }
+
     @Test fun `invalid version and damaged json fail before persistence`() {
         listOf("not-json", "{}", """{"version":"2.0","data":{}}""").forEach {
             assertTrue(runCatching { BackupFormat.parse(it) }.isFailure)

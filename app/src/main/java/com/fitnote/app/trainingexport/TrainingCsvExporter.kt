@@ -10,7 +10,11 @@ data class TrainingCsvStage(
 )
 
 data class TrainingCsvSet(
-    val stages: List<TrainingCsvStage>
+    val stages: List<TrainingCsvStage>,
+    /** 单边休息记录侧别：LEFT / RIGHT；null 表示常规整组。 */
+    val side: String? = null,
+    /** 该组自己的自重类模式；null 时沿用动作库模式（旧数据）。 */
+    val mode: BodyweightMode? = null
 )
 
 data class TrainingCsvAction(
@@ -52,7 +56,7 @@ data class TrainingCsvDocument(
  * original spreadsheet export.
  */
 object TrainingCsvExporter {
-    const val HEADER = "日期,模板,动作,组数,总容量(kg),总次数"
+    const val HEADER = "日期,模板,动作,组数,总容量(kg),总次数,侧别,模式"
 
     fun export(days: List<TrainingCsvDay>): TrainingCsvDocument {
         val lines = mutableListOf(HEADER)
@@ -65,37 +69,53 @@ object TrainingCsvExporter {
                         "（有氧）",
                         "-",
                         formatNumber(template.aerobicCapacityKg.takeIf { it.isFinite() } ?: 0.0),
+                        "-",
+                        "-",
                         "-"
                     ).joinToString(",") { escape(it) }
                     continue
                 }
                 for (action in template.actions) {
                     val sets = action.sets.mapNotNull { set ->
-                        set.stages
-                            .filter { it.reps > 0 && it.weightKg.isFinite() }
-                            .takeIf { it.isNotEmpty() }
+                        val valid = set.stages.filter { it.reps > 0 && it.weightKg.isFinite() }
+                        if (valid.isEmpty()) null else set.copy(stages = valid)
                     }
                     if (sets.isEmpty()) continue
                     val capacity = sets.sumOf { set ->
-                        set.sumOf { stage ->
-                            TrainingRules.stageTotal(
-                                stage.reps,
-                                stage.weightKg,
-                                action.bodyweightMode,
-                                action.unilateral
-                            )
+                        val mode = set.mode ?: action.bodyweightMode
+                        val unilateral = action.unilateral && TrainingRules.normalizeSide(set.side) == null
+                        set.stages.sumOf { stage ->
+                            TrainingRules.stageTotal(stage.reps, stage.weightKg, mode, unilateral)
                         }
                     }
                     // The original spreadsheet export omits zero/negative-capacity strength rows.
                     if (!capacity.isFinite() || capacity <= 0.0) continue
-                    val totalReps = sets.sumOf { set -> set.sumOf { it.reps.toLong() } }
+                    val totalReps = sets.sumOf { set -> set.stages.sumOf { it.reps.toLong() } }
+                    val setCount = TrainingRules.recordedSetCount(sets.map { it.side })
+                    val sides = sets.mapNotNull { TrainingRules.normalizeSide(it.side) }.distinct()
+                    val sideLabel = when {
+                        sides.isEmpty() -> "双侧"
+                        sides.size == 1 -> if (sides.first() == com.fitnote.app.domain.SetSide.LEFT.key) "左侧" else "右侧"
+                        else -> "左+右"
+                    }
+                    val modes = sets.map { it.mode ?: action.bodyweightMode }.distinct()
+                    val modeLabel = modes.joinToString("+") { mode ->
+                        when (mode) {
+                            BodyweightMode.BODYWEIGHT -> "自重"
+                            BodyweightMode.ASSISTED -> "辅助"
+                            BodyweightMode.WEIGHTED -> "负重自重"
+                            BodyweightMode.EXTERNAL -> "常规负重"
+                        }
+                    }
                     lines += listOf(
                         day.date,
                         template.name,
                         action.name,
-                        sets.size.toString(),
+                        setCount.toString(),
                         formatNumber(capacity),
-                        totalReps.toString()
+                        totalReps.toString(),
+                        sideLabel,
+                        modeLabel
                     ).joinToString(",") { escape(it) }
                 }
             }

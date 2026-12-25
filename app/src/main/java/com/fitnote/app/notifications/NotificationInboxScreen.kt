@@ -38,9 +38,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import androidx.compose.ui.draw.clip
 
 @Composable
@@ -133,12 +135,23 @@ fun NotificationInboxScreen(
                     .testTag("notification-detail"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    selected.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.testTag("notification-detail-title")
-                )
+                // 标题行：通知标题 + 右上角 × 关闭（纯阅读弹窗，底部不再保留「知道了」文字按钮）。
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        selected.title,
+                        modifier = Modifier.weight(1f).testTag("notification-detail-title"),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    DialogCloseIcon(
+                        onClick = onDismissDetail,
+                        modifier = Modifier.testTag("notification-detail-close")
+                    )
+                }
                 Text(
                     "${selected.typeText} · ${formatNotificationTime(selected.createTime)}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -158,12 +171,6 @@ fun NotificationInboxScreen(
                     else "目标不可用或读取失败时不会标记已读，通知保持原状态。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LiquidGlassButton(
-                    text = "知道了",
-                    onClick = onDismissDetail,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -191,7 +198,7 @@ private fun SignedOutInbox(onLogin: () -> Unit) {
     ) {
         Text("登录后查看站内通知", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "模板审核、反馈回复、公告和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
+            "模板审核、反馈回复和云端备份下载通知属于账号收件箱。未登录不影响本地训练、统计和备份。",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         LiquidGlassButton(
@@ -212,6 +219,7 @@ private fun SignedInInbox(
     onOpen: (NotificationItem) -> Unit,
     onLogin: () -> Unit
 ) {
+    val listOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     if (state.loading || state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (state.stale) {
         MessagePanel(
@@ -259,7 +267,7 @@ private fun SignedInInbox(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.testTag("notification-unread-summary")
             )
-            Text("未读数来自服务端；公告与普通通知统一统计。", style = MaterialTheme.typography.bodySmall)
+            Text("未读数来自服务端，仅统计通知收件箱。", style = MaterialTheme.typography.bodySmall)
         }
         LiquidGlassButton(
             text = if (state.markingAll) "同步中…" else "全部已读",
@@ -271,7 +279,7 @@ private fun SignedInInbox(
     }
     if (state.items.isEmpty() && !state.loading && state.listError == null) {
         Text(
-            "暂无通知。模板审核结果、反馈回复、公告和备份下载动态会显示在这里。",
+            "暂无通知。模板审核结果、反馈回复和备份下载动态会显示在这里。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(20.dp).testTag("notification-empty")
         )
@@ -280,7 +288,8 @@ private fun SignedInInbox(
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("notification-list"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        overscrollEffect = listOverscrollEffect
     ) {
         items(state.items, key = { it.id }) { item ->
             NotificationCard(

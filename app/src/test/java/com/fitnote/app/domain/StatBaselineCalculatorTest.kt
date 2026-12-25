@@ -133,7 +133,10 @@ class StatBaselineCalculatorTest {
             ActionEntity("back-other", "耸肩", categories = "back", subcategories = "back:upper_traps"),
             ActionEntity("legs-merged", "深蹲", categories = "legs", subcategories = "legs:quads"),
             ActionEntity("glutes", "臀推", categories = "legs", subcategories = "legs:glutes"),
-            ActionEntity("shoulder", "推举", categories = "shoulders", subcategories = "shoulders:front_delt")
+            ActionEntity("shoulder", "推举", categories = "shoulders", subcategories = "shoulders:front_delt"),
+            ActionEntity("abs", "卷腹", categories = "abs", subcategories = "abs:abs"),
+            ActionEntity("tri-long", "臂屈伸", categories = "arms", subcategories = "arms:triceps"),
+            ActionEntity("tri-lat", "下压", categories = "arms", subcategories = "arms:triceps")
         )
         val entries = mutableListOf<EntryEntity>()
         val stages = mutableListOf<StageEntity>()
@@ -148,13 +151,18 @@ class StatBaselineCalculatorTest {
         add("l1", "legs-merged", anchor.minusDays(3))
         add("g1", "glutes", anchor.minusDays(4))
         add("s1", "shoulder", anchor.minusDays(5))
+        add("a1", "abs", anchor.minusDays(8))
+        add("t1", "tri-long", anchor.minusDays(9))
+        add("t2", "tri-lat", anchor.minusDays(10))
         add("placeholder", "chest", anchor.minusDays(6), placeholder = true)
         val rest = anchor.minusDays(7)
         val categories = listOf(
             CategoryEntity("chest", "胸部", true, 0),
             CategoryEntity("back", "背部", true, 1),
             CategoryEntity("shoulders", "肩部", true, 2),
-            CategoryEntity("legs", "腿部", true, 3)
+            CategoryEntity("legs", "腿部", true, 3),
+            CategoryEntity("arms", "手臂", true, 4),
+            CategoryEntity("abs", "腹部", true, 5)
         )
         val subcategories = listOf(
             SubcategoryEntity("chest", "upper_chest", "上胸", 0),
@@ -162,7 +170,9 @@ class StatBaselineCalculatorTest {
             SubcategoryEntity("back", "upper_traps", "上斜方", 1),
             SubcategoryEntity("shoulders", "front_delt", "前束", 0),
             SubcategoryEntity("legs", "quads", "股四头", 0),
-            SubcategoryEntity("legs", "glutes", "臀部", 1)
+            SubcategoryEntity("legs", "glutes", "臀部", 1),
+            SubcategoryEntity("arms", "triceps", "三头", 0),
+            SubcategoryEntity("abs", "abs", "腹部", 0)
         )
         val byAction = actions.associate { action ->
             action.id to com.fitnote.app.data.ActionCategoryEntity(action.id, action.categories)
@@ -185,6 +195,10 @@ class StatBaselineCalculatorTest {
         assertEquals(StatWindowTotals(1, 1), result.getValue("glutes").window)
         assertEquals(StatWindowTotals(1, 1), result.getValue("front_delt").window)
         assertEquals(StatWindowTotals(0, 0), result.getValue("biceps").window)
+        assertEquals(StatWindowTotals(1, 1), result.getValue("abs").window)
+        assertEquals(StatWindowTotals(2, 2), result.getValue("triceps").window)
+        // 腹部默认固定区间 6~18 组/周
+        assertEquals(StatBaselineRange(6.0, 18.0), StatBaselineRules.partsById.getValue("abs").defaultRange)
     }
 
     private fun defaultInputs(): Map<String, StatBaselineInput> =

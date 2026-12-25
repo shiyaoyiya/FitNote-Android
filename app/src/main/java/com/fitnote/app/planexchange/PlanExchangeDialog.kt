@@ -2,15 +2,17 @@ package com.fitnote.app.planexchange
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -21,48 +23,92 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.PlanEntity
 import com.fitnote.app.data.PlanSlotEntity
+import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
+import com.fitnote.app.ui.components.DialogCloseIcon
+import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.LiquidGlassButton
 
 @Composable
 fun PlanExchangeDialog(
     plan: PlanEntity?,
     slots: List<PlanSlotEntity>,
     templates: List<TemplateEntity>,
+    actions: List<ActionEntity>,
+    templateActions: List<TemplateActionEntity>,
     onDismiss: () -> Unit,
     onConfirm: (mode: String, length: Int, slots: List<Pair<Int, String>>) -> Unit
 ) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    val exported = remember(plan, slots, templates) { PlanTextCodec.export(plan, slots, templates) }
+    // 导出的计划文本是中文可读排版（逐天模板 + 动作 + 目标组数），末尾只有一行机器识别信息。
+    val exported = remember(plan, slots, templates, actions, templateActions) {
+        PlanTextCodec.export(plan, slots, templates, actions, templateActions)
+    }
     var copied by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf("") }
     var previewText by remember { mutableStateOf<String?>(null) }
     val preview = remember(previewText, templates) {
         previewText?.let { PlanTextCodec.parse(it, templates) }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("交换分化计划文本") },
-        text = {
+    val readyPreview = preview as? PlanImportResult.Ready
+    // 液态玻璃弹窗：标题 + 右上角 × 关闭（原 AlertDialog 的「关闭」文字按钮），底部只保留「确认替换」。
+    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .testTag("plan-exchange-dialog")
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "交换分化计划文本",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("plan-exchange-close"))
+            }
             Column(
-                modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("导出当前已保存计划", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "下面是中文可读的计划文本：标题、用法与逐天安排，末尾一行识别信息供导入匹配模板使用（请连同正文一起复制）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 exported.fold(
                     onSuccess = { text ->
                         SelectionContainer {
                             Text(
                                 text,
-                                fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.fillMaxWidth().testTag("plan-export-text")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(10.dp)
+                                    .testTag("plan-export-text")
                             )
                         }
                         Button(
@@ -76,6 +122,11 @@ fun PlanExchangeDialog(
                     onFailure = { Text(it.message ?: "没有可导出的计划") }
                 )
                 Text("粘贴另一个计划文本", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "粘贴对方发来的整段计划文本（新版中文排版或旧版 v1 JSON 都能识别），点「解析预览」确认逐天匹配结果。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(
                     value = pasted,
                     onValueChange = {
@@ -114,23 +165,19 @@ fun PlanExchangeDialog(
                                 modifier = Modifier.testTag("plan-import-day-${day.dayIndex}")
                             )
                         }
-                        Text("只有点击“确认替换”才会修改计划；预览和取消都不会写入。")
+                        Text("只有点击“确认替换”才会修改计划；预览、关闭弹窗都不会写入。")
                     }
                 }
             }
-        },
-        confirmButton = {
-            val ready = preview as? PlanImportResult.Ready
-            Button(
+            LiquidGlassButton(
+                text = "确认替换",
                 onClick = {
-                    ready?.let { onConfirm(it.mode, it.length, it.slots) }
+                    readyPreview?.let { onConfirm(it.mode, it.length, it.slots) }
                 },
-                enabled = ready != null,
-                modifier = Modifier.testTag("plan-import-confirm")
-            ) { Text("确认替换") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("plan-exchange-close")) { Text("关闭") }
+                enabled = readyPreview != null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().testTag("plan-import-confirm")
+            )
         }
-    )
+    }
 }

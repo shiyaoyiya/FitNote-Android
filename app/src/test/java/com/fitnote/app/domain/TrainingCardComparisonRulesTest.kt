@@ -186,4 +186,156 @@ class TrainingCardComparisonRulesTest {
         assertEquals(SetComparisonOutcome.NO_HISTORY, noHistory.sets.single().outcome)
         assertNull(noHistory.sets.single().previousAmount)
     }
+
+    @Test
+    fun `batched calculation matches per-action results for every card`() {
+        val pullup = ActionEntity("pullup", "引体向上", bodyweightMode = "BODYWEIGHT")
+        val entries = listOf(
+            entry("bench-prev", "2026-12-01"),
+            entry("bench-now", "2026-12-03"),
+            entry("pull-prev", "2026-12-01", actionId = pullup.id),
+            entry("pull-now", "2026-12-03", actionId = pullup.id)
+        )
+        val stages = listOf(
+            stage("bench-prev", 60.0, 8),
+            stage("bench-now", 65.0, 8),
+            stage("pull-prev", 0.0, 8),
+            stage("pull-now", 0.0, 10)
+        )
+
+        val batch = TrainingCardComparisonRules.calculateAll(
+            trainingDate = "2026-12-03",
+            entries = entries,
+            stages = stages,
+            actions = listOf(action, pullup)
+        )
+
+        assertEquals(TrainingCardComparisonRules.calculate(action, "2026-12-03", entries, stages), batch[action.id])
+        assertEquals(TrainingCardComparisonRules.calculate(pullup, "2026-12-03", entries, stages), batch[pullup.id])
+        assertEquals(SetComparisonOutcome.IMPROVED, batch.getValue(pullup.id).sets.single().outcome)
+        assertEquals(10.0, batch.getValue(pullup.id).sets.single().currentAmount, 0.0)
+    }
+
+    @Test
+    fun `turning side rest off skips side-recorded sessions and bubbles fall back to the last whole-set session`() {
+        val row = ActionEntity("row", "哑铃划船", isUnilateral = true, bodyweightMode = "EXTERNAL")
+        val entries = listOf(
+            // 前天：没有开单边休息，整组 3 组。
+            EntryEntity("d21-1", "2026-12-21", actionId = row.id, position = 0, type = "NORMAL"),
+            EntryEntity("d21-2", "2026-12-21", actionId = row.id, position = 1, type = "NORMAL"),
+            EntryEntity("d21-3", "2026-12-21", actionId = row.id, position = 2, type = "NORMAL"),
+            // 昨天：开了单边休息，左右各一条共 6 条。
+            EntryEntity("d22-r1", "2026-12-22", actionId = row.id, position = 0, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("d22-l1", "2026-12-22", actionId = row.id, position = 1, type = "NORMAL", side = "LEFT"),
+            EntryEntity("d22-r2", "2026-12-22", actionId = row.id, position = 2, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("d22-l2", "2026-12-22", actionId = row.id, position = 3, type = "NORMAL", side = "LEFT"),
+            EntryEntity("d22-r3", "2026-12-22", actionId = row.id, position = 4, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("d22-l3", "2026-12-22", actionId = row.id, position = 5, type = "NORMAL", side = "LEFT"),
+            // 今天：又关闭了单边休息，按整组记录 3 组。
+            EntryEntity("d23-1", "2026-12-23", actionId = row.id, position = 0, type = "NORMAL"),
+            EntryEntity("d23-2", "2026-12-23", actionId = row.id, position = 1, type = "NORMAL"),
+            EntryEntity("d23-3", "2026-12-23", actionId = row.id, position = 2, type = "NORMAL")
+        )
+        val stages = listOf(
+            stage("d21-1", 40.0, 12),
+            stage("d21-2", 40.0, 11),
+            stage("d21-3", 40.0, 10),
+            stage("d22-r1", 40.0, 6),
+            stage("d22-l1", 40.0, 7),
+            stage("d22-r2", 40.0, 5),
+            stage("d22-l2", 40.0, 8),
+            stage("d22-r3", 40.0, 4),
+            stage("d22-l3", 40.0, 9),
+            stage("d23-1", 40.0, 13),
+            stage("d23-2", 40.0, 11),
+            stage("d23-3", 40.0, 9)
+        )
+
+        // 今天关闭单边休息：参考前天整组的 3 组，第 1/2/3 组一一对应，不串到昨天单边记录。
+        val regular = TrainingCardComparisonRules.calculate(
+            row, "2026-12-23", entries, stages, sideRestEnabled = false
+        )
+        assertEquals("2026-12-21", regular.latestDate)
+        assertEquals(listOf("d21-1", "d21-2", "d21-3"), regular.latestSets.map { it.entryId })
+        assertEquals(listOf(null, null, null), regular.latestSets.map { it.side })
+        assertEquals(listOf(1, 2, 3), regular.sets.map { it.setNumber })
+        // 整组单侧动作沿用 ×2 口径：40×12×2=960、40×11×2=880、40×10×2=800。
+        assertEquals(listOf(960.0, 880.0, 800.0), regular.sets.map { it.previousAmount })
+        assertEquals(
+            listOf(SetComparisonOutcome.IMPROVED, SetComparisonOutcome.UNCHANGED, SetComparisonOutcome.REGRESSED),
+            regular.sets.map { it.outcome }
+        )
+
+        // 今天重新打开单边休息：参考昨天带侧别的 6 条，同侧同序号对应。
+        val side = TrainingCardComparisonRules.calculate(
+            row, "2026-12-23", entries, stages, sideRestEnabled = true
+        )
+        assertEquals("2026-12-22", side.latestDate)
+        assertEquals(
+            listOf("d22-r1", "d22-l1", "d22-r2", "d22-l2", "d22-r3", "d22-l3"),
+            side.latestSets.map { it.entryId }
+        )
+        assertEquals(listOf(1, 1, 2, 2, 3, 3), side.latestSets.map { it.sideOrdinal })
+        assertEquals(listOf("RIGHT", "LEFT", "RIGHT", "LEFT", "RIGHT", "LEFT"), side.latestSets.map { it.side })
+        assertEquals(
+            side,
+            TrainingCardComparisonRules.calculateAll(
+                trainingDate = "2026-12-23",
+                entries = entries,
+                stages = stages,
+                actions = listOf(row),
+                sideRestEnabled = true
+            ).getValue(row.id)
+        )
+        assertEquals(
+            regular,
+            TrainingCardComparisonRules.calculateAll(
+                trainingDate = "2026-12-23",
+                entries = entries,
+                stages = stages,
+                actions = listOf(row),
+                sideRestEnabled = false
+            ).getValue(row.id)
+        )
+    }
+
+    @Test
+    fun `side mode history lookup is symmetric and regular actions ignore the switch`() {
+        val row = ActionEntity("row", "哑铃划船", isUnilateral = true, bodyweightMode = "EXTERNAL")
+        val entries = listOf(
+            EntryEntity("old-r", "2026-12-20", actionId = row.id, position = 0, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("old-l", "2026-12-20", actionId = row.id, position = 1, type = "NORMAL", side = "LEFT"),
+            EntryEntity("recent", "2026-12-22", actionId = row.id, position = 0, type = "NORMAL"),
+            // 普通非单侧动作的历史不带侧别，开关打开也应照常参考最近一次。
+            entry("bench-prev", "2026-12-22", position = 0)
+        )
+        val stages = listOf(
+            stage("old-r", 30.0, 10),
+            stage("old-l", 30.0, 10),
+            stage("recent", 40.0, 10),
+            stage("bench-prev", 60.0, 8)
+        )
+
+        // 今天打开单边休息：跳过昨天的整组记录，回到最近一次单侧记录。
+        val sideMode = TrainingCardComparisonRules.calculate(row, "2026-12-23", entries, stages, sideRestEnabled = true)
+        assertEquals("2026-12-20", sideMode.latestDate)
+        assertEquals(listOf("old-r", "old-l"), sideMode.latestSets.map { it.entryId })
+
+        // 只有整组历史时，打开单边休息不会把整组记录硬当成单侧历史。
+        val regularOnly = listOf(
+            EntryEntity("only", "2026-12-22", actionId = row.id, position = 0, type = "NORMAL")
+        )
+        val noSideHistory = TrainingCardComparisonRules.calculate(
+            row, "2026-12-23", regularOnly, listOf(stage("only", 40.0, 10)), sideRestEnabled = true
+        )
+        assertNull(noSideHistory.latestDate)
+        assertEquals(emptyList<HistoricalTrainingSet>(), noSideHistory.latestSets)
+
+        // 非单侧动作不受单边休息开关影响。
+        val bench = TrainingCardComparisonRules.calculate(
+            action, "2026-12-23", entries, stages, sideRestEnabled = true
+        )
+        assertEquals("2026-12-22", bench.latestDate)
+        assertEquals(listOf("bench-prev"), bench.latestSets.map { it.entryId })
+    }
 }

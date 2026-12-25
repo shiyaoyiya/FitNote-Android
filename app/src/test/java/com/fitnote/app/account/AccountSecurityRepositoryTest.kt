@@ -474,6 +474,7 @@ class AccountSecurityRepositoryTest {
             username: String,
             password: String,
             confirmPassword: String,
+            email: String,
             timeoutMillis: Int
         ): ApiResult<AccountSession> = error("unused")
 

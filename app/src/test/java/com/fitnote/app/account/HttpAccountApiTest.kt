@@ -26,6 +26,7 @@ class HttpAccountApiTest {
     private val registrationNeedsLogin = AtomicBoolean(false)
     private val authorization = AtomicReference<String?>()
     private val receivedBody = AtomicReference<String>()
+    private val registerBody = AtomicReference<String>()
 
     @Before
     fun start() {
@@ -80,10 +81,11 @@ class HttpAccountApiTest {
     @Test
     fun registrationWithoutFirstTokenFallsBackToTheContractLoginCall() = runBlocking {
         registrationNeedsLogin.set(true)
-        val registered = api.register(baseUrl, "tester", "secret1", "secret1", 1_000)
+        val registered = api.register(baseUrl, "tester", "secret1", "secret1", "tester@example.com", 1_000)
         assertTrue(registered is ApiResult.Success)
         assertEquals("jwt-one", (registered as ApiResult.Success).value.accessToken)
         assertTrue(receivedBody.get().contains("\"password\":\"secret1\""))
+        assertTrue(registerBody.get().contains("\"email\":\"tester@example.com\""))
     }
 
     @Test
@@ -108,6 +110,9 @@ class HttpAccountApiTest {
         try {
             val text = exchange.requestBody.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
             if (text.isNotBlank()) receivedBody.set(text)
+            if (exchange.requestURI.path == "/api/auth/user/register" && text.isNotBlank()) {
+                registerBody.set(text)
+            }
             authorization.set(exchange.requestHeaders.getFirst("Authorization"))
             when (exchange.requestURI.path) {
                 "/api/announce/list" -> {

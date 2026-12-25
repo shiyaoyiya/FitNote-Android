@@ -58,7 +58,9 @@ class BackupGateway(private val db: AppDatabase) {
                     incoming.copy(
                         defaultRestSeconds = existingPreferences?.defaultRestSeconds ?: incoming.defaultRestSeconds,
                         glassAutoDegrade = existingPreferences?.glassAutoDegrade ?: incoming.glassAutoDegrade,
-                        partBaselines = existingPreferences?.partBaselines ?: incoming.partBaselines
+                        partBaselines = existingPreferences?.partBaselines ?: incoming.partBaselines,
+                        // 主题属于当前设备的外观偏好，不随备份恢复覆盖，避免恢复旧备份后突然变回深色。
+                        themeMode = existingPreferences?.themeMode ?: "light"
                     )
                 )
             }

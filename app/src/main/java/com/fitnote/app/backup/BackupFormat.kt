@@ -37,7 +37,7 @@ object BackupFormat {
     private val deprecatedSettingKeys = setOf("autoStartTimer", "heavyTimerDuration", "lightTimerDuration")
     private val defaultStatRanges = linkedMapOf(
         "chest" to (10.0 to 20.0), "back" to (12.0 to 32.0), "legs" to (10.0 to 24.0),
-        "glutes" to (8.0 to 24.0), "front_delt" to (0.0 to 6.0), "side_delt" to (8.0 to 20.0),
+        "glutes" to (8.0 to 24.0), "abs" to (6.0 to 18.0), "front_delt" to (0.0 to 6.0), "side_delt" to (8.0 to 20.0),
         "rear_delt" to (6.0 to 14.0), "biceps" to (6.0 to 18.0), "triceps" to (6.0 to 18.0)
     )
     private val legacyActionCategories = mapOf("core" to "abs", "cardio" to "abs", "other" to "abs")
@@ -154,11 +154,14 @@ object BackupFormat {
                     val obj = value.asJsonObject
                     val entryId = obj.str("fitnoteId").ifBlank { "e:${date}:${hash(actionName)}:$index" }
                     val isPlaceholder = obj.bool("isPlaceholder")
+                    val rawMode = obj.str("mode").trim()
                     entries += EntryEntity(
                         id = entryId, date = date, templateId = primaryTemplate?.id, actionId = action.id,
                         position = index, type = normalizeType(obj.str("type")), isPlaceholder = isPlaceholder,
                         createdAt = obj.long("createdAt") ?: session?.long("startedAt") ?: 0,
-                        updatedAt = obj.long("updatedAt") ?: session?.long("lastActiveAt") ?: 0
+                        updatedAt = obj.long("updatedAt") ?: session?.long("lastActiveAt") ?: 0,
+                        side = TrainingRules.normalizeSide(obj.str("side")),
+                        mode = rawMode.takeIf { it.isNotEmpty() }?.let(::normalizeMode)?.takeIf { it != "EXTERNAL" || rawMode.equals("external", true) }
                     )
                     if (!isPlaceholder) {
                         explicitStageCount += obj.arr("stages").size()
@@ -336,6 +339,8 @@ object BackupFormat {
             autoFill = settings.boolOr("autoFillData", false),
             entryOrder = if (settings.boolOr("weightFirst", false)) "repsFirst" else "weightFirst",
             showTodayEntry = settings.boolOr("todayTrainBtnVisible", true),
+            showQuickWeightEntry = settings.boolOr("fitnoteQuickWeightEntry", false) &&
+                settings.boolOr("todayTrainBtnVisible", true),
             glassAutoDegrade = true,
             bubbleFill = settings.boolOr("bubbleFill", true),
             liquidGlassEnabled = settings.boolOr("liquidGlassEnabled", false),
@@ -343,7 +348,10 @@ object BackupFormat {
             autoStartRest = settings.boolOr("fitnoteAutoStartRest", true),
             chestBackLegRestSeconds = settings.int("fitnoteRestChestBackLeg") ?: 180,
             shoulderArmRestSeconds = settings.int("fitnoteRestShoulderArm") ?: 120,
-            absRestSeconds = settings.int("fitnoteRestAbs") ?: 60
+            absRestSeconds = settings.int("fitnoteRestAbs") ?: 60,
+            sideRestEnabled = settings.boolOr("fitnoteSideRestEnabled", false),
+            sideRestSeconds = (settings.int("fitnoteSideRestSeconds") ?: 60).coerceIn(15, 120),
+            timerSound = TimerSound.fromKey(settings.str("fitnoteTimerSound")).key
         )
         val splitValue = settings.valueOrNull("splitPlan")
         if (splitValue != null && !splitValue.isJsonObject) error("fitness_day_settings.splitPlan 格式损坏")
@@ -583,10 +591,11 @@ object BackupFormat {
                 links.forEach { link ->
                     val action = actionMap[link.actionId] ?: return@forEach
                     val total = entries.filter { it.templateId in snapshotIds && it.actionId == action.id }.sumOf { entry ->
-                        val mode = runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrElse { BodyweightMode.EXTERNAL }
+                        val mode = TrainingRules.entryMode(entry.mode, action.bodyweightMode)
                         TrainingRules.entryTotal(
                             Entry(entry.id, entry.actionId, runCatching { SetType.valueOf(entry.type) }.getOrElse { SetType.NORMAL },
-                                entry.isPlaceholder, stagesByEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) }),
+                                entry.isPlaceholder, stagesByEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) },
+                                side = TrainingRules.normalizeSide(entry.side), mode = mode),
                             mode, action.isUnilateral
                         )
                     }
@@ -614,11 +623,15 @@ object BackupFormat {
                 addProperty("weightFirst", preferences.entryOrder == "repsFirst")
                 addProperty("idleMinutes", preferences.idleMinutes)
                 addProperty("todayTrainBtnVisible", preferences.showTodayEntry)
+                addProperty("fitnoteQuickWeightEntry", preferences.showQuickWeightEntry)
                 addProperty("liquidGlassEnabled", preferences.liquidGlassEnabled)
                 addProperty("fitnoteAutoStartRest", preferences.autoStartRest)
                 addProperty("fitnoteRestChestBackLeg", preferences.chestBackLegRestSeconds)
                 addProperty("fitnoteRestShoulderArm", preferences.shoulderArmRestSeconds)
                 addProperty("fitnoteRestAbs", preferences.absRestSeconds)
+                addProperty("fitnoteSideRestEnabled", preferences.sideRestEnabled)
+                addProperty("fitnoteSideRestSeconds", preferences.sideRestSeconds)
+                addProperty("fitnoteTimerSound", preferences.timerSound)
                 if (plan != null) {
                     val templateMap = templates.associateBy { it.id }
                     val cycleCount = maxOf(
@@ -685,10 +698,11 @@ object BackupFormat {
                 links.forEach { link ->
                     val action = actionMap[link.actionId] ?: return@forEach
                     val total = dayEntries.filter { it.actionId == link.actionId && it.templateId == snapshot.id }.sumOf { entry ->
-                        val mode = runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrElse { BodyweightMode.EXTERNAL }
+                        val mode = TrainingRules.entryMode(entry.mode, action.bodyweightMode)
                         TrainingRules.entryTotal(
                             Entry(entry.id, entry.actionId, runCatching { SetType.valueOf(entry.type) }.getOrElse { SetType.NORMAL }, entry.isPlaceholder,
-                                stagesByEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) }), mode, action.isUnilateral
+                                stagesByEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) },
+                                side = TrainingRules.normalizeSide(entry.side), mode = mode), mode, action.isUnilateral
                         )
                     }
                     weightsMap.addProperty(action.name, TrainingRules.roundWeight(total))
@@ -737,6 +751,9 @@ object BackupFormat {
                                 addProperty("type", entry.type.lowercase())
                             }
                             if (entry.isPlaceholder) addProperty("isPlaceholder", true)
+                            // 新增字段为可选：只有单边休息记录或逐组切过模式时才写出，旧版本解析器会忽略。
+                            TrainingRules.normalizeSide(entry.side)?.let { addProperty("side", it) }
+                            entry.mode?.takeIf { it.isNotBlank() }?.let { addProperty("mode", it.uppercase()) }
                             if (entry.createdAt != 0L || day.startedAt != null) {
                                 addProperty("createdAt", entry.createdAt)
                             }

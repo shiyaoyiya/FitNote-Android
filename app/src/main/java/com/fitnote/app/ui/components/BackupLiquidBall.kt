@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +61,9 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
+import kotlinx.coroutines.flow.first
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -329,7 +332,27 @@ private class BackupBallSim {
     fun levelY(): Float = -1f + FULL_LEVEL_Y * level
 
     fun surfaceY(x: Float): Float = levelY() + waveAt(x)
+
+    /**
+     * 是否还需要继续逐帧推进模拟：
+     * 注水/排水、液面弹簧、红蓝切换、扫光、气泡或可见水面波动任一未静止就返回 true；
+     * 全部稳定后返回 false —— 调用方据此停掉帧循环，不再请求帧、不再重绘（静置时页面 0 帧）。
+     * 水面有约 0.005 的环境微动，阈值取在它之上，避免永远无法判定静止。
+     */
+    fun needsFrames(target: Float, failed: Boolean): Boolean {
+        val failTarget = if (failed) 1f else 0f
+        if (abs(display - target) > 1e-5f) return true
+        if (abs(level - display) > 5e-4f || abs(levelVelocity) > 2e-3f) return true
+        if (abs(fail - failTarget) > 2e-3f) return true
+        if (glint > 0f || bubbles.isNotEmpty()) return true
+        for (i in 0 until WAVE_COLUMNS) {
+            if (abs(d[i]) > 0.012f || abs(velocity[i]) > 0.06f) return true
+        }
+        return false
+    }
 }
+
+private data class BackupBallInput(val progress: Float, val filling: Boolean, val failed: Boolean)
 
 @Composable
 fun BackupLiquidBall(
@@ -356,23 +379,42 @@ fun BackupLiquidBall(
     val fillingNow by rememberUpdatedState(filling)
     val failedNow by rememberUpdatedState(failed)
 
+    // 按需驱动：只有备份注水/排水、点击溅起、回弹、扫光或水面还在晃的时候才逐帧推进；
+    // 全部稳定后挂起等待下一次状态变化，不再请求帧（静置时球体保留最后一帧，页面 0 帧、不耗电）。
     LaunchedEffect(sim) {
         var last = 0L
         var wasFilling = fillingNow
         var wasFailed = failedNow
-        while (true) {
+
+        suspend fun stepFrame() {
             withFrameNanos { now ->
                 val dt = if (last == 0L) 0f else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 last = now
-                val target = if (failedNow) RESIDUAL_LEVEL else progressNow
+                val failedValue = failedNow
+                val target = if (failedValue) RESIDUAL_LEVEL else progressNow
                 if (!wasFilling && fillingNow) sim.splash(0.45f)
-                if (!wasFailed && failedNow) sim.burst()
-                if (wasFilling && !fillingNow && !failedNow && target >= 0.999f) sim.startGlint()
+                if (!wasFailed && failedValue) sim.burst()
+                if (wasFilling && !fillingNow && !failedValue && target >= 0.999f) sim.startGlint()
                 wasFilling = fillingNow
-                wasFailed = failedNow
-                if (dt > 0f) sim.step(dt, target, failedNow)
+                wasFailed = failedValue
+                if (dt > 0f) sim.step(dt, target, failedValue)
                 frameClock.longValue = now
             }
+        }
+
+        while (true) {
+            val target = if (failedNow) RESIDUAL_LEVEL else progressNow
+            if (sim.needsFrames(target, failedNow)) {
+                stepFrame()
+                continue
+            }
+            // 已静止：清掉帧间隔基准，挂起等待输入变化（不请求帧）。
+            last = 0L
+            val idleInput = BackupBallInput(progressNow, fillingNow, failedNow)
+            snapshotFlow { BackupBallInput(progressNow, fillingNow, failedNow) }
+                .first { it != idleInput }
+            // 输入刚变化：先推一帧处理边沿事件（溅起/爆开/扫光）并重绘画面。
+            stepFrame()
         }
     }
 
@@ -489,7 +531,9 @@ fun BackupLiquidBall(
             .semantics { contentDescription = "$title $subtitle" },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(Modifier.matchParentSize()) {
+        // 内部液面/文字与外部玻璃折射分开成独立图层：滚动或越界回弹时只有外层玻璃
+        // backdrop 需要逐帧重算，液面路径和文字保持缓存，不随外层一起重录。
+        Canvas(Modifier.matchParentSize().graphicsLayer()) {
             frameClock.longValue
             drawLiquidBall(sim, titleLayout, subtitleLayout, baseTextColor, palette)
         }

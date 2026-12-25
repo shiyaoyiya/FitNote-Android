@@ -65,12 +65,65 @@ class ActionHistoryRulesTest {
 
         val history = ActionHistoryRules.sessions(unilateralAssisted, entries, stages)
 
-        assertEquals(-400.0, history.last().totalVolumeKg, 0.001)
-        assertEquals(-480.0, history.first().totalVolumeKg, 0.001)
+        // 辅助组不再产生负容量，改用总次数 / 平均辅助衡量。
+        assertEquals(0.0, history.last().totalVolumeKg, 0.001)
+        assertEquals(0.0, history.first().totalVolumeKg, 0.001)
+        assertEquals(15, history.last().totalReps)
+        assertEquals(8, history.first().totalReps)
+        assertEquals(200.0, history.last().assistVolumeKg, 0.001)
+        assertEquals(240.0, history.first().assistVolumeKg, 0.001)
+        assertEquals(13.33, history.last().averageAssistKg, 0.001)
+        assertEquals(30.0, history.first().averageAssistKg, 0.001)
+        assertEquals(-7, history.first().deltaFromPreviousReps)
+        assertEquals(16.67, history.first().deltaFromPreviousAssistKg!!, 0.001)
         assertEquals(30.0, history.first().maxWeightKg, 0.001)
         assertEquals(5, history.first().maxReps)
         assertEquals(35.0, history.first().estimatedOneRmKg, 0.001)
         assertEquals("5次(-20kg)+10次(-10kg)", history.last().entries.single().displayText)
+    }
+
+    @Test
+    fun `bodyweight and assisted trend modes switch to reps and assistance volume`() {
+        assertEquals(
+            listOf(ActionHistoryTrendMode.VOLUME, ActionHistoryTrendMode.ONE_RM),
+            ActionHistoryTrendMode.forBodyweightMode(BodyweightMode.EXTERNAL)
+        )
+        assertEquals(
+            listOf(ActionHistoryTrendMode.VOLUME, ActionHistoryTrendMode.ONE_RM),
+            ActionHistoryTrendMode.forBodyweightMode(BodyweightMode.WEIGHTED)
+        )
+        assertEquals(
+            listOf(ActionHistoryTrendMode.REPS),
+            ActionHistoryTrendMode.forBodyweightMode(BodyweightMode.BODYWEIGHT)
+        )
+        assertEquals(
+            listOf(ActionHistoryTrendMode.REPS, ActionHistoryTrendMode.ASSIST_VOLUME),
+            ActionHistoryTrendMode.forBodyweightMode(BodyweightMode.ASSISTED)
+        )
+        val assisted = action.copy(bodyweightMode = "ASSISTED")
+        val entries = listOf(
+            EntryEntity("a", "2026-12-01", actionId = assisted.id, position = 0, type = "NORMAL"),
+            EntryEntity("b", "2026-12-02", actionId = assisted.id, position = 0, type = "NORMAL")
+        )
+        val stages = listOf(
+            StageEntity("a1", "a", 0, reps = 5, weightKg = 20.0),
+            StageEntity("a2", "a", 1, reps = 10, weightKg = 10.0),
+            StageEntity("b1", "b", 0, reps = 5, weightKg = 30.0),
+            StageEntity("b2", "b", 1, reps = 3, weightKg = 30.0)
+        )
+        val history = ActionHistoryRules.sessions(assisted, entries, stages)
+        val today = LocalDate.of(2026, 12, 15)
+
+        val reps = ActionHistoryRules.trend(history, ActionHistoryTrendMode.REPS, ActionHistoryRange.THREE_MONTHS, today)
+        val assist = ActionHistoryRules.trend(history, ActionHistoryTrendMode.ASSIST_VOLUME, ActionHistoryRange.THREE_MONTHS, today)
+
+        assertEquals(listOf(15.0, 8.0), reps.map { it.valueKg })
+        assertTrue(reps.first().isPersonalRecord)
+        assertEquals(false, reps.last().isPersonalRecord)
+        // 辅助量越低越好：较早一天 200 kg·次 是区间新低，较晚一天 240 不是。
+        assertEquals(listOf(200.0, 240.0), assist.map { it.valueKg })
+        assertTrue(assist.first().isPersonalRecord)
+        assertEquals(false, assist.last().isPersonalRecord)
     }
 
     @Test
@@ -209,5 +262,87 @@ class ActionHistoryRulesTest {
         assertEquals(20, ActionHistoryRules.nextVisibleCount(total = 23, current = 10, pageSize = 10))
         assertEquals(23, ActionHistoryRules.nextVisibleCount(total = 23, current = 20, pageSize = 10))
         assertEquals(23, ActionHistoryRules.nextVisibleCount(total = 23, current = 23, pageSize = 10))
+    }
+
+    @Test
+    fun `unilateral history pairs left and right entries into the same set number`() {
+        val row = action.copy(name = "哑铃划船", isUnilateral = true)
+        val date = "2026-12-23"
+        val entries = listOf(
+            EntryEntity("r1", date, actionId = row.id, position = 0, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("l1", date, actionId = row.id, position = 1, type = "NORMAL", side = "LEFT"),
+            EntryEntity("r2", date, actionId = row.id, position = 2, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("l2", date, actionId = row.id, position = 3, type = "NORMAL", side = "LEFT")
+        )
+        val stages = listOf(
+            StageEntity("r1-s", "r1", 0, reps = 12, weightKg = 40.0),
+            StageEntity("l1-s", "l1", 0, reps = 11, weightKg = 40.0),
+            StageEntity("r2-s", "r2", 0, reps = 10, weightKg = 40.0),
+            StageEntity("l2-s", "l2", 0, reps = 9, weightKg = 40.0)
+        )
+
+        val history = ActionHistoryRules.sessions(row, entries, stages)
+
+        val sets = history.single().entries
+        assertEquals(listOf(1, 1, 2, 2), sets.map { it.setNumber })
+        assertEquals(listOf(SetSide.RIGHT, SetSide.LEFT, SetSide.RIGHT, SetSide.LEFT), sets.map { it.side })
+        assertEquals(listOf("12×40kg", "11×40kg", "10×40kg", "9×40kg"), sets.map { it.displayText })
+        // 带侧别的记录各算一次，不再额外 ×2：两侧合计即当天真实容量。
+        assertEquals(1680.0, history.single().totalVolumeKg, 0.001)
+        assertEquals(
+            "哑铃划船：\n" +
+                "2026/12/23\n" +
+                "第1组右侧：12×40kg\n" +
+                "第1组左侧：11×40kg\n" +
+                "第2组右侧：10×40kg\n" +
+                "第2组左侧：9×40kg\n",
+            ActionHistoryRules.copyText("哑铃划船", history, setOf(date))
+        )
+    }
+
+    @Test
+    fun `unilateral history starts on left and keeps legacy records sequentially numbered`() {
+        val row = action.copy(name = "哑铃划船", isUnilateral = true)
+        val entries = listOf(
+            EntryEntity("l", "2026-12-23", actionId = row.id, position = 0, type = "NORMAL", side = "LEFT"),
+            EntryEntity("r", "2026-12-23", actionId = row.id, position = 1, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("legacy", "2026-12-22", actionId = row.id, position = 0, type = "NORMAL"),
+            EntryEntity("old2", "2026-12-22", actionId = row.id, position = 1, type = "NORMAL"),
+            EntryEntity("mixed-legacy", "2026-12-21", actionId = row.id, position = 0, type = "NORMAL"),
+            EntryEntity("mixed-r", "2026-12-21", actionId = row.id, position = 1, type = "NORMAL", side = "RIGHT"),
+            EntryEntity("mixed-l", "2026-12-21", actionId = row.id, position = 2, type = "NORMAL", side = "LEFT")
+        )
+        val stages = listOf(
+            StageEntity("l-s", "l", 0, reps = 10, weightKg = 30.0),
+            StageEntity("r-s", "r", 0, reps = 11, weightKg = 30.0),
+            StageEntity("legacy-s", "legacy", 0, reps = 8, weightKg = 40.0),
+            StageEntity("old2-s", "old2", 0, reps = 8, weightKg = 40.0),
+            StageEntity("mixed-legacy-s", "mixed-legacy", 0, reps = 8, weightKg = 40.0),
+            StageEntity("mixed-r-s", "mixed-r", 0, reps = 10, weightKg = 40.0),
+            StageEntity("mixed-l-s", "mixed-l", 0, reps = 9, weightKg = 40.0)
+        )
+
+        val history = ActionHistoryRules.sessions(row, entries, stages).associateBy { it.date }
+
+        // 先从左侧开始：左1、右1 同属第 1 组。
+        val leftFirst = history.getValue("2026-12-23").entries
+        assertEquals(listOf(1, 1), leftFirst.map { it.setNumber })
+        assertEquals(listOf(SetSide.LEFT, SetSide.RIGHT), leftFirst.map { it.side })
+        // 未开启单边休息的旧记录保持 1、2 顺序，不显示侧别。
+        val legacy = history.getValue("2026-12-22").entries
+        assertEquals(listOf(1, 2), legacy.map { it.setNumber })
+        assertEquals(listOf(null, null), legacy.map { it.side })
+        // 同一天先旧记录后开启单侧：旧记录占第 1 组，左右新记录顺延为第 2 组右侧/左侧。
+        val mixed = history.getValue("2026-12-21").entries
+        assertEquals(listOf(1, 2, 2), mixed.map { it.setNumber })
+        assertEquals(listOf(null, SetSide.RIGHT, SetSide.LEFT), mixed.map { it.side })
+        assertEquals(
+            "哑铃划船：\n" +
+                "2026/12/21\n" +
+                "第1组：8×40kg\n" +
+                "第2组右侧：10×40kg\n" +
+                "第2组左侧：9×40kg\n",
+            ActionHistoryRules.copyText("哑铃划船", history.values.toList(), setOf("2026-12-21"))
+        )
     }
 }

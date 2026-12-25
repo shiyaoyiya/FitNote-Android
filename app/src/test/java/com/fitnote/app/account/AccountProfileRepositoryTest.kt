@@ -267,7 +267,8 @@ class AccountProfileRepositoryTest {
 
         override suspend fun check(serverUrl: String, timeoutMillis: Int) = ApiResult.Success(Unit)
         override suspend fun register(
-            serverUrl: String, username: String, password: String, confirmPassword: String, timeoutMillis: Int
+            serverUrl: String, username: String, password: String, confirmPassword: String,
+            email: String, timeoutMillis: Int
         ): ApiResult<AccountSession> = error("unused")
 
         override suspend fun login(

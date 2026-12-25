@@ -3,6 +3,7 @@ package com.fitnote.app.ui
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassSheetHost
@@ -12,14 +13,25 @@ import com.fitnote.app.ui.components.LiquidGlassGlyphButton
 import com.fitnote.app.ui.components.LiquidGlassIconButton
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.LocalWorkoutShare
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ShareReturnTarget
+import com.fitnote.app.ui.components.ShareSource
+import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.ResetScrollOnTabEnter
+import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.StaggerEnterItem
 import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
+import com.fitnote.app.ui.theme.onTapOrigin
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -33,9 +45,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
 
@@ -55,6 +70,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Image
@@ -63,6 +80,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.window.DialogProperties
 import android.graphics.BitmapFactory
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -86,6 +104,7 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.backup.AutoBackupState
 import com.fitnote.app.data.*
 import com.fitnote.app.domain.AnnualDay
 import com.fitnote.app.domain.AnnualDayKind
@@ -103,6 +122,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
+import kotlinx.coroutines.flow.collect
 
 fun stateLabel(state: SessionState): String = when (state) {
     SessionState.TODO -> "待训练"; SessionState.ACTIVE -> "训练中"; SessionState.COMPLETED -> "已完成"; SessionState.REST -> "休息日"
@@ -138,7 +158,7 @@ private fun monthAt(index: Int): YearMonth =
 internal const val CALENDAR_TARGET_MONTH_KEY = "calendar_target_month"
 
 @Composable
-fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: AccountUiState, dark: Boolean, header: @Composable () -> Unit = {}) {
+fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable () -> Unit = {}) {
     val days by vm.days.collectAsStateWithLifecycle()
     val snapshots by vm.dayTemplates.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
@@ -147,7 +167,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
     val templates by vm.templates.collectAsStateWithLifecycle()
     val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    var showMoreMenu by remember { mutableStateOf(false) }
+    val dayActions by vm.dayActions.collectAsStateWithLifecycle()
     val todayDate = LocalDate.now()
     val today = todayDate.toString()
     val initialMonth = remember { YearMonth.from(todayDate) }
@@ -176,8 +196,14 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
     }
     val weights by vm.weights.collectAsStateWithLifecycle()
     val sheetHost = LocalGlassSheetHost.current
+    // 顶部标签互切统一走 FitNoteRoot 的蒙层过渡，不再直接 nav.navigate
+    val switchTopLevel = LocalTopLevelSwitch.current
     val month = monthAt(pagerState.currentPage)
-    val trainingOverview = remember(entries, stages, actions, days, snapshots) {
+    // 训练概览（练习容量）与今日分化计划都放到后台线程并用跨页缓存：切回日历时首帧不再在主线程
+    // 全量扫描 entries/stages；缓存命中时同帧直接出结果，数据变化时旧值保留到新值算完再替换。
+    val trainingOverview = rememberBackgroundResult(
+        "calendar-training-overview", entries, stages, actions, days, snapshots, todayDate
+    ) {
         CalendarTrainingOverviewCalculator.calculate(
             entries = entries,
             stages = stages,
@@ -192,11 +218,16 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
     val todaySnapshot = snapshots.firstOrNull { it.date == today && !it.isAerobic }
     // 组间休息计时也是状态源：计时中即使静默也不会把今天判成已完成。
     val restTimer by vm.timer.collectAsStateWithLifecycle()
-    val todayResolution = restTimer.let { vm.resolve(today, todayDay) }
-    val todayVolume = trainingOverview.dailyVolumeKg[today]
+    // 之前每次重组都同步跑一遍「全部 stages 分组 + 全部 entries 过滤」；这里按实际依赖记住结果。
+    val todayResolution = remember(today, todayDay, entries, stages, dayActions, restTimer, settings.idleMinutes) {
+        vm.resolve(today, todayDay)
+    }
+    val todayVolume = trainingOverview?.dailyVolumeKg?.get(today)
     val plan by vm.plan.collectAsStateWithLifecycle()
     val planSlots by vm.planSlots.collectAsStateWithLifecycle()
-    val todayPlan = remember(plan, planSlots, templates, snapshots, days, todayDate) {
+    val todayPlan = rememberBackgroundResult(
+        "calendar-today-plan", plan, planSlots, templates, snapshots, days, todayDate
+    ) {
         TrainingPlanRules.resolveDay(
             plan = plan,
             slots = planSlots,
@@ -210,6 +241,16 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
     val todayPlanRest = todayPlan is PlanDayResolution.Rest
     val openTemplatePicker = { date: String -> pickerDate = date }
     val openWorkout = { date: String -> nav.navigate("workout/$date") }
+    // —— 日历→训练页共享元素转场：记下来源文字（位置/字号/颜色）后照常导航；没有来源时退回普通进入。 ——
+    val workoutShare = LocalWorkoutShare.current
+    val motionEnabled = com.fitnote.app.ui.components.LocalMotionEnabled.current
+    val openWorkoutWithFlight: (String, ShareSource, ShareReturnTarget) -> Unit = { date, source, returnTarget ->
+        // 系统关闭动画时直接落终态：不建立会话、不做飞行/错峰，按原路径进入。
+        if (motionEnabled) workoutShare?.beginLaunch(date, source.text, source, returnTarget)
+        nav.navigate("workout/$date")
+    }
+    // 日历格模板名小字的当前屏幕位置（布局阶段写入，点击时读取；不参与界面观察，不需要快照状态）。
+    val dayLabelSources = remember { mutableMapOf<String, ShareSource>() }
 
     LaunchedEffect(pickerDate, sheetHost) {
         val date = pickerDate
@@ -222,15 +263,23 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                         vm.applyTemplate(date, template.id)
                         pickerDate = null
                         sheetHost.hide()
-                        nav.navigate("workout/$date")
+                        openWorkout(date)
+                    },
+                    onPickWithSource = { template, source ->
+                        vm.applyTemplate(date, template.id)
+                        pickerDate = null
+                        sheetHost.hide()
+                        // Sheet 选完后 Sheet 会收起：返回时改飞到日历里显示出的模板名（今天落胶囊，其他日期落日期格小字）。
+                        openWorkoutWithFlight(
+                            date,
+                            source,
+                            if (date == today) ShareReturnTarget.TODAY_PILL else ShareReturnTarget.DATE_LABEL
+                        )
                     },
                     onOpenSquare = {
                         pickerDate = null
                         sheetHost.hide()
-                        nav.navigate("templates") {
-                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true; restoreState = true
-                        }
+                        switchTopLevel("templates")
                     }
                 )
             }
@@ -248,12 +297,37 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
     val chromeState = rememberTopChromeState()
     val chromeHeight = chromeState.chromeHeight()
     val bottomInset = LocalBottomContentInset.current
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val pageScroll = rememberScrollState()
+    ResetScrollOnTabEnter(pageScroll)
+    // 纪念日卡片错峰入场：页面常驻保活后，首次进入由闸门初始打开状态播放；
+    // 从其他顶部页切回、本页再次成为切页目标时重新打开闸门并递增纪元，已组合的卡片同步从头重播错峰入场。
+    // 日期只解析一次（之前 sortedBy 的比较器里每次比较都重新 parse 两个日期并重算 ChronoUnit）。
+    val upcomingAnniversaries = remember(anniversaries, todayDate) {
+        anniversaries
+            .map { a ->
+                a to (runCatching { LocalDate.parse(a.date) }.getOrNull() ?: todayDate)
+            }
+            .sortedBy { (_, date) -> kotlin.math.abs(ChronoUnit.DAYS.between(todayDate, date)) }
+            .map { it.first }
+    }
+    val anniversaryEnterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(anniversaryEnterGate)
+    val hasAnniversaries = upcomingAnniversaries.isNotEmpty()
+    LaunchedEffect(anniversaryEnterGate, hasAnniversaries) {
+        if (!hasAnniversaries) return@LaunchedEffect
+        // 纪元变化在协程里观察，避免页面组合期读状态导致整页重组。
+        snapshotFlow { anniversaryEnterGate.epoch }.collect {
+            withFrameNanos { }
+            anniversaryEnterGate.close()
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(pageScroll, overscrollEffect = pageOverscrollEffect)
                     .padding(top = chromeHeight + 10.dp, bottom = bottomInset)
             ) {
         val rows = remember(month) { (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7 }
@@ -271,14 +345,20 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                 days = days,
                 snapshots = snapshots,
                 templates = templates,
-                dailyVolumeKg = trainingOverview.dailyVolumeKg,
+                dailyVolumeKg = trainingOverview?.dailyVolumeKg.orEmpty(),
                 onPick = { date ->
+                    val daySource = dayLabelSources[date]?.takeIf { it.text.isNotBlank() }
                     calendarDayEntryAction(
                         date = date,
                         day = days.firstOrNull { it.date == date },
                         snapshots = snapshots,
                         entries = entries,
-                        onOpenWorkout = { openWorkout(date) },
+                        onOpenWorkout = {
+                            // 只有当天模板名在格子里真的显示出来（非休息日/非仅记录）才做共享元素飞行
+                            val hasTemplate = snapshots.any { it.date == date && !it.isAerobic }
+                            if (hasTemplate && daySource != null) openWorkoutWithFlight(date, daySource, ShareReturnTarget.SOURCE)
+                            else openWorkout(date)
+                        },
                         onChooseTemplate = { openTemplatePicker(date) }
                     )
                 },
@@ -292,10 +372,14 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                     } else {
                         managedDate = date
                     }
+                },
+                onLabelBounds = { date, source ->
+                    dayLabelSources[date] = source
+                    workoutShare?.reportCalendarLabelSource(date, source)
                 }
             )
         }
-            // Today quick-training pill + quick weight-record shortcut (hidden together)
+            // Today quick-training pill + optional quick weight-record shortcut (weight switch requires training button)
             if (settings.showTodayEntry) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -310,18 +394,19 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                         planIsRest = todayPlanRest,
                         volumeKg = todayVolume,
                         isRest = todayDay?.isRestDay == true,
-                        onClick = {
+                        onClick = { source ->
                             val hasRecords = entries.any { it.date == today && !it.isPlaceholder }
                             if (todayDay?.isRestDay == true) {
                                 // 休息日不进入训练。
                             } else if (todaySnapshot != null || hasRecords) {
-                                openWorkout(today)
+                                if (todaySnapshot != null && source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE)
+                                else openWorkout(today)
                             } else if (todayPlanTraining != null) {
                                 // 已绑定分化计划：直接按计划模板开练，不再让用户手动选一次。
                                 val planTemplateId = todayPlanTraining.templateId
                                 scope.launch {
                                     vm.applyTemplate(today, planTemplateId).join()
-                                    openWorkout(today)
+                                    if (source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE) else openWorkout(today)
                                 }
                             } else {
                                 openTemplatePicker(today)
@@ -331,67 +416,75 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                             nav.navigate("profile-plan") { launchSingleTop = true }
                         }
                     )
-                    Box(
-                        Modifier
-                            .size(56.dp)
-                            .fitLiquidGlassSurface(
-                                shape = CircleShape,
-                                blurRadius = 4.dp,
-                                refractionHeight = 14.dp,
-                                refractionAmount = 22.dp,
-                                shadowRadius = 10.dp,
-                                shadowOffsetY = 2.dp
+                    if (settings.showQuickWeightEntry) {
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .fitLiquidGlassSurface(
+                                    shape = CircleShape,
+                                    blurRadius = 4.dp,
+                                    refractionHeight = 14.dp,
+                                    refractionAmount = 22.dp,
+                                    shadowRadius = 10.dp,
+                                    shadowOffsetY = 2.dp
+                                )
+                                .clip(CircleShape)
+                                .clickable { showQuickWeight = true }
+                                .testTag("today-body-shortcut")
+                                .semantics { contentDescription = "快捷记录体重" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.material3.Icon(
+                                painter = painterResource(com.fitnote.app.R.drawable.ic_body),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(26.dp)
                             )
-                            .clip(CircleShape)
-                            .clickable { showQuickWeight = true }
-                            .testTag("today-body-shortcut")
-                            .semantics { contentDescription = "快捷记录体重" },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        androidx.compose.material3.Icon(
-                            painter = painterResource(com.fitnote.app.R.drawable.ic_body),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        }
                     }
                 }
             }
             // Anniversaries below the calendar
-            val upcoming = anniversaries.sortedBy { a ->
-                kotlin.math.abs(ChronoUnit.DAYS.between(todayDate, runCatching { LocalDate.parse(a.date) }.getOrNull() ?: todayDate))
-            }
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (upcoming.isEmpty()) {
+                if (upcomingAnniversaries.isEmpty()) {
                     Panel(Modifier.fillMaxWidth().clickable { showAddAnniversary = true }) {
                         Text("还没有纪念日", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("点击添加纪念日。", color = MaterialTheme.colorScheme.primary)
                     }
                 } else {
-                    upcoming.forEach { a ->
+                    upcomingAnniversaries.forEachIndexed { index, a ->
                         val daysSince = runCatching { ChronoUnit.DAYS.between(LocalDate.parse(a.date), todayDate).toInt() }.getOrDefault(0)
                         val trailing = when {
                             daysSince > 0 -> "$daysSince 天"
                             daysSince < 0 -> "还有 ${-daysSince} 天"
                             else -> "就是今天"
                         }
-                        Panel(
-                            Modifier
-                                .fillMaxWidth()
-                                .testTag("calendar-anniversary-${a.id}")
-                                .combinedClickable(
-                                    onClick = { editingAnniversary = a },
-                                    onLongClick = { pendingDeleteAnniversary = a }
-                                )
+                        val playEnter = remember(anniversaryEnterGate, a.id) {
+                            anniversaryEnterGate.takeForComposition()
+                        }
+                        StaggerEnterItem(
+                            play = playEnter,
+                            staggerIndex = index,
+                            enterGate = anniversaryEnterGate
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(a.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
-                                    Text("纪念日 | ${a.date.replace('-', '.')}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Panel(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .testTag("calendar-anniversary-${a.id}")
+                                    .combinedClickable(
+                                        onClick = { editingAnniversary = a },
+                                        onLongClick = { pendingDeleteAnniversary = a }
+                                    )
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(a.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                                        Text("纪念日 | ${a.date.replace('-', '.')}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text(trailing, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                 }
-                                Text(trailing, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -460,13 +553,17 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                                 },
                                 modifier = Modifier.testTag("calendar-back-to-today")
                             )
-                            // 与“更多”隔开一段距离，整体离开右边缘。
-                            Spacer(Modifier.width(32.dp))
+                            Spacer(Modifier.width(10.dp))
                         }
                     }
-                    CalendarMoreMenuButton(
-                        accountState = accountState,
-                        onOpen = { showMoreMenu = true }
+                    // 月份行右侧固定「添加纪念日」圆形玻璃按钮（加号图标），替代原头像位压住视觉重量。
+                    LiquidGlassIconButton(
+                        iconRes = com.fitnote.app.R.drawable.ic_add,
+                        contentDescription = "添加纪念日",
+                        onClick = { showAddAnniversary = true },
+                        modifier = Modifier.testTag("calendar-add-anniversary"),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        size = 42.dp
                     )
                 }
             }
@@ -505,23 +602,6 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
                     modifier = Modifier.testTag("cancel-delete-day-training")
                 ) { Text("取消") }
             }
-        )
-    }
-    if (showMoreMenu) {
-        CalendarMoreMenuDialog(
-            accountState = accountState,
-            dark = dark,
-            settings = settings,
-            onDismiss = { showMoreMenu = false },
-            onNavigate = { route ->
-                showMoreMenu = false
-                nav.navigate(route) { launchSingleTop = true }
-            },
-            onAddAnniversary = {
-                showMoreMenu = false
-                showAddAnniversary = true
-            },
-            onUpdateSettings = { transform -> vm.updateSettings(transform) }
         )
     }
     if (showQuickWeight) {
@@ -568,245 +648,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, accountState: Accou
     }
 }
 
-private fun accountAvatarBytes(accountState: AccountUiState): ByteArray? =
-    accountState.profile?.avatarBytes
-
-@Composable
-private fun AccountAvatar(
-    bytes: ByteArray?,
-    fallbackText: String,
-    size: androidx.compose.ui.unit.Dp,
-    modifier: Modifier = Modifier
-) {
-    val bitmap = remember(bytes) {
-        bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-    }
-    Box(
-        modifier.clip(CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        when {
-            bitmap != null -> Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            fallbackText.isNotBlank() -> Box(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = .22f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    fallbackText.trim().take(1).uppercase(),
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
-            else -> Box(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = .18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                androidx.compose.material3.Icon(
-                    painter = painterResource(com.fitnote.app.R.drawable.ic_person),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(size * 0.62f)
-                )
-            }
-        }
-    }
-}
-
-/** 日历右上角：未登录显示竖向三点，已登录显示用户头像；点击打开更多菜单。 */
-@Composable
-private fun CalendarMoreMenuButton(
-    accountState: AccountUiState,
-    onOpen: () -> Unit
-) {
-    val authenticated = accountState.session as? AccountSessionState.Authenticated
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .then(
-                if (authenticated != null) Modifier
-                    .border(1.5.dp, colors.primary.copy(alpha = .55f), CircleShape)
-                else Modifier
-                    .background(colors.surfaceVariant.copy(alpha = .45f))
-                    .border(1.dp, colors.outlineVariant.copy(alpha = .55f), CircleShape)
-            )
-            .clickable(onClick = onOpen)
-            .testTag("calendar-more-menu")
-            .semantics { contentDescription = "更多菜单" },
-        contentAlignment = Alignment.Center
-    ) {
-        if (authenticated != null) {
-            val fallback = accountState.profile?.profile?.displayName
-                ?.takeIf { it.isNotBlank() }
-                ?: authenticated.session.user.nickname.ifBlank { authenticated.session.user.username }
-            AccountAvatar(
-                bytes = accountAvatarBytes(accountState),
-                fallbackText = fallback,
-                size = 42.dp,
-                modifier = Modifier.size(42.dp)
-            )
-        } else {
-            androidx.compose.material3.Icon(
-                painter = painterResource(com.fitnote.app.R.drawable.ic_more_vertical),
-                contentDescription = null,
-                tint = colors.onBackground,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun CalendarMoreMenuDialog(
-    accountState: AccountUiState,
-    dark: Boolean,
-    settings: ThemeSettings,
-    onDismiss: () -> Unit,
-    onNavigate: (String) -> Unit,
-    onAddAnniversary: () -> Unit,
-    onUpdateSettings: ((ThemeSettings) -> ThemeSettings) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val accountShape = RoundedCornerShape(20.dp)
-    // 内容自然高度约 710dp；上限压到约 606dp（比内容再矮约 100dp），超出部分在弹窗内滚动。
-    GlassDialog(visible = true, onDismissRequest = onDismiss, maxHeightReduction = 260.dp) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 10.dp)
-                .testTag("calendar-more-menu-sheet")
-        ) {
-            // 账号卡片
-            val authenticated = accountState.session as? AccountSessionState.Authenticated
-            val displayName = accountState.profile?.profile?.displayName?.takeIf { it.isNotBlank() }
-                ?: authenticated?.session?.user?.nickname?.takeIf { it.isNotBlank() }
-                ?: authenticated?.session?.user?.username
-            val subtitle = if (authenticated != null) {
-                "云端已同步 · ID ${authenticated.session.user.id ?: "-"}"
-            } else {
-                "点击登录或连接云端账号"
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .fitLiquidGlassSurface(
-                        shape = accountShape,
-                        blurRadius = 3.dp,
-                        refractionHeight = 14.dp,
-                        refractionAmount = 22.dp,
-                        surfaceColor = colors.primary.copy(alpha = 0.08f),
-                        shadowEnabled = false
-                    )
-                    .clip(accountShape)
-                    .clickable { onNavigate("account") }
-                    .padding(horizontal = 14.dp, vertical = 15.dp)
-                    .testTag("menu-account-card"),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AccountAvatar(
-                    bytes = if (authenticated != null) accountAvatarBytes(accountState) else null,
-                    fallbackText = displayName.orEmpty(),
-                    size = 48.dp,
-                    modifier = Modifier.size(48.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        displayName?.takeIf { it.isNotBlank() } ?: "未登录",
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurface
-                    )
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                androidx.compose.material3.Icon(
-                    painter = painterResource(com.fitnote.app.R.drawable.ic_chevron_right),
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            HorizontalDivider(
-                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = colors.primary.copy(alpha = 0.18f)
-            )
-            MenuSectionLabel("通知与反馈")
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_announcement, "系统公告", "最新动态") { onNavigate("announcements") }
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_reminder, "我的通知", "驳回 / 下架") { onNavigate("notifications") }
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_feedback, "反馈与建议", "提交 Issue") { onNavigate("feedback") }
-
-            MenuSectionLabel("身体数据")
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_scale, "身体数据", "体重 / TDEE 记录") { onNavigate("profile-body") }
-
-            MenuSectionLabel("训练与计划")
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_calendar, "分化计划", "按天数 / 按周安排") { onNavigate("profile-plan") }
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_tune, "训练偏好与导出", "休息 · 输入顺序 · CSV") { onNavigate("profile-settings") }
-
-            MenuSectionLabel("显示与偏好")
-            MoreMenuRow(
-                com.fitnote.app.R.drawable.ic_sun,
-                if (dark) "切换浅色模式" else "切换深色模式",
-                null
-            ) { onUpdateSettings { it.copy(themeMode = if (dark) "light" else "dark") } }
-            MoreMenuRow(
-                com.fitnote.app.R.drawable.ic_eye,
-                if (settings.showTodayEntry) "隐藏快捷训练按钮" else "显示快捷训练按钮",
-                null
-            ) { onUpdateSettings { it.copy(showTodayEntry = !settings.showTodayEntry) } }
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_edit, "添加纪念日", null) { onAddAnniversary() }
-            MoreMenuRow(com.fitnote.app.R.drawable.ic_book, "阅读说明 / 新手指引", null) { onNavigate("guide") }
-        }
-    }
-}
-
-@Composable
-private fun MenuSectionLabel(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f),
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
-    )
-}
-
-@Composable
-private fun MoreMenuRow(iconRes: Int, title: String, trailing: String?, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            // 每行上下各收 2dp（10 行共 40dp），让更多弹窗真正变矮，而不是被行高撑满。
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        androidx.compose.material3.Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = colors.onSurface.copy(alpha = .88f),
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(Modifier.width(14.dp))
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
-        if (trailing != null) {
-            Text(trailing, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant.copy(alpha = .75f))
-        }
-    }
-}
+private class TodayTitleSourceHolder { var value: ShareSource? = null }
 
 @Composable
 private fun TodayTrainingButton(
@@ -816,12 +658,13 @@ private fun TodayTrainingButton(
     planIsRest: Boolean,
     volumeKg: Double?,
     isRest: Boolean,
-    onClick: () -> Unit,
+    onClick: (ShareSource?) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
+    val density = LocalDensity.current
     val hasChosenTemplate = !templateName.isNullOrBlank()
     val planName = planTemplateName?.takeIf { it.isNotBlank() }
     val displayName = when {
@@ -832,6 +675,15 @@ private fun TodayTrainingButton(
     // 三种状态只由 SessionState 决定，避免“上面写训练中、下面写待开始”这种前后矛盾。
     val completed = state == SessionState.COMPLETED && !isRest
     val active = state == SessionState.ACTIVE && !isRest
+    // 顶部五页常驻后隐藏页仍在组合树里：只有日历真正参与绘制时才运行“训练中”的无限脉冲，
+    // 避免切到别的顶部页后仍有无限动画每帧请求刷新；切回来时动画照常从头播放（外观不变）。
+    val topSlide = LocalTopTabSlide.current
+    val topRoute = LocalTopTabRoute.current
+    val calendarPageVisible by remember(topSlide, topRoute) {
+        derivedStateOf {
+            topSlide == null || topRoute == null || topSlide.layerVisibleFor(topRoute) > 0f
+        }
+    }
     val accent: Color? = when {
         isRest -> null
         completed -> Color(0xFF2FAE82)
@@ -853,6 +705,11 @@ private fun TodayTrainingButton(
     }
     val onTint = if (accent != null) Color.White else colors.onSurface
     val subTint = onTint.copy(alpha = .84f)
+    // 共享元素转场来源：胶囊里显示的模板名文字的位置/字号/颜色（只有确实显示了模板名才记录）。
+    val shareState = LocalWorkoutShare.current
+    val titleStyle = MaterialTheme.typography.titleMedium
+    val titleSourceHolder = remember { TodayTitleSourceHolder() }
+    val titleSourceText = displayName?.takeIf { !isRest && !planIsRest }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -889,7 +746,7 @@ private fun TodayTrainingButton(
                 role = Role.Button,
                 onLongClickLabel = "编辑分化计划",
                 onLongClick = onLongClick,
-                onClick = onClick
+                onClick = { onClick(titleSourceHolder.value.takeIf { titleSourceText != null }) }
             )
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -906,6 +763,10 @@ private fun TodayTrainingButton(
                     modifier = Modifier.size(18.dp)
                 )
             } else if (active) {
+                if (!calendarPageVisible) {
+                    // 页面被切走/被沉浸页遮住：暂停无限脉冲，只保留静态圆点（此时不会被绘制）。
+                    Box(Modifier.size(10.dp).background(onTint.copy(alpha = .9f), CircleShape))
+                } else {
                 // 进行中：小圆点呼吸 + 外圈扩散脉冲，保持当前蓝色玻璃底不变。
                 val pulse = rememberInfiniteTransition(label = "todayTrainingActivePulse")
                 val ringScale by pulse.animateFloat(
@@ -951,6 +812,7 @@ private fun TodayTrainingButton(
                         .graphicsLayer { alpha = dotPulse }
                         .background(onTint, CircleShape)
                 )
+                }
             } else {
                 Box(Modifier.size(10.dp).background(onTint.copy(alpha = .9f), CircleShape))
             }
@@ -967,9 +829,21 @@ private fun TodayTrainingButton(
                 titleText,
                 color = onTint,
                 fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleMedium,
+                style = titleStyle,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val src = titleSourceText?.let { text ->
+                        ShareSource(
+                            text = text,
+                            bounds = coords.boundsInRoot(),
+                            fontSizePx = with(density) { titleStyle.fontSize.toPx() },
+                            color = onTint
+                        )
+                    }
+                    titleSourceHolder.value = src
+                    shareState?.reportCalendarPillSource(src)
+                }
             )
         }
         Text("›", color = onTint.copy(alpha = .85f), style = MaterialTheme.typography.titleLarge)
@@ -995,8 +869,10 @@ private fun MonthGrid(
     templates: List<TemplateEntity>,
     dailyVolumeKg: Map<String, Double>,
     onPick: (String) -> Unit,
-    onManage: (String) -> Unit
+    onManage: (String) -> Unit,
+    onLabelBounds: (String, ShareSource) -> Unit = { _, _ -> }
 ) {
+    val labelFontPx = with(LocalDensity.current) { 9.sp.toPx() }
     val map = days.associateBy { it.date }
     val snapMap = snapshots.groupBy { it.date }
     val firstOffset = month.atDay(1).dayOfWeek.value % 7 // Sunday-first, like the system calendar
@@ -1087,15 +963,29 @@ private fun MonthGrid(
                                     }
                                 )
                                 if (label.isNotBlank()) {
+                                    val labelColor = if (isRest) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = .9f)
                                     Text(
                                         label,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { coords ->
+                                            if (!isRest && templateName.isNotBlank()) {
+                                                onLabelBounds(
+                                                    date.toString(),
+                                                    ShareSource(
+                                                        text = templateName,
+                                                        bounds = coords.boundsInRoot(),
+                                                        fontSizePx = labelFontPx,
+                                                        color = labelColor
+                                                    )
+                                                )
+                                            }
+                                        },
                                         fontSize = 9.sp,
                                         lineHeight = 10.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center,
-                                        color = if (isRest) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = .9f)
+                                        color = labelColor
                                     )
                                 }
                                 if (strength != null && aerobic != null) {
@@ -1157,12 +1047,12 @@ private fun DayTypeDialog(
                 .testTag("day-type-dialog"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("管理日期类型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(date, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                LiquidGlassButton(text = "关闭", onClick = onDismiss, compact = true)
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("day-type-close"))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LiquidGlassFilterChip(
@@ -1314,7 +1204,11 @@ private fun QuickWeightDialogContent(
             .testTag("quick-weight-dialog"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Column(Modifier.weight(1f)) {
                 Text("快捷记录体重", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
@@ -1324,7 +1218,7 @@ private fun QuickWeightDialogContent(
                     modifier = Modifier.testTag("quick-weight-today")
                 )
             }
-            LiquidGlassButton(text = "关闭", onClick = onDismiss, compact = true)
+            DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("quick-weight-close"))
         }
         OutlinedTextField(
             value = value,
@@ -1403,14 +1297,14 @@ private fun AddAnniversaryDialogContent(
             .testTag(if (editing != null) "edit-anniversary-dialog" else "add-anniversary-dialog"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 if (editing != null) "编辑纪念日" else "添加纪念日",
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
-            LiquidGlassButton(text = "关闭", onClick = onDismiss, compact = true)
+            DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("add-anniversary-close"))
         }
         OutlinedTextField(
             value = title,
@@ -1540,7 +1434,8 @@ fun DayDetailScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     if (showTextImport) {
         TrainingTextImportDialog(vm = vm, date = date, onDismiss = { showTextImport = false })
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalBottomContentInset.current).testTag("day-detail")) {
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect).padding(bottom = LocalBottomContentInset.current).testTag("day-detail")) {
         ScreenTitle(date, detailSubtitle, action = { TextButton(onClick = { nav.navigate("workout/$date") }) { Text("录入 / 编辑") } })
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
@@ -1645,3 +1540,4 @@ private fun DayRecordLines(entries: List<EntryEntity>, stages: List<StageEntity>
         )
     }
 }
+

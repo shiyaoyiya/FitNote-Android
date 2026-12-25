@@ -3,7 +3,8 @@ package com.fitnote.app.account
 import java.net.URI
 
 object AccountUrl {
-    const val DEFAULT_SERVER = "http://47.106.64.79:5303"
+    // 安卓版后端（含计划广场 /api/plan/*、模板广场等）部署在 814；旧小程序仍走 5303，互不影响。
+    const val DEFAULT_SERVER = "http://47.106.64.79:814"
 
     fun normalize(raw: String): Result<String> = runCatching {
         val value = raw.trim().trimEnd('/')

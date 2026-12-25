@@ -32,9 +32,16 @@ object GlobalStrengthCalculator {
         val entriesById = entries.associateBy { it.id }
         val stagesByEntry = stages.groupBy { it.entryId }
         val actionsById = actions.associateBy { it.id }
-
-        val candidates = facts.asSequence().flatMap { fact ->
+        // 全局力量榜按 1RM / 极限重量排名，只收常规负重与负重自重的记录；
+        // 自重没有外部重量、辅助组的数字是“减重”而非负重，均不参与排名。
+        // 支持逐组切换模式后按每条记录自己的有效模式判断，而不是按动作库默认模式一刀切。
+        val candidates = facts.asSequence()
+            .flatMap { fact ->
             val entry = entriesById[fact.entryId] ?: return@flatMap emptySequence()
+            val mode = TrainingRules.entryMode(entry.mode, actionsById[entry.actionId]?.bodyweightMode)
+            if (mode == BodyweightMode.BODYWEIGHT || mode == BodyweightMode.ASSISTED) {
+                return@flatMap emptySequence()
+            }
             stagesByEntry[entry.id].orEmpty().asSequence().mapNotNull { stage ->
                 if (stage.reps <= 0 || stage.weightKg <= 0.0 || !stage.weightKg.isFinite()) {
                     return@mapNotNull null

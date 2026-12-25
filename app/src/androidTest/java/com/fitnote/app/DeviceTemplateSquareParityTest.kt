@@ -2,7 +2,6 @@ package com.fitnote.app
 
 import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
@@ -12,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
@@ -80,7 +80,18 @@ class DeviceTemplateSquareParityTest {
                 server.delayMillis.set(0)
                 compose.onNodeWithTag("square-error-retry").performClick()
                 waitForTag("square-item-101")
-                waitForTag("square-tag-2")
+                waitForTag("square-tag-dropdown")
+                // 排序固定为热门度，页面不再出现搜索按钮、刷新、排序切换与本机收藏入口。
+                assertTrue(server.lastListTarget.get().orEmpty().contains("sort=hot"))
+                listOf(
+                    "square-search-submit",
+                    "square-refresh",
+                    "square-sort-hot",
+                    "square-sort-latest",
+                    "square-view-favorites"
+                ).forEach { removedTag ->
+                    compose.onAllNodesWithTag(removedTag).assertCountEquals(0)
+                }
 
                 compose.onNodeWithTag("square-list")
                     .performScrollToNode(hasTestTag("square-load-more"))
@@ -88,8 +99,7 @@ class DeviceTemplateSquareParityTest {
                 waitForTag("square-item-103")
                 compose.onAllNodesWithTag("square-item-102").assertCountEquals(1)
 
-                compose.onNodeWithTag("square-sort-hot").performClick()
-                waitUntil { server.lastListTarget.get().orEmpty().contains("sort=hot") }
+                compose.onNodeWithTag("square-tag-dropdown").performClick()
                 compose.onNodeWithTag("square-tag-2").performClick()
                 waitUntil {
                     server.lastListTarget.get().orEmpty().contains("tagId=2") &&
@@ -97,20 +107,23 @@ class DeviceTemplateSquareParityTest {
                 }
                 compose.onNodeWithTag("square-item-102").assertExists()
 
+                compose.onNodeWithTag("square-tag-dropdown").performClick()
                 compose.onNodeWithTag("square-tag-all").performClick()
                 compose.onNodeWithTag("square-search-input").performTextReplacement("完全不存在的动作")
-                compose.onNodeWithTag("square-search-submit").performClick()
+                compose.onNodeWithTag("square-search-input").performImeAction()
                 waitForTag("square-empty")
                 compose.onNodeWithText("没有找到匹配的模板").assertExists()
 
                 compose.onNodeWithTag("square-search-input").performTextReplacement("卧推")
-                compose.onNodeWithTag("square-search-submit").performClick()
+                compose.onNodeWithTag("square-search-input").performImeAction()
                 waitUntil {
                     server.lastListTarget.get().orEmpty().contains("keyword=") &&
                         countNodes("square-item-101") == 1 &&
                         countNodes("square-item-102") == 0 &&
                         countNodes("square-item-103") == 0
                 }
+                // 有搜索词时清除按钮出现在搜索框内部，点击即清空且不加回按钮。
+                waitForTag("square-search-clear")
                 assertEquals(7, server.currentViews101)
 
                 compose.onNodeWithTag("square-item-101").performClick()
@@ -137,24 +150,42 @@ class DeviceTemplateSquareParityTest {
                 compose.onNodeWithTag("square-detail-close").performClick()
                 compose.waitForIdle()
 
+                // 静默刷新失败不打扰：切到本地模板再切回，后台刷新失败但列表原样保留，无错误/缓存横幅。
                 server.fail.set(true)
-                compose.onNodeWithTag("square-refresh").performClick()
+                val listCallsBefore = server.listCalls.get()
+                compose.onNodeWithTag("template-tab-0").performClick()
+                waitForTag("template-local-list")
+                compose.onNodeWithTag("template-tab-1").performClick()
+                waitForTag("square-item-101")
+                waitUntil { server.listCalls.get() > listCallsBefore }
+                compose.waitForIdle()
+                compose.onNodeWithTag("square-item-101").assertExists()
+                compose.onAllNodesWithTag("square-cache-banner").assertCountEquals(0)
+                compose.onAllNodesWithTag("square-error").assertCountEquals(0)
+
+                // 主动搜索失败时走离线缓存横幅：已有该查询缓存 → 列表仍可见，横幅带重试刷新。
+                compose.onNodeWithTag("square-search-input").performTextReplacement("卧推")
+                compose.onNodeWithTag("square-search-input").performImeAction()
                 waitForTag("square-cache-banner")
                 compose.onNodeWithTag("square-item-101").assertExists()
                 server.fail.set(false)
                 compose.onNodeWithTag("square-cache-retry").performClick()
                 waitUntil {
                     countNodes("square-cache-banner") == 0 &&
-                        runCatching {
-                            compose.onNodeWithTag("square-refresh").assertIsEnabled()
-                        }.isSuccess
+                        countNodes("square-error") == 0 &&
+                        countNodes("square-item-101") == 1
                 }
                 compose.onNodeWithTag("square-item-101").assertExists()
 
+                // 服务彻底断开后再切走切回：静默刷新失败不弹错，列表保持原样。
                 server.close()
-                compose.onNodeWithTag("square-refresh").performClick()
-                waitForTag("square-cache-banner")
+                compose.onNodeWithTag("template-tab-0").performClick()
+                waitForTag("template-local-list")
+                compose.onNodeWithTag("template-tab-1").performClick()
+                waitForTag("square-item-101")
+                compose.waitForIdle()
                 compose.onNodeWithTag("square-item-101").assertExists()
+                compose.onAllNodesWithTag("square-error").assertCountEquals(0)
 
                 assertEquals(localTemplates, runBlocking { dao.templates() })
                 assertEquals(localTemplateActions, runBlocking { dao.templateActions() })
@@ -184,6 +215,7 @@ private class LocalTemplateSquareServer : Closeable {
     val fail = AtomicBoolean(false)
     val delayMillis = AtomicLong(0)
     val lastListTarget = AtomicReference<String?>()
+    val listCalls = AtomicInteger(0)
     private val views101 = AtomicInteger(7)
     private val views102 = AtomicInteger(3)
     private val views103 = AtomicInteger(1)
@@ -206,7 +238,10 @@ private class LocalTemplateSquareServer : Closeable {
                         val header = readLine(input) ?: break
                         if (header.isEmpty()) break
                     }
-                    if (path == "/api/template/square/page") lastListTarget.set(query)
+                    if (path == "/api/template/square/page") {
+                        listCalls.incrementAndGet()
+                        lastListTarget.set(query)
+                    }
                     val (status, body) = if (fail.get() && path.startsWith("/api/template/")) {
                         500 to """{"code":500,"message":"模板广场服务维护中","data":null}"""
                     } else {

@@ -84,6 +84,8 @@ class ActionHistoryUiTest {
             compose.onAllNodesWithTag("history-row-${dates.first()}").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("$name 历史记录").assertIsDisplayed()
+        compose.onNodeWithTag("history-action-name").assertDoesNotExist()
+        compose.onNodeWithTag("history-rename-save").assertDoesNotExist()
         compose.onNodeWithTag("history-row-${dates.first()}").assertTextContains("8×100kg", substring = true)
         compose.onNodeWithTag("history-row-${dates.first()}").assertTextContains("总容量：800 kg", substring = true)
         compose.onNodeWithTag("history-row-${dates.first()}").assertTextContains("较上次 +8 kg", substring = true)
@@ -129,6 +131,10 @@ class ActionHistoryUiTest {
         assertEquals(expectedCopy, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
         val renamed = "${name}新"
+        compose.onNodeWithTag("history-title-row").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("history-action-name").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("history-action-name").performTextReplacement(renamed)
         compose.onNodeWithTag("history-rename-save").performClick()
         compose.waitUntil(5_000) {

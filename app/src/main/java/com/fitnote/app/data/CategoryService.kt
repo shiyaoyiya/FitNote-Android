@@ -32,8 +32,64 @@ class CategoryService(private val db: AppDatabase) {
                 dao.putCategories(DEFAULT_CATEGORIES)
                 dao.putSubcategories(DEFAULT_SUBCATEGORIES)
             }
+            migrateTricepsSubcategories()
+            migrateLegAdductorSubcategory()
             backfillLegacyActionReferences()
         }
+    }
+
+    /**
+     * 三头在动作库里合并回单个「三头」子部位：把旧版本拆分出来的
+     * 「三头长头」「三头外侧头」关系与动作上的子部位标记都归并到「arms:triceps」。
+     */
+    private suspend fun migrateTricepsSubcategories() {
+        val armsSubs = dao.subcategories().filter { it.categoryId == "arms" }
+        val legacyIds = setOf("triceps_long", "triceps_lateral")
+        val legacyDefs = armsSubs.filter { it.id in legacyIds }
+        if (legacyDefs.isEmpty()) return
+        val existing = armsSubs.firstOrNull { it.id == "triceps" }
+        val position = existing?.position ?: legacyDefs.minOf { it.position }
+        val affectedIds = dao.actionSubcategories()
+            .filter { it.categoryId == "arms" && it.subcategoryId in legacyIds }
+            .map { it.actionId }
+            .toMutableSet()
+        dao.actions().forEach { action ->
+            val tokens = action.subcategories.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+            val rewritten = tokens.map { token ->
+                when {
+                    token.startsWith("arms:") && token.removePrefix("arms:") in legacyIds -> "arms:triceps"
+                    token == "triceps_long" || token == "triceps_lateral" -> "triceps"
+                    token == "三头长头" || token == "三头外侧头" -> "三头"
+                    else -> token
+                }
+            }.distinct()
+            if (rewritten == tokens) return@forEach
+            affectedIds += action.id
+            dao.putAction(action.copy(subcategories = rewritten.joinToString("|")))
+        }
+        legacyDefs.forEach { legacy ->
+            dao.deleteActionSubcategoriesForSubcategory("arms", legacy.id)
+            dao.deleteSubcategory("arms", legacy.id)
+        }
+        if (existing == null) {
+            dao.putSubcategories(listOf(SubcategoryEntity("arms", "triceps", "三头", position)))
+        }
+        if (affectedIds.isNotEmpty()) {
+            dao.putActionSubcategories(
+                affectedIds.map { ActionSubcategoryEntity(it, "arms", "triceps") }
+            )
+        }
+    }
+
+    /** 旧版本动作库没有「腿部 → 内收肌」，这里给已有安装补上默认子部位。 */
+    private suspend fun migrateLegAdductorSubcategory() {
+        if (dao.categories().none { it.id == "legs" }) return
+        val legsSubs = dao.subcategories().filter { it.categoryId == "legs" }
+        if (legsSubs.any { it.id == "adductors" || it.name == "内收肌" }) return
+        val position = (legsSubs.maxOfOrNull { it.position } ?: -1) + 1
+        dao.putSubcategories(
+            listOf(SubcategoryEntity("legs", "adductors", "内收肌", position))
+        )
     }
 
     suspend fun addCategory(rawName: String): CategoryCommandResult {
@@ -234,7 +290,8 @@ class CategoryService(private val db: AppDatabase) {
             SubcategoryEntity("legs", "quads", "股四头", 0),
             SubcategoryEntity("legs", "hamstrings", "腘绳", 1),
             SubcategoryEntity("legs", "calves", "小腿", 2),
-            SubcategoryEntity("legs", "glutes", "臀部", 3)
+            SubcategoryEntity("legs", "glutes", "臀部", 3),
+            SubcategoryEntity("legs", "adductors", "内收肌", 4)
         )
     }
 }

@@ -47,9 +47,13 @@ import com.fitnote.app.backup.TemplateActionMatch
 import com.fitnote.app.backup.TemplateImportPreview
 import com.fitnote.app.backup.TemplateImportRequest
 import com.fitnote.app.data.TemplateEntity
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 
 @Composable

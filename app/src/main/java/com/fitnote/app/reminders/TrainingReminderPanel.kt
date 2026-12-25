@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import com.fitnote.app.ui.components.LiquidGlassToggle
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,8 +46,9 @@ import java.time.LocalDate
 
 @Composable
 fun TrainingReminderScreen(reminderVm: ReminderViewModel, vm: FitNoteViewModel, onBack: () -> Unit) {
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         TextButton(onClick = onBack, modifier = Modifier.testTag("reminder-back")) { Text("返回") }

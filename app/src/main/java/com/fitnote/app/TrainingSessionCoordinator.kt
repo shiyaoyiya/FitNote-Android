@@ -97,11 +97,12 @@ internal class TrainingSessionCoordinator(
         notify("训练已结束")
     }
 
-    fun startRest(seconds: Int? = null) = scope.launch(Dispatchers.IO) {
+    fun startRest(seconds: Int? = null, label: String? = null, date: String? = null) = scope.launch(Dispatchers.IO) {
         val duration = (seconds ?: defaultRestSeconds()).coerceIn(15, 600)
         val end = System.currentTimeMillis() + duration * 1000L
-        dao.putTimer(RestTimerEntity(endAt = end, durationSeconds = duration, label = "组间休息", running = true))
-        TimerScheduler.start(app, end, duration)
+        val sourceLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: TimerScheduler.DEFAULT_LABEL
+        dao.putTimer(RestTimerEntity(endAt = end, durationSeconds = duration, label = sourceLabel, running = true))
+        TimerScheduler.start(app, end, duration, sourceLabel, workoutDate = date ?: today())
     }
 
     fun stopRest() = scope.launch(Dispatchers.IO) {
@@ -123,7 +124,10 @@ internal class TrainingSessionCoordinator(
         val adjusted = (endAt + deltaSeconds * 1000L).coerceIn(now + 1000L, now + 3600_000L)
         val remaining = ((adjusted - now) / 1000L).toInt().coerceAtLeast(1)
         dao.putTimer(current.copy(endAt = adjusted))
-        TimerScheduler.start(app, adjusted, remaining)
+        // 保留原来的动作名（“下一组 · 动作名”），不能因 ±10 秒调整被重置成默认的“组间休息”，
+        // 否则悬浮窗卡片样式底部会从“下一组 · xxx”退化成“总时长 mm:ss”。
+        val label = current.label.takeIf { it.isNotBlank() } ?: TimerScheduler.DEFAULT_LABEL
+        TimerScheduler.start(app, adjusted, remaining, label)
     }
 
     fun tick() = scope.launch(Dispatchers.IO) { reconcileSessions() }
@@ -143,13 +147,15 @@ internal class TrainingSessionCoordinator(
         val plannedActions = dao.dayActions().filter {
             it.date == day.date && it.included
         }
-        val setsByAction = validEntries.groupingBy { it.actionId }.eachCount()
+        val setsByAction = validEntries.groupBy { it.actionId }
+            .mapValues { (_, list) -> TrainingRules.recordedSetCount(list.map { it.side }) }
+        val validSetCount = setsByAction.values.sum()
         val unfinished = plannedActions.count { (setsByAction[it.actionId] ?: 0) < it.targetSets }
         return SessionFacts(
             date = day.date,
             isRestDay = day.isRestDay,
             plannedSets = plannedActions.sumOf { it.targetSets },
-            validSets = validEntries.size,
+            validSets = validSetCount,
             startedAt = day.startedAt,
             lastActiveAt = day.lastActiveAt,
             finishedAt = day.finishedAt,
@@ -174,13 +180,14 @@ internal class TrainingSessionCoordinator(
             val dayValid = allEntries.filter {
                 it.date == day.date && !it.isPlaceholder && allStages[it.id].orEmpty().isNotEmpty()
             }
-            val setsByAction = dayValid.groupingBy { it.actionId }.eachCount()
+            val setsByAction = dayValid.groupBy { it.actionId }
+                .mapValues { (_, list) -> TrainingRules.recordedSetCount(list.map { it.side }) }
             val unfinished = dayPlanned.count { (setsByAction[it.actionId] ?: 0) < it.targetSets }
             val facts = SessionFacts(
                 date = day.date,
                 isRestDay = day.isRestDay,
                 plannedSets = dayPlanned.sumOf { it.targetSets },
-                validSets = dayValid.size,
+                validSets = setsByAction.values.sum(),
                 startedAt = day.startedAt,
                 lastActiveAt = day.lastActiveAt,
                 finishedAt = day.finishedAt,

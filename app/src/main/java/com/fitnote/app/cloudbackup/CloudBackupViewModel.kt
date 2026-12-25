@@ -5,9 +5,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fitnote.app.account.AccountSession
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.backup.AutoBackupStore
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.FileBackupBaselineStore
 import com.fitnote.app.backup.IncrementalBackupService
+import com.fitnote.app.backup.autoBackupAccountKey
 import com.fitnote.app.data.AppDatabase
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,9 @@ import java.io.File
 
 class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
     private val gateway = BackupGateway(AppDatabase.get(app))
+    private val autoBackupStore = AutoBackupStore(app)
+    @Volatile
+    private var currentAccountKey: String? = null
     private val incrementalBackups = IncrementalBackupService(
         exportFull = { gateway.export() },
         baselineStore = FileBackupBaselineStore(File(app.filesDir, "backups/last-successful-baseline.json"))
@@ -34,7 +39,19 @@ class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
         },
         exportIncrementalBackup = { withContext(Dispatchers.IO) { incrementalBackups.prepareIncremental() } },
         onBackupSucceeded = { snapshot ->
-            withContext(Dispatchers.IO) { incrementalBackups.recordSuccessfulBackup(snapshot) }
+            withContext(Dispatchers.IO) {
+                incrementalBackups.recordSuccessfulBackup(snapshot)
+                // 手动上传成功：计入“今天云端已备份”，当天的自动备份会跳过云端通道。
+                val key = currentAccountKey
+                if (key != null) {
+                    autoBackupStore.markCloudSuccess(
+                        java.time.LocalDate.now().toString(),
+                        System.currentTimeMillis(),
+                        key,
+                        manual = true
+                    )
+                }
+            }
         }
     )
     val state = controller.state
@@ -46,6 +63,9 @@ class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
         onSessionExpired: suspend (AccountSession, String) -> Unit = invalidateSession
     ) {
         invalidateSession = onSessionExpired
+        currentAccountKey = (session as? SessionState.Authenticated)?.session?.let {
+            autoBackupAccountKey(serverUrl, it)
+        }
         if (controller.updateAccount(serverUrl, session)) {
             viewModelScope.launch { controller.refresh() }
         }

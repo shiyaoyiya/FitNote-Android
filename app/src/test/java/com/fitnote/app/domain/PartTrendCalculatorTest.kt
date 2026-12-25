@@ -75,7 +75,7 @@ class PartTrendCalculatorTest {
     )
 
     @Test
-    fun `catalog exposes the original thirteen parts in order plus custom parts and subparts`() {
+    fun `catalog exposes the original twelve parts in order plus custom parts and subparts`() {
         val catalog = PartTrendCalculator.catalog(categories, subcategories)
 
         assertEquals(
@@ -143,7 +143,7 @@ class PartTrendCalculatorTest {
     }
 
     @Test
-    fun `month trends use Monday weeks while year trends use months and preserve the selected target`() {
+    fun `month trends use training days while year trends use months and preserve the selected target`() {
         val actions = listOf(
             action("upper", "chest", "chest:upper_chest"),
             action("middle", "chest", "chest:mid_lower_chest")
@@ -162,9 +162,9 @@ class PartTrendCalculatorTest {
         val month = calculated(entries, stages, actions)
         val year = calculated(entries, stages, actions, period = SummaryPeriod.YEAR, month = 12)
 
-        assertEquals(listOf("11/30-12/6", "12/7-13"), month.buckets.map { it.label })
-        assertEquals(listOf(2, 1), month.buckets.map { it.effectiveSets })
-        assertEquals(listOf(600.0, 300.0), month.buckets.map { it.volumeKg })
+        assertEquals(listOf("12/1", "12/2", "12/7"), month.buckets.map { it.label })
+        assertEquals(listOf(1, 1, 1), month.buckets.map { it.effectiveSets })
+        assertEquals(listOf(500.0, 100.0, 300.0), month.buckets.map { it.volumeKg })
         assertEquals(listOf("12月"), year.buckets.map { it.label })
         assertEquals(3, year.buckets.single().effectiveSets)
         assertEquals(900.0, year.buckets.single().volumeKg, 0.0)

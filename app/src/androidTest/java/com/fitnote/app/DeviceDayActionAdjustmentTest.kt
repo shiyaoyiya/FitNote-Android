@@ -1,11 +1,16 @@
 package com.fitnote.app
 
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.compose.NavHost
@@ -26,6 +31,9 @@ import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.ui.WorkoutScreen
 import com.fitnote.app.ui.DayDetailScreen
+import com.fitnote.app.ui.components.GlassSheetHost
+import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.rememberGlassSheetHostState
 import com.fitnote.app.ui.theme.FitNoteTheme
 import java.time.LocalDate
 import kotlin.math.absoluteValue
@@ -43,16 +51,34 @@ class DeviceDayActionAdjustmentTest {
     val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun buttonsAddRemoveAndReorderOnlyThisDayAndValidSetRemovalCanBeCancelled() {
+    fun cardsDragReorderWithoutMoveButtonsSearchFiltersAndRemoveOnlyThisDay() {
         val fixture = seed("buttons")
+        val searchOnlyId = "a:squat-${System.nanoTime().absoluteValue}"
+        runBlocking {
+            fixture.db.dao().putAction(ActionEntity(searchOnlyId, "深蹲 筛选样本"))
+        }
         showWorkout(fixture)
 
         compose.onNodeWithTag("adjust-day-actions").performClick()
         waitForTag("day-action-editor")
         assertEquals(listOf(fixture.bench, fixture.row), activeIds(fixture))
+        assertFalse(runCatching { compose.onNodeWithTag("day-action-up-${fixture.bench}").fetchSemanticsNode() }.isSuccess)
+        assertFalse(runCatching { compose.onNodeWithTag("day-action-down-${fixture.bench}").fetchSemanticsNode() }.isSuccess)
 
-        compose.onNodeWithTag("day-action-down-${fixture.bench}").performScrollTo().performClick()
+        // Long-press the card itself (not only the drag handle) to move it down one slot.
+        compose.onNodeWithTag("day-action-row-${fixture.bench}").performTouchInput {
+            down(center)
+            advanceEventTime(800)
+            moveBy(Offset(0f, 200f))
+            up()
+        }
         waitFor { activeIds(fixture) == listOf(fixture.row, fixture.bench) }
+
+        compose.onNodeWithTag("day-action-search").performScrollTo().performTextReplacement("飞鸟")
+        waitFor {
+            runCatching { compose.onNodeWithTag("day-action-add-${fixture.fly}").fetchSemanticsNode() }.isSuccess &&
+                runCatching { compose.onNodeWithTag("day-action-add-$searchOnlyId").fetchSemanticsNode() }.isFailure
+        }
 
         compose.onNodeWithTag("day-action-add-${fixture.fly}").performScrollTo().performClick()
         waitFor { activeIds(fixture) == listOf(fixture.row, fixture.bench, fixture.fly) }
@@ -221,9 +247,15 @@ class DeviceDayActionAdjustmentTest {
             vm = ViewModelProvider(activity)[FitNoteViewModel::class.java]
             activity.setContent {
                 FitNoteTheme(darkTheme = false) {
-                    val nav = rememberNavController()
-                    NavHost(nav, startDestination = "workout") {
-                        composable("workout") { WorkoutScreen(vm, nav, fixture.date) }
+                    val sheetHost = rememberGlassSheetHostState()
+                    CompositionLocalProvider(LocalGlassSheetHost provides sheetHost) {
+                        Box(Modifier.fillMaxSize()) {
+                            val nav = rememberNavController()
+                            NavHost(nav, startDestination = "workout") {
+                                composable("workout") { WorkoutScreen(vm, nav, fixture.date) }
+                            }
+                            GlassSheetHost(sheetHost)
+                        }
                     }
                 }
             }

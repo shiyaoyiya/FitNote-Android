@@ -157,7 +157,7 @@ class TrainingRecommendationCalculatorTest {
     }
 
     @Test
-    fun `rolling volume action balance and signed assisted capacity remain evidence for the same facts`() {
+    fun `rolling volume action balance only counts kg capacity from external and weighted added load`() {
         val actions = listOf(
             action("chest", "卧推", "chest"),
             action("back", "引体向上", "back"),
@@ -182,14 +182,15 @@ class TrainingRecommendationCalculatorTest {
 
         val result = calculate(actions, entries, stages, emptyList(), emptyList())
 
-        assertEquals(100.0, result.volume.currentSevenDaysKg, 0.0)
+        assertEquals(150.0, result.volume.currentSevenDaysKg, 0.0)
         assertEquals(75.0, result.volume.previousSevenDaysKg, 0.0)
-        assertEquals(33.3, result.volume.changePercent!!, 0.05)
+        assertEquals(100.0, result.volume.changePercent!!, 0.05)
         assertEquals(TrainingVolumeDirection.INCREASED, result.volume.direction)
-        assertEquals(listOf("chest", "assisted", "back", "shoulders"), result.actionBalance.map { it.actionId })
-        assertEquals(listOf(150.0, 50.0, 50.0, 25.0), result.actionBalance.map { it.absoluteVolumeKg })
-        assertEquals(listOf(54.55, 18.18, 18.18, 9.09), result.actionBalance.map { it.sharePercent })
-        assertEquals(-50.0, result.actionBalance.single { it.actionId == "assisted" }.signedVolumeKg, 0.0)
+        // 辅助组不计入 kg 容量，因此不进入容量平衡列表。
+        assertEquals(listOf("chest", "back", "shoulders"), result.actionBalance.map { it.actionId })
+        assertEquals(listOf(150.0, 50.0, 25.0), result.actionBalance.map { it.absoluteVolumeKg })
+        assertEquals(listOf(66.67, 22.22, 11.11), result.actionBalance.map { it.sharePercent })
+        assertEquals(150.0, result.actionBalance.single { it.actionId == "chest" }.signedVolumeKg, 0.0)
     }
 
     @Test

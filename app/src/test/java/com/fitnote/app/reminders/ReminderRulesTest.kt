@@ -91,7 +91,7 @@ class ReminderRulesTest {
             dayTemplates = emptyList(),
             days = listOf(DayEntity(date.minusDays(1).toString(), isRestDay = true))
         )
-        assertEquals("拉日", ReminderRules.evaluate(restYesterday, date)?.templateName)
+        assertEquals("推日", ReminderRules.evaluate(restYesterday, date)?.templateName)
     }
 
     @Test

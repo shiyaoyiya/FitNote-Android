@@ -55,7 +55,8 @@ class ActionLibraryTest {
         assertEquals(listOf("卧推"), view.groups.first().subgroups[0].actions.map { it.name })
         assertEquals(listOf("卧推", "胸肌飞鸟"), view.groups.first().subgroups[1].actions.map { it.name })
         assertEquals(listOf("俯卧撑"), view.groups.first().subgroups[2].actions.map { it.name })
-        assertEquals(4, view.groups.first().totalCount)
+        // 总数按动作去重：卧推同时属于上胸/中下胸，只计 1 个
+        assertEquals(3, view.groups.first().totalCount)
     }
 
     @Test
@@ -115,6 +116,6 @@ class ActionLibraryTest {
         val chest = view.groups.single()
         assertEquals(1, chest.subgroups.first { it.id == "upper" }.actions.size)
         assertEquals(2, chest.subgroups.first { it.id == "lower" }.actions.size)
-        assertEquals(4, chest.totalCount)
+        assertEquals(3, chest.totalCount)
     }
 }

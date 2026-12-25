@@ -1,5 +1,6 @@
 package com.fitnote.app.account
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,11 +9,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -28,40 +31,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.fitnote.app.cloudbackup.CloudBackupPanel
-import com.fitnote.app.cloudbackup.CloudBackupViewModel
+import com.fitnote.app.R
 import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 @Composable
 fun AccountConnectionScreen(
     vm: AccountViewModel,
     onBack: () -> Unit,
-    focusCloudBackupId: Long? = null,
-    focusCloudBackupLabel: String = ""
+    onOpenCloudBackup: () -> Unit
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val trainingTotals by vm.trainingTotals.collectAsStateWithLifecycle()
     val rememberMe by vm.rememberMe.collectAsStateWithLifecycle()
     val rememberPassword by vm.rememberPassword.collectAsStateWithLifecycle()
     val savedCredential by vm.savedCredential.collectAsStateWithLifecycle()
-    val cloudVm: CloudBackupViewModel = viewModel()
-    val cloudState by cloudVm.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.serverUrl, state.session) {
-        cloudVm.syncAccount(state.serverUrl, state.session) { expected, reason ->
-            vm.invalidateCloudSession(expected, reason)
-        }
-    }
-    LaunchedEffect(focusCloudBackupId, state.session) {
-        if (focusCloudBackupId != null && state.session is SessionState.Authenticated) {
-            cloudVm.refresh()
-        }
-    }
     var registerMode by remember { mutableStateOf(false) }
     var showForgotPassword by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
@@ -112,10 +102,11 @@ fun AccountConnectionScreen(
         }
     }
 
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -123,7 +114,7 @@ fun AccountConnectionScreen(
             TextButton(onClick = onBack) { Text("返回") }
             Spacer(Modifier.weight(1f))
         }
-        ScreenTitle("账号与连接", "本地训练是默认模式，账号为可选能力")
+        ScreenTitle("个人资料与账号", "本地训练是默认模式，账号为可选能力")
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
 
         when (val session = state.session) {
@@ -274,21 +265,37 @@ fun AccountConnectionScreen(
             }
         }
 
-        Panel(Modifier.fillMaxWidth()) {
-            CloudBackupPanel(
-                state = cloudState,
-                onRefresh = cloudVm::refresh,
-                onNextPage = cloudVm::nextPage,
-                onPreviousPage = cloudVm::previousPage,
-                onDownload = cloudVm::download,
-                onConfirmRestore = cloudVm::confirmRestore,
-                onCancelRestore = cloudVm::cancelRestore,
-                onRetryRestore = cloudVm::retryRestore,
-                onRequestDelete = cloudVm::requestDelete,
-                onConfirmDelete = cloudVm::confirmDelete,
-                onCancelDelete = cloudVm::cancelDelete,
-                onRetryDelete = cloudVm::retryDelete
-            )
+        // 云端备份只在底部「备份」页的「云端备份」分段统一管理，这里仅保留一行轻量入口。
+        Panel(Modifier.fillMaxWidth().testTag("account-cloud-backup-entry-panel")) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenCloudBackup)
+                    .testTag("account-cloud-backup-entry"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_tab_backup),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("云端备份", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "在「备份」页管理 · 查看、恢复与删除云端备份",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
         Panel(Modifier.fillMaxWidth()) {

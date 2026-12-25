@@ -386,6 +386,79 @@ class TemplateSquareControllerTest {
         assertEquals(listOf("jwt-new-server"), api.detailTokens)
     }
 
+    @Test
+    fun silentRefreshReplacesFirstPageWithoutLoadingAndSwallowsFailures() = runBlocking {
+        var failList = false
+        var rows = listOf(template(1, "旧一", views = 1), template(2, "旧二"))
+        val api = ScriptedSquareApi().apply {
+            listHandler = {
+                if (failList) failure("维护中")
+                else success(page(1, rows.size.toLong(), *rows.toTypedArray()))
+            }
+        }
+        val cache = MemoryTemplateSquareCache()
+        val controller = TemplateSquareController(api, cache, server)
+        controller.load()
+        // 模板广场固定按热门度排序：默认查询即 sort = HOT。
+        assertEquals(SquareSort.HOT, controller.state.value.query.sort)
+        assertEquals(listOf(1L, 2L), controller.state.value.templates.map { it.id })
+
+        rows = listOf(template(2, "新二", views = 5), template(3, "新三"))
+        controller.silentRefresh()
+        assertEquals(listOf(2L, 3L), controller.state.value.templates.map { it.id })
+        assertEquals("新二", controller.state.value.templates.first().name)
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.fromCache)
+        assertNull(controller.state.value.loadError)
+        assertEquals(listOf(2L, 3L), cache.readList(server, SquareQuery())!!.templates.map { it.id })
+
+        // 静默刷新失败：保留当前内容、不产生 loading 或错误态。
+        failList = true
+        controller.silentRefresh()
+        assertEquals(listOf(2L, 3L), controller.state.value.templates.map { it.id })
+        assertFalse(controller.state.value.loading)
+        assertNull(controller.state.value.loadError)
+        assertFalse(controller.state.value.fromCache)
+    }
+
+    @Test
+    fun silentRefreshSkipsPagedListAndClearsOfflineCacheBannerOnSuccess() = runBlocking {
+        var failList = false
+        val api = ScriptedSquareApi().apply {
+            listHandler = { query ->
+                when {
+                    failList -> failure("离线")
+                    query.page == 1 -> success(page(1, 3, template(1, "甲"), template(2, "乙")))
+                    else -> success(page(2, 3, template(3, "丙")))
+                }
+            }
+        }
+        val cache = MemoryTemplateSquareCache()
+        val controller = TemplateSquareController(api, cache, server)
+        controller.load()
+        controller.loadMore()
+        assertEquals(2, controller.state.value.loadedPage)
+
+        // 已加载多页时跳过静默刷新，避免列表长度变化导致滚动位置跳动。
+        val callsBefore = api.listCalls.size
+        controller.silentRefresh()
+        assertEquals(callsBefore, api.listCalls.size)
+        assertEquals(2, controller.state.value.loadedPage)
+
+        // 同查询重新加载失败 → 走离线缓存横幅；服务恢复后静默刷新成功清掉横幅。
+        controller.search("")
+        failList = true
+        controller.search("")
+        assertTrue(controller.state.value.fromCache)
+        assertEquals("离线", controller.state.value.loadError)
+        failList = false
+        controller.silentRefresh()
+        assertFalse(controller.state.value.fromCache)
+        assertNull(controller.state.value.loadError)
+        assertFalse(controller.state.value.loading)
+        assertEquals(listOf(1L, 2L), controller.state.value.templates.map { it.id })
+    }
+
     private fun template(
         id: Long,
         name: String,

@@ -51,6 +51,7 @@ class AccountRepositoryTest {
             username: String,
             password: String,
             confirmPassword: String,
+            email: String,
             timeoutMillis: Int
         ): ApiResult<AccountSession> {
             authCalls++
@@ -135,12 +136,14 @@ class AccountRepositoryTest {
         val sessions = MemorySessions()
         val repository = AccountRepository(api, MemorySettings(), sessions)
 
-        repository.register("te", "secret", "secret")
+        repository.register("te", "secret", "secret", "tester@example.com")
         assertEquals(0, api.authCalls)
-        repository.register("tester", "secret1", "different")
+        repository.register("tester", "secret1", "different", "tester@example.com")
+        assertEquals(0, api.authCalls)
+        repository.register("tester", "secret1", "secret1", "not-an-email")
         assertEquals(0, api.authCalls)
 
-        repository.register("tester", "secret1", "secret1")
+        repository.register("tester", "secret1", "secret1", "tester@example.com")
         assertEquals(1, api.authCalls)
         assertNotNull(sessions.session)
         assertTrue(repository.state.value.session is SessionState.Authenticated)

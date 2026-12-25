@@ -65,6 +65,28 @@ class GlobalStrengthCalculatorTest {
     }
 
     @Test
+    fun `bodyweight and assisted actions are excluded from global strength records`() {
+        val bodyweight = ActionEntity("pullup", "引体向上", bodyweightMode = "BODYWEIGHT")
+        val assisted = ActionEntity("assisted", "辅助引体", bodyweightMode = "ASSISTED")
+        val weighted = ActionEntity("weighted", "负重引体", bodyweightMode = "WEIGHTED")
+        val entries = listOf(
+            EntryEntity("e-body", "2026-12-01", actionId = bodyweight.id, position = 0, type = "NORMAL"),
+            EntryEntity("e-assist", "2026-12-01", actionId = assisted.id, position = 0, type = "NORMAL"),
+            EntryEntity("e-weighted", "2026-12-02", actionId = weighted.id, position = 0, type = "NORMAL")
+        )
+        val stages = listOf(
+            StageEntity("s-body", "e-body", 0, reps = 12, weightKg = 20.0),
+            StageEntity("s-assist", "e-assist", 0, reps = 8, weightKg = 25.0),
+            StageEntity("s-weighted", "e-weighted", 0, reps = 8, weightKg = 10.0)
+        )
+
+        val records = GlobalStrengthCalculator.calculate(entries, stages, listOf(bodyweight, assisted, weighted))
+
+        assertEquals(listOf("weighted"), records.map { it.actionId })
+        assertEquals(10.0, records.single().bestWeight.weightKg, 0.001)
+    }
+
+    @Test
     fun `renaming and soft deleting an action preserve the same identity and achievements`() {
         val entries = listOf(EntryEntity("session", "2026-12-05", actionId = action.id, position = 0, type = "NORMAL"))
         val stages = listOf(StageEntity("stage", "session", 0, reps = 6, weightKg = 60.0))

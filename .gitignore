@@ -8,3 +8,23 @@ local.properties
 captures/
 .externalNativeBuild
 .cxx
+
+# 安卓版专用后端副本（backend/）：只保留源码，不入库构建产物、依赖、日志与密钥配置
+backend/server/target/
+backend/server/data/
+backend/server/*.log
+backend/admin-web/node_modules/
+backend/admin-web/dist/
+backend/admin-web/dist-cloud/
+backend/**/*.log
+# 环境配置含数据库口令 / JWT / 第三方密钥，绝不入库
+backend/server/src/main/resources/application*.yml
+
+# 本地构建/发布产物、性能抓取、备份与演示 APK，不入库
+app/release/
+backup/
+perf/
+docs/glass-demo/*.apk
+docs/update/update.json
+
+backend/server/*report*.txt

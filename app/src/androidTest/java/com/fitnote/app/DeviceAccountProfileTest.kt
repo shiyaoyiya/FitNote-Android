@@ -140,7 +140,7 @@ class DeviceAccountProfileTest {
                 dao.putStages(listOf(StageEntity("profile-stage", entry.id, 0, 5, 10.0)))
             }
 
-            ActivityScenario.launch(MainActivity::class.java).use {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 compose.waitForIdle()
                 compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
                 waitForTagText("account-profile-source", "已与服务器同步")
@@ -153,7 +153,9 @@ class DeviceAccountProfileTest {
                 compose.onNodeWithTag("account-profile-avatar").fetchSemanticsNode()
 
                 server.close()
-                compose.onNodeWithTag("account-profile-refresh").performScrollTo().performClick()
+                scenario.recreate()
+                compose.waitForIdle()
+                compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
                 waitForTagText("account-profile-source", "离线缓存")
                 compose.onNodeWithTag("account-profile-nickname").assertTextContains("铁人", substring = true)
                 compose.onNodeWithTag("account-profile-avatar").fetchSemanticsNode()

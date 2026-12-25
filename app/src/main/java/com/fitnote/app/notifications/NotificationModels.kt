@@ -6,7 +6,6 @@ enum class NotificationKind(val code: Int, val defaultLabel: String) {
     TEMPLATE_REJECTED(1, "模板审核驳回"),
     TEMPLATE_OFFLINE(2, "模板强制下架"),
     FEEDBACK_RESULT(3, "反馈处理结果"),
-    ANNOUNCEMENT(4, "系统公告"),
     BACKUP_DOWNLOADED(5, "云端备份下载"),
     UNKNOWN(-1, "系统消息");
 
@@ -35,9 +34,7 @@ data class NotificationPage(
 )
 
 data class NotificationUnreadCounts(
-    val total: Long,
-    val announcements: Long,
-    val notifications: Long
+    val total: Long
 )
 
 interface NotificationApi {

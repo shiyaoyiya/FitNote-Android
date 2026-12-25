@@ -51,6 +51,7 @@ import com.fitnote.app.ui.components.ProgressiveBlurFade
 import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -93,10 +94,11 @@ fun YearCalendarScreen(vm: FitNoteViewModel, nav: NavController, initialYear: In
                 beyondViewportPageCount = 1
             ) { page ->
                 val pageYear = page + 1
+                val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
                         .padding(top = chromeHeight + 8.dp, bottom = 16.dp)
                 ) {
                     AnnualOverview(

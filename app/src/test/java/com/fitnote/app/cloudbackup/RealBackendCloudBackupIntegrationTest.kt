@@ -36,7 +36,7 @@ class RealBackendCloudBackupIntegrationTest {
         val suffix = System.currentTimeMillis().toString().takeLast(9)
         val username = "parity35_$suffix"
         val password = "Backup35pass"
-        val registered = accountApi.register(baseUrl, username, password, password, 5_000)
+        val registered = accountApi.register(baseUrl, username, password, password, "$username@example.com", 5_000)
         assertTrue("真实后端注册失败：$registered", registered is ApiResult.Success)
         val login = accountApi.login(baseUrl, username, password, 5_000)
         assertTrue("真实后端登录失败：$login", login is ApiResult.Success)

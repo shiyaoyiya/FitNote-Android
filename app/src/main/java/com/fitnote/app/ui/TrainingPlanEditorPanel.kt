@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -36,9 +37,11 @@ import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
 import com.fitnote.app.planexchange.PlanExchangeDialog
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.fitGlassCardSurface
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 
 private val WEEKDAY_LABELS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -51,6 +54,12 @@ internal fun TrainingPlanEditorPanel(
 ) {
     val savedPlan by vm.plan.collectAsStateWithLifecycle()
     val savedSlots by vm.planSlots.collectAsStateWithLifecycle()
+    val hasBackup by vm.hasImportBackup.collectAsStateWithLifecycle()
+    // 导出计划文本时在正文里展示每天模板的动作与目标组数（只用于人读展示，不参与导入匹配）。
+    val allActions by vm.actions.collectAsStateWithLifecycle()
+    val allTemplateActions by vm.templateActions.collectAsStateWithLifecycle()
+    // 每次进入分化计划页都重新核对导入前备份是否存在：从计划广场导入后无需重启即可「恢复导入前的计划」。
+    LaunchedEffect(Unit) { vm.refreshImportBackup() }
     var showTextExchange by remember { mutableStateOf(false) }
     var pickerIndex by remember { mutableStateOf<Int?>(null) }
     val active = remember(templates) {
@@ -112,19 +121,13 @@ internal fun TrainingPlanEditorPanel(
     fun dayLabel(index: Int): String =
         if (mode == "weekly") WEEKDAY_LABELS.getOrElse(index) { "周 ${index + 1}" } else "第 ${index + 1} 天"
 
+    // 整张面板随页面滚动：用轻量的渐变玻璃卡片底（不采样背景做实时模糊/折射），
+    // 否则整块大面板每帧都要重算一次全尺寸模糊+折射，页面滑动掉帧明显。
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("training-plan-panel")
-            .fitLiquidGlassSurface(
-                shape = RoundedCornerShape(28.dp),
-                blurRadius = 6.dp,
-                refractionHeight = 22.dp,
-                refractionAmount = 38.dp,
-                depthEffect = true,
-                shadowRadius = 16.dp,
-                shadowOffsetY = 4.dp
-            )
+            .fitGlassCardSurface(RoundedCornerShape(28.dp))
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -324,6 +327,19 @@ internal fun TrainingPlanEditorPanel(
             onClick = { showTextExchange = true },
             modifier = Modifier.fillMaxWidth().testTag("plan-exchange-open")
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassButton(
+                text = "分享当前计划",
+                onClick = { nav.navigate("plan-sharing?autoPublish=true") },
+                modifier = Modifier.weight(1f).testTag("plan-share-current")
+            )
+            LiquidGlassButton(
+                text = "恢复导入前的计划",
+                onClick = { vm.restoreImportedPlan() },
+                enabled = hasBackup,
+                modifier = Modifier.weight(1f).testTag("plan-restore-import")
+            )
+        }
     }
     pickerIndex?.let { index ->
         val current = slots[index]?.let { id -> active.firstOrNull { it.id == id } }
@@ -336,11 +352,20 @@ internal fun TrainingPlanEditorPanel(
                     .testTag("plan-template-picker"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    "选择模板 · ${dayLabel(index)}",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                // 标题行：标题 + 右上角 × 关闭（原底部「取消」文字按钮不再保留；选中某个模板即生效并关闭）。
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "选择模板 · ${dayLabel(index)}",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    DialogCloseIcon(onClick = { pickerIndex = null }, modifier = Modifier.testTag("plan-template-picker-close"))
+                }
                 Text(
                     current?.let { "当前：${it.name}" } ?: "请选择一个本地模板",
                     style = MaterialTheme.typography.bodySmall,
@@ -395,11 +420,6 @@ internal fun TrainingPlanEditorPanel(
                         }
                     }
                 }
-                LiquidGlassButton(
-                    text = "取消",
-                    onClick = { pickerIndex = null },
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
     }
@@ -408,6 +428,8 @@ internal fun TrainingPlanEditorPanel(
             plan = savedPlan,
             slots = savedSlots,
             templates = templates,
+            actions = allActions,
+            templateActions = allTemplateActions,
             onDismiss = { showTextExchange = false },
             onConfirm = { importedMode, importedLength, importedSlots ->
                 vm.savePlan(importedMode, importedLength, importedSlots)

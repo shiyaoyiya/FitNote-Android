@@ -69,12 +69,18 @@ class DeviceTrainingCsvExportUiTest {
             Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
         )
 
-        compose.onNodeWithText("我的").performClick()
-        compose.onNodeWithTag("training-csv-export").performScrollTo().performClick()
+        // CSV 导出已从“训练偏好与设置”迁到“备份 → 文本备份 → 导出训练 CSV”。
+        compose.onNodeWithText("备份").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("文本备份").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("text-backup-export").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("text-backup-export-csv").performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("导出个人训练 CSV").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("选择保存位置").performClick()
+        compose.onNodeWithTag("training-csv-export").performClick()
 
         compose.waitUntil(10_000) {
             runCatching { exportFile.readBytes().size > 3 }.getOrDefault(false)
@@ -85,8 +91,8 @@ class DeviceTrainingCsvExportUiTest {
         val text = exportFile.readText(Charsets.UTF_8)
         assertEquals('\uFEFF', text.first())
         assertEquals(
-            "日期,模板,动作,组数,总容量(kg),总次数\n" +
-                "$date,胸日,卧推,2,980,18",
+            "日期,模板,动作,组数,总容量(kg),总次数,侧别,模式\n" +
+                "$date,胸日,卧推,2,980,18,双侧,常规负重",
             text.removePrefix("\uFEFF")
         )
     }

@@ -37,16 +37,21 @@ object Analytics {
     fun dailyTraining(entries: List<EntryEntity>, stages: List<StageEntity>, actions: List<ActionEntity>): List<DailyTraining> {
         val actionMap = actions.associateBy { it.id }
         val byEntry = stages.groupBy { it.entryId }
+        data class Row(val date: String, val actionId: String, val side: String?, val total: Double, val reps: Int)
         return entries.asSequence().filter { !it.isPlaceholder }.mapNotNull { entry ->
             val action = actionMap[entry.actionId] ?: return@mapNotNull null
-            val mode = runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrElse { BodyweightMode.EXTERNAL }
+            val mode = TrainingRules.entryMode(entry.mode, action.bodyweightMode)
+            val side = TrainingRules.normalizeSide(entry.side)
             val list = byEntry[entry.id].orEmpty()
             val domain = Entry(entry.id, entry.actionId, runCatching { SetType.valueOf(entry.type) }.getOrElse { SetType.NORMAL }, false,
-                list.map { Stage(it.id, it.position, it.reps, it.weightKg) })
+                list.map { Stage(it.id, it.position, it.reps, it.weightKg) }, side = side, mode = mode)
             val total = TrainingRules.entryTotal(domain, mode, action.isUnilateral)
-            Triple(entry.date, total, list.sumOf { it.reps.coerceAtLeast(0) })
-        }.groupBy { it.first }.map { (date, items) ->
-            DailyTraining(date, TrainingRules.roundWeight(items.sumOf { it.second }), items.size, items.sumOf { it.third })
+            Row(entry.date, entry.actionId, side, total, list.sumOf { it.reps.coerceAtLeast(0) })
+        }.groupBy { it.date }.map { (date, items) ->
+            val sets = items.groupBy { it.actionId }.values.sumOf { actionRows ->
+                TrainingRules.recordedSetCount(actionRows.map { it.side })
+            }
+            DailyTraining(date, TrainingRules.roundWeight(items.sumOf { it.total }), sets, items.sumOf { it.reps })
         }.sortedBy { it.date }
     }
 
@@ -66,8 +71,9 @@ object Analytics {
         val facts = entries.filter { !it.isPlaceholder }.mapNotNull { entry ->
             val action = actionMap[entry.actionId] ?: return@mapNotNull null
             val date = runCatching { LocalDate.parse(entry.date) }.getOrNull() ?: return@mapNotNull null
-            val mode = runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrElse { BodyweightMode.EXTERNAL }
-            val domain = Entry(entry.id, entry.actionId, SetType.NORMAL, false, byEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) })
+            val mode = TrainingRules.entryMode(entry.mode, action.bodyweightMode)
+            val domain = Entry(entry.id, entry.actionId, SetType.NORMAL, false, byEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) },
+                side = TrainingRules.normalizeSide(entry.side), mode = mode)
             val total = max(0.0, TrainingRules.entryTotal(domain, mode, action.isUnilateral))
             val parts = action.categories.split('|').map { it.trim() }.filter { it in partNames }.ifEmpty { listOf(action.categoryName).filter { it in partNames } }
             Triple(date, parts, total)

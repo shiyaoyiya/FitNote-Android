@@ -20,12 +20,12 @@ class TrainingRulesTest {
 
     @Test fun `first valid set starts and idle timeout keeps active before fifteen minutes`() {
         val start = at(12)
-        assertEquals(SessionState.ACTIVE, TrainingRules.resolveSession(facts(1, started = start, active = start), start + 14 * 60_000L + 59_000L, zone).state)
+        assertEquals(SessionState.ACTIVE, TrainingRules.resolveSession(facts(1, planned = 0, started = start, active = start), start + 14 * 60_000L + 59_000L, zone).state)
     }
 
     @Test fun `idle fifteen minutes completes at last operation`() {
         val start = at(12)
-        val r = TrainingRules.resolveSession(facts(1, started = start, active = start), start + 15 * 60_000L, zone)
+        val r = TrainingRules.resolveSession(facts(1, planned = 0, started = start, active = start), start + 15 * 60_000L, zone)
         assertEquals(SessionState.COMPLETED, r.state)
         assertEquals(start, r.endedAt)
         assertTrue(r.shouldPersistCompletion)
@@ -33,7 +33,7 @@ class TrainingRulesTest {
 
     @Test fun `configured idle threshold replaces default and rejects unsupported values`() {
         val start = at(12)
-        val thirtyMinutes = facts(1, planned = 5, started = start, active = start)
+        val thirtyMinutes = facts(1, planned = 0, started = start, active = start)
         assertEquals(
             SessionState.ACTIVE,
             TrainingRules.resolveSession(thirtyMinutes, start + 29 * 60_000L + 59_000L, zone, idleMinutes = 30).state
@@ -42,7 +42,7 @@ class TrainingRulesTest {
         assertEquals(SessionState.COMPLETED, completed.state)
         assertEquals(start, completed.endedAt)
 
-        val fourteen = facts(1, planned = 5, started = start, active = start)
+        val fourteen = facts(1, planned = 0, started = start, active = start)
         assertEquals(
             SessionState.ACTIVE,
             TrainingRules.resolveSession(fourteen, start + 14 * 60_000L, zone, idleMinutes = 45).state
@@ -106,9 +106,44 @@ class TrainingRulesTest {
         val normal = Entry("1", "a", SetType.NORMAL, false, listOf(Stage("s", 0, 8, 50.0)))
         assertEquals(400.0, TrainingRules.entryTotal(normal, BodyweightMode.EXTERNAL, false), 0.001)
         assertEquals(800.0, TrainingRules.entryTotal(normal, BodyweightMode.EXTERNAL, true), 0.001)
-        assertEquals(-400.0, TrainingRules.entryTotal(normal, BodyweightMode.ASSISTED, false), 0.001)
-        assertEquals(0.0, TrainingRules.entryTotal(normal.copy(isPlaceholder = true), BodyweightMode.EXTERNAL, true), 0.001)
         assertEquals(400.0 * (1 + 8.0 / 30), TrainingRules.estimatedOneRm(400.0, 8), 0.001)
+        // 新口径：自重与辅助不计入 kg 容量；负重自重只按附加重量计容量。
+        assertEquals(0.0, TrainingRules.entryTotal(normal, BodyweightMode.BODYWEIGHT, false), 0.001)
+        assertEquals(0.0, TrainingRules.entryTotal(normal, BodyweightMode.ASSISTED, false), 0.001)
+        assertEquals(400.0, TrainingRules.entryTotal(normal, BodyweightMode.WEIGHTED, false), 0.001)
+        assertEquals(800.0, TrainingRules.entryTotal(normal, BodyweightMode.WEIGHTED, true), 0.001)
+        assertEquals(0.0, TrainingRules.entryTotal(normal.copy(isPlaceholder = true), BodyweightMode.EXTERNAL, true), 0.001)
         assertFalse(TrainingRules.resolveSession(facts(1, planned = 1, started = at(12), active = at(12)), at(12, 1), zone).state == SessionState.TODO)
+    }
+
+    @Test fun `entry mode and side override the library rule per set`() {
+        val bodyweight = Entry("1", "a", SetType.NORMAL, false, listOf(Stage("s", 0, 12, 0.0)), mode = BodyweightMode.BODYWEIGHT)
+        val assisted = Entry("2", "a", SetType.NORMAL, false, listOf(Stage("s", 0, 8, 20.0)), mode = BodyweightMode.ASSISTED)
+        val weightedRight = Entry("3", "a", SetType.NORMAL, false, listOf(Stage("s", 0, 10, 60.0)), side = SetSide.RIGHT.key, mode = BodyweightMode.WEIGHTED)
+        // 每条记录按自己的模式计算，而不是动作库里的固定模式。
+        assertEquals(0.0, TrainingRules.entryTotal(bodyweight, BodyweightMode.ASSISTED, true), 0.001)
+        assertEquals(0.0, TrainingRules.entryTotal(assisted, BodyweightMode.WEIGHTED, true), 0.001)
+        // 带侧别的记录只算这一侧一次，不再按单侧动作 ×2。
+        assertEquals(600.0, TrainingRules.entryTotal(weightedRight, BodyweightMode.WEIGHTED, true), 0.001)
+        // 没有侧别的旧记录沿用 ×2。
+        assertEquals(1200.0, TrainingRules.entryTotal(weightedRight.copy(side = null), BodyweightMode.WEIGHTED, true), 0.001)
+        assertEquals(BodyweightMode.BODYWEIGHT, TrainingRules.entryMode("BODYWEIGHT", "WEIGHTED"))
+        assertEquals(BodyweightMode.WEIGHTED, TrainingRules.entryMode(null, "WEIGHTED"))
+        assertEquals(BodyweightMode.EXTERNAL, TrainingRules.entryMode("BOGUS", "UNKNOWN"))
+        assertEquals("LEFT", TrainingRules.normalizeSide(" left "))
+        assertEquals("RIGHT", TrainingRules.normalizeSide("RIGHT"))
+        assertEquals(null, TrainingRules.normalizeSide("BOTH"))
+        assertEquals(SetSide.LEFT, SetSide.RIGHT.other)
+        assertEquals(5, TimerSound.entries.size)
+        assertEquals(TimerSound.CHIME, TimerSound.fromKey("unknown"))
+        assertEquals(TimerSound.VIBRATE_ONLY, TimerSound.fromKey(" vibrate_only "))
+    }
+
+    @Test fun `recorded set count pairs left and right records into complete sets`() {
+        assertEquals(3, TrainingRules.recordedSetCount(listOf(null, null, null)))
+        assertEquals(1, TrainingRules.recordedSetCount(listOf("RIGHT", "LEFT")))
+        assertEquals(1, TrainingRules.recordedSetCount(listOf("RIGHT", "LEFT", "RIGHT")))
+        assertEquals(0, TrainingRules.recordedSetCount(listOf("RIGHT")))
+        assertEquals(2, TrainingRules.recordedSetCount(listOf(null, "RIGHT", "LEFT")))
     }
 }

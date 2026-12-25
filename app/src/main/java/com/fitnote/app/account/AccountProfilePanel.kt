@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.Panel
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
@@ -313,7 +314,23 @@ internal fun AccountProfilePanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("头像", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                // 标题行：标题 + 右上角 × 关闭（底部不再保留「关闭」文字按钮）。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "头像",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    DialogCloseIcon(
+                        onClick = { showAvatarDialog = false },
+                        modifier = Modifier.testTag("account-avatar-close")
+                    )
+                }
                 AvatarImage(
                     snapshot?.avatarBytes,
                     snapshot?.profile?.displayName?.let { "${it} 的头像" } ?: "头像预览",
@@ -394,11 +411,6 @@ internal fun AccountProfilePanel(
                         modifier = Modifier.testTag("account-avatar-save-message")
                     )
                 }
-                LiquidGlassButton(
-                    text = "关闭",
-                    onClick = { showAvatarDialog = false },
-                    compact = true
-                )
             }
         }
     }

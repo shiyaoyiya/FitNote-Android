@@ -4,25 +4,46 @@ import com.fitnote.app.ui.components.LocalBottomContentInset
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.R
 import com.fitnote.app.data.ActionCategoryEntity
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.ActionSubcategoryEntity
@@ -31,18 +52,34 @@ import com.fitnote.app.data.CategoryEntity
 import com.fitnote.app.data.SubcategoryEntity
 import com.fitnote.app.data.linkedActionIds
 import com.fitnote.app.domain.ActionLibrary
+import com.fitnote.app.domain.ActionLibraryGroup
 import com.fitnote.app.domain.BodyweightMode
+import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.GlassDropdownOption
+import com.fitnote.app.ui.components.GlassSearchField
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.LiquidGlassIconButton
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalVisualEffects
-import com.fitnote.app.ui.components.ProgressiveTopBlur
+import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.ResetListOnTabEnter
+import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.StaggerEnterItem
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.flow.collect
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val ACTION_LIST_TOP_GAP = 12.dp
+private val ACTION_PIN_GAP = 4.dp
+private val ACTION_PIN_HEADER_HEIGHT = 42.dp
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable () -> Unit = {}) {
     val actions by vm.actions.collectAsStateWithLifecycle()
@@ -50,13 +87,17 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
     val subcategories by vm.subcategories.collectAsStateWithLifecycle()
     val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
     val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    var activeCategory by remember { mutableStateOf(ActionLibrary.ALL_CATEGORY_ID) }
-    var collapsedGroups by remember { mutableStateOf(emptySet<String>()) }
+    // 筛选、搜索词、折叠分组都跨标签切换保留：切走再回来不会被重置回“全部”。
+    var query by rememberSaveable { mutableStateOf("") }
+    var activeCategory by rememberSaveable { mutableStateOf(ActionLibrary.ALL_CATEGORY_ID) }
+    // 用 List 而不是 Set 存折叠分组：Set 不能被 Bundle 保存，rememberSaveable 会失败。
+    var collapsedGroups by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var sheet by remember { mutableStateOf<ActionLibrarySheet?>(null) }
     var categoryFeedback by remember { mutableStateOf<String?>(null) }
-    var showArchived by remember { mutableStateOf(false) }
-    val library = remember(
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    // 动作库筛选/分组放到后台线程：点进动作库的第一帧只出顶部框架，列表算完再补上。
+    val library = rememberBackgroundResult(
+        "actions-library",
         actions, categories, subcategories, actionCategories, actionSubcategories, activeCategory, query
     ) {
         ActionLibrary.browse(
@@ -64,13 +105,14 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
             selectedCategoryId = activeCategory, query = query
         )
     }
-    LaunchedEffect(activeCategory, library.categories) {
-        if (library.categories.none { it.id == activeCategory }) {
+    LaunchedEffect(activeCategory, library?.categories) {
+        val tabs = library?.categories ?: return@LaunchedEffect
+        if (tabs.none { it.id == activeCategory }) {
             activeCategory = ActionLibrary.ALL_CATEGORY_ID
         }
     }
-    val categoryLabels = categories.associate { it.id to it.name }
-    val currentCount = library.totalCount
+    val categoryLabels = remember(categories) { categories.associate { it.id to it.name } }
+    val currentCount = library?.totalCount
 
     // Sheet content is hosted above the recorded page layer so the glass samples the page.
     // Live state holders keep an open sheet in sync with Room flows (e.g. after a migration).
@@ -183,6 +225,15 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
         }
     }
 
+    val categoryTabs = library?.categories.orEmpty()
+    val selectedCategoryLabel = categoryTabs.firstOrNull { it.id == activeCategory }
+        ?.let { "${it.name} ${it.count}" } ?: "全部"
+    val categoryOptions = remember(categoryTabs) {
+        categoryTabs.map { tab ->
+            GlassDropdownOption(value = tab.id, label = "${tab.name} ${tab.count}", testTag = "action-category-${tab.id}")
+        }
+    }
+
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val density = LocalDensity.current
@@ -190,124 +241,264 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
     val ambient = LocalSurfaceBackdrop.current
     val contentBackdrop = rememberLayerBackdrop()
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
-    var headerHeightPx by remember { mutableIntStateOf(0) }
+    // 顶部悬浮栏高度必须跨标签切换保留：切走时整页组合被销毁，普通 remember 会归零，
+    // 切回来第一帧列表就按 padding≈0 从屏幕最顶端画出来、下一帧再跳回顶栏下方（闪一帧）。
+    var headerHeightPx by rememberSaveable { mutableIntStateOf(0) }
     val headerHeight = with(density) { headerHeightPx.toDp() }
     val bottomInset = LocalBottomContentInset.current
-
-    Box(Modifier.fillMaxSize()) {
-        // The scrolling action list is recorded on its own layer so the floating top chrome can
-        // blur it as cards slide underneath, mirroring the glass bottom tab bar.
-        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(top = headerHeight + 8.dp, bottom = bottomInset),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-            if (library.groups.isEmpty()) {
-                EmptyHint(
-                    when {
-                        currentCount == 0 -> "动作库为空。可以导入旧备份，或新增一个动作。"
-                        query.isNotBlank() -> "未找到包含“${query.trim()}”的动作"
-                        else -> "这个部位还没有动作。"
-                    }
-                )
-            }
-            library.groups.forEach { group ->
-                val collapsed = activeCategory == ActionLibrary.ALL_CATEGORY_ID &&
-                    group.categoryId in collapsedGroups
-                if (activeCategory == ActionLibrary.ALL_CATEGORY_ID) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable {
-                                collapsedGroups = if (collapsed) collapsedGroups - group.categoryId
-                                else collapsedGroups + group.categoryId
-                            }
-                            .padding(vertical = 4.dp)
-                            .testTag("action-group-${group.categoryId}"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(if (collapsed) "▸" else "▾", color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text(group.categoryName, Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                        Text("${group.totalCount}个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val focusManager = LocalFocusManager.current
+    // 动作库纵向列表专用的弹簧越界效果：只替换这一个 LazyColumn 的系统 stretch；
+    // 部位 chips 行和卡片内标签横滚保持原生。
+    val listOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    // 吸顶组头：LazyColumn 的 stickyHeader 只会钉在视口最顶端（也就是顶栏背后，看不见），
+    // 这里改用列表状态自行推算「当前应钉在搜索框下方的大部位」，用固定浮层展示。
+    val listState = rememberLazyListState()
+    ResetListOnTabEnter(listState)
+    // visibleItemsInfo 的 offset 不含 contentPadding：吸顶线（顶栏下 4dp）相对内容起点的阈值恒为 4dp - 12dp。
+    val pinnedTopPx = with(density) { (headerHeight + ACTION_PIN_GAP).roundToPx() }
+    val pinThresholdPx = with(density) { (ACTION_PIN_GAP - ACTION_LIST_TOP_GAP).roundToPx() }
+    val groupsForPin = library?.groups.orEmpty()
+    val groupIdByKey = remember(groupsForPin) {
+        buildMap<String, String> {
+            groupsForPin.forEach { group ->
+                put("group-${group.categoryId}", group.categoryId)
+                group.subgroups.forEach { subgroup ->
+                    put("sub-${group.categoryId}-${subgroup.id}", group.categoryId)
+                    subgroup.actions.forEach { action ->
+                        put("action-${group.categoryId}-${subgroup.id}-${action.id}", group.categoryId)
                     }
                 }
-                if (!collapsed) {
-                    group.subgroups.forEach { subgroup ->
-                        Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("●", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                            Spacer(Modifier.width(7.dp))
-                            Text(subgroup.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                            Text("${subgroup.actions.size}个动作", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    val pinnedGroupId by remember(listState, groupIdByKey, pinThresholdPx) {
+        derivedStateOf {
+            if (activeCategory != ActionLibrary.ALL_CATEGORY_ID) return@derivedStateOf null
+            var resolved: String? = null
+            for (item in listState.layoutInfo.visibleItemsInfo) {
+                if (item.offset <= pinThresholdPx) {
+                    val mapped = groupIdByKey[item.key as? String ?: ""]
+                    if (mapped != null) resolved = mapped
+                }
+            }
+            resolved
+        }
+    }
+    // 冲撞推挤：下一个大部位的真实组头从下方滚上来、顶到当前吸顶组头底部时（屏幕顶部位于
+    // 吸顶线 ～ 吸顶线+组头高度之间），按侵入量把当前吸顶组头往上顶，等把当前组头顶出吸顶线再交接。
+    val pinHeaderHeightPx = with(density) { ACTION_PIN_HEADER_HEIGHT.roundToPx() }
+    val pinBottomPx = pinnedTopPx + pinHeaderHeightPx
+    val contentPaddingTopPx = headerHeightPx + with(density) { ACTION_LIST_TOP_GAP.roundToPx() }
+    // 已经滚到吸顶线及以上的真实大部位组头：由吸顶浮层接管展示，列表里的本体隐藏，
+    // 否则浮层做回弹位移/半透明入场时，底下真实组头会透出来形成“双份标题”重影。
+    val dockedGroupIds by remember(listState, activeCategory, pinnedTopPx, contentPaddingTopPx) {
+        derivedStateOf {
+            if (activeCategory != ActionLibrary.ALL_CATEGORY_ID) return@derivedStateOf emptySet<String>()
+            val docked = mutableSetOf<String>()
+            for (item in listState.layoutInfo.visibleItemsInfo) {
+                val key = item.key as? String ?: continue
+                if (!key.startsWith("group-")) continue
+                if (item.offset + contentPaddingTopPx <= pinnedTopPx) {
+                    docked += key.removePrefix("group-")
+                }
+            }
+            docked
+        }
+    }
+    val headerPushPx by remember(listState, activeCategory, pinnedTopPx, pinBottomPx, contentPaddingTopPx) {
+        derivedStateOf {
+            if (activeCategory != ActionLibrary.ALL_CATEGORY_ID) return@derivedStateOf 0f
+            var nextTop = Int.MAX_VALUE
+            for (item in listState.layoutInfo.visibleItemsInfo) {
+                val key = item.key as? String ?: continue
+                if (!key.startsWith("group-")) continue
+                val screenTop = item.offset + contentPaddingTopPx
+                if (screenTop > pinnedTopPx && screenTop < pinBottomPx && screenTop < nextTop) {
+                    nextTop = screenTop
+                }
+            }
+            if (nextTop == Int.MAX_VALUE) 0f
+            else (pinBottomPx - nextTop).coerceIn(0, pinHeaderHeightPx).toFloat()
+        }
+    }
+
+    // 动作库列表错峰入场：动作库筛选/分组在后台线程算完才铺到 LazyColumn，
+    // 闸门等首批分组真正出现并布局一帧后再关闭；之后切部位/搜索/滚动/展开归档都不重播。
+    // 顶部页常驻保活后，从其他顶部页切回本页时重新打开闸门并递增纪元，当前可见条目重播一次错峰入场。
+    val actionEnterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(actionEnterGate)
+    val hasActionGroups = !library?.groups.isNullOrEmpty()
+    LaunchedEffect(actionEnterGate, hasActionGroups) {
+        if (!hasActionGroups) return@LaunchedEffect
+        // 纪元变化在协程里观察，避免页面组合期读状态导致整页重组。
+        snapshotFlow { actionEnterGate.epoch }.collect {
+            withFrameNanos { }
+            actionEnterGate.close()
+        }
+    }
+
+    // 首屏后台预组合时把整页拆成多帧：背景壳 → 小视口列表 → 中视口列表 → 整屏列表 → 顶栏/悬浮按钮。
+    // 每帧只做一小块，避免待机一帧集中组合整页造成 20ms+ 长帧；预组合结束信号置 false 后恢复常态。
+    val prewarm = LocalTopTabPrewarmSignal.current
+    val pendingPrewarm = remember { prewarm.active }
+    var prewarmStage by remember { mutableIntStateOf(if (pendingPrewarm) 0 else 4) }
+    LaunchedEffect(pendingPrewarm) {
+        if (!pendingPrewarm) {
+            prewarmStage = 4
+            prewarm.active = false
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        withFrameNanos { }
+        prewarmStage = 1
+        withFrameNanos { }
+        withFrameNanos { }
+        prewarmStage = 2
+        withFrameNanos { }
+        withFrameNanos { }
+        prewarmStage = 3
+        withFrameNanos { }
+        withFrameNanos { }
+        prewarmStage = 4
+        prewarm.active = false
+    }
+    val listSizeModifier = when (prewarmStage) {
+        1 -> Modifier.fillMaxWidth().height(320.dp)
+        2 -> Modifier.fillMaxWidth().height(760.dp)
+        else -> Modifier.fillMaxSize()
+    }
+    Box(Modifier.fillMaxSize()) {
+        // blur it as cards slide underneath, mirroring the glass bottom tab bar.
+        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+// 用 LazyColumn 只组合屏幕内可见的动作卡片：动作多时进入页面/切部位/搜索不会再把全部
+            // Panel 一次性组合+布局，消除进入动作库后的那一下卡顿。
+            if (prewarmStage > 0) {
+            LazyColumn(
+                Modifier
+                    .then(listSizeModifier)
+                    .testTag("action-library-list"),
+                state = listState,
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = headerHeight + ACTION_LIST_TOP_GAP,
+                    bottom = bottomInset + 84.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                overscrollEffect = listOverscrollEffect
+            ) {
+                val groups = library?.groups.orEmpty()
+                // 视觉顺序索引：分组头、子分组头与动作卡片统一按从上到下每 50ms 递增错开。
+                var enterIndex = 0
+                if (library == null) {
+                    // 首帧留白：等后台把动作库筛选/分组算完再出列表。
+                } else if (groups.isEmpty()) {
+                    item(key = "empty") {
+                        EmptyHint(
+                            when {
+                                currentCount == 0 -> "动作库为空。可以导入旧备份，或新增一个动作。"
+                                query.isNotBlank() -> "未找到包含“${query.trim()}”的动作"
+                                else -> "这个部位还没有动作。"
+                            }
+                        )
+                    }
+                }
+                groups.forEach { group ->
+                    val collapsed = activeCategory == ActionLibrary.ALL_CATEGORY_ID &&
+                        group.categoryId in collapsedGroups
+                    if (activeCategory == ActionLibrary.ALL_CATEGORY_ID) {
+                        val headerKey = "group-${group.categoryId}"
+                        val headerIndex = enterIndex++
+                        item(key = headerKey) {
+                            val playEnter = remember(actionEnterGate, headerKey) {
+                                actionEnterGate.takeForComposition()
+                            }
+                            StaggerEnterItem(play = playEnter, staggerIndex = headerIndex, enterGate = actionEnterGate) {
+                                val docked = group.categoryId in dockedGroupIds
+                                CategoryGroupHeader(
+                                    name = group.categoryName,
+                                    count = group.totalCount,
+                                    collapsed = collapsed,
+                                    onToggle = {
+                                        collapsedGroups = if (collapsed) collapsedGroups - group.categoryId
+                                        else collapsedGroups + group.categoryId
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp)
+                                        .graphicsLayer { alpha = if (docked) 0f else 1f }
+                                        .testTag("action-group-${group.categoryId}")
+                                )
+                            }
                         }
-                        subgroup.actions.forEach { action ->
-                            Panel(
-                                Modifier.fillMaxWidth()
-                                    .clickable { sheet = ActionLibrarySheet.Edit(action) }
-                                    .testTag("action-library-action-${action.id}")
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(action.name, fontWeight = FontWeight.Bold)
-                                        Row(
-                                            Modifier.horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                        ) {
-                                            val memberships = ActionLibrary.categoryIdsFor(action, actionCategories)
-                                                .filter { it in categoryLabels }
-                                            if (memberships.isEmpty()) {
-                                                Text("未分类", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                            }
-                                            memberships.forEach { categoryId ->
-                                                Text(
-                                                    categoryLabels.getValue(categoryId),
-                                                    Modifier.clickable { activeCategory = categoryId }
-                                                        .padding(vertical = 1.dp),
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    style = MaterialTheme.typography.bodySmall
-                                                )
-                                            }
-                                        }
-                                        val mode = runCatching { BodyweightMode.valueOf(action.bodyweightMode) }
-                                            .getOrDefault(BodyweightMode.EXTERNAL)
-                                        Text(
-                                            mode.label + if (action.isUnilateral) " · 单侧" else "",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(
-                                            onClick = { nav.navigate("action-history/${Uri.encode(action.id)}") },
-                                            modifier = Modifier.testTag("action-history-${action.id}")
-                                        ) { Text("历史") }
-                                        Text("编辑", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                    }
+                    }
+                    if (!collapsed) {
+                        group.subgroups.forEach { subgroup ->
+                            val subKey = "sub-${group.categoryId}-${subgroup.id}"
+                            val subIndex = enterIndex++
+                            item(key = subKey) {
+                                val playEnter = remember(actionEnterGate, subKey) {
+                                    actionEnterGate.takeForComposition()
+                                }
+                                StaggerEnterItem(play = playEnter, staggerIndex = subIndex, enterGate = actionEnterGate) {
+                                    SubgroupHeader(name = subgroup.name, count = subgroup.actions.size)
+                                }
+                            }
+                            val baseIndex = enterIndex
+                            enterIndex += subgroup.actions.size
+                            itemsIndexed(
+                                items = subgroup.actions,
+                                // 同一个动作可以同时属于同部位下的多个子分类，会在多个分组里各出现一次；
+                                // key 必须带上分组前缀，否则 LazyColumn 遇到重复 key 会直接抛异常闪退。
+                                key = { _, action -> "action-${group.categoryId}-${subgroup.id}-${action.id}" }
+                            ) { itemIndex, action ->
+                                val actionKey = "action-${group.categoryId}-${subgroup.id}-${action.id}"
+                                val playEnter = remember(actionEnterGate, actionKey) {
+                                    actionEnterGate.takeForComposition()
+                                }
+                                StaggerEnterItem(play = playEnter, staggerIndex = baseIndex + itemIndex, enterGate = actionEnterGate) {
+                                    ActionLibraryCard(
+                                        action = action,
+                                        categoryLabels = categoryLabels,
+                                        actionCategories = actionCategories,
+                                        onCategoryClick = { activeCategory = it },
+                                        onHistoryClick = { nav.navigate("action-history/${Uri.encode(action.id)}") },
+                                        onClick = { sheet = ActionLibrarySheet.Edit(action) }
+                                    )
                                 }
                             }
                         }
                     }
                 }
-            }
-            TextButton(onClick = { showArchived = !showArchived }) { Text(if (showArchived) "收起归档动作" else "查看归档动作（${actions.count { it.archived }})") }
-            if (showArchived) actions.filter { it.archived }.forEach { a ->
-                Panel(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        TextButton(
-                            onClick = { nav.navigate("action-history/${Uri.encode(a.id)}") },
-                            modifier = Modifier.testTag("archived-action-history-${a.id}")
-                        ) { Text("历史") }
+                if (library != null) {
+                    // 只在动作库算完后再放入归档开关：否则它会在首帧成为 LazyColumn 唯一的 keyed item，
+                    // 等分组动作插到它前面时 LazyColumn 会把滚动锚点保持在它身上，一进页面就落到列表底部。
+                    item(key = "archived-toggle") {
+                        Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                            LightGlassCapsuleButton(
+                                text = if (showArchived) "收起归档动作" else "查看归档动作（${actions.count { it.archived }}）",
+                                onClick = { showArchived = !showArchived },
+                                modifier = Modifier.testTag("action-archived-toggle")
+                            )
+                        }
                     }
-                    Text("旧版本缺失动作，仅供历史解释，不能用于新模板。", style = MaterialTheme.typography.bodySmall)
+                    if (showArchived) {
+                        val archivedActions = actions.filter { it.archived }
+                        items(
+                            items = archivedActions,
+                            key = { a -> "archived-${a.id}" }
+                        ) { a ->
+                            ArchivedActionLibraryCard(
+                                action = a,
+                                onHistoryClick = { nav.navigate("action-history/${Uri.encode(a.id)}") }
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(26.dp))
             }
         }
+        if (prewarmStage >= 4) {
         // Mirrored progressive blur behind the top chrome: strongest at the top edge and fading
         // to clear toward the chips row, so the action list reads clearly as it scrolls under.
         if (visual.useOpaqueFallback) {
@@ -319,14 +510,35 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
                     .background(colors.background)
             )
         } else {
-            ProgressiveTopBlur(
+            // 单层镜像渐变模糊（与其他标签页一致）：三层叠加重模糊在滚动时每帧要做三次全宽模糊，掉帧明显。
+            ProgressiveBlurFade(
                 backdrop = combined,
                 tint = colors.background,
                 tintIntensity = if (dark) 0.78f else 0.66f,
+                fromTop = true,
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 24.dp)
             )
         }
-        // Floating top chrome: global header → page title → search field → category chips.
+        // 吸顶组头浮层：钉在搜索框正下方，随滚动态切换；不吸实时背景，纯实底染色玻璃保证可读。
+        // 越界替换完全由滚动驱动（不使用时间动画）：下一个部位组头滚上来多少，当前吸顶组头就被同步
+        // 顶出多少并轻微变淡，直到下一个组头抵达吸顶线完成交接；反向回滑时完全逆向落回。
+        val pinnedGroup = pinnedGroupId?.let { id -> groupsForPin.firstOrNull { it.categoryId == id } }
+        PinnedGroupHeaderOverlay(
+            group = pinnedGroup,
+            collapsedGroupIds = collapsedGroups,
+            onToggle = { categoryId ->
+                collapsedGroups = if (categoryId in collapsedGroups) collapsedGroups - categoryId
+                else collapsedGroups + categoryId
+            },
+            pushOffsetPx = { headerPushPx },
+            pinHeaderHeightPx = pinHeaderHeightPx.toFloat(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(start = 16.dp, end = 16.dp)
+                .padding(top = headerHeight + ACTION_PIN_GAP)
+                .fillMaxWidth()
+        )
+        // Floating top chrome: global header → single row with glass search field + category selector.
         // It stays transparent and samples the combined backdrop so the blurred list shows through.
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             Column(
@@ -337,40 +549,466 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
                     .statusBarsPadding()
             ) {
                 header()
-                ScreenTitle(subtitle = "当前 $currentCount 个动作", action = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = {
-                            categoryFeedback = null
-                            sheet = ActionLibrarySheet.ManageCategories
-                        }) { Text("管理部位") }
-                        Button(onClick = { sheet = ActionLibrarySheet.Create }) { Text("新增") }
-                    }
-                })
-                OutlinedTextField(
-                    query,
-                    {
-                        query = it
-                        activeCategory = ActionLibrary.ALL_CATEGORY_ID
-                    },
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("action-library-search"),
-                    label = { Text("搜索动作名称") },
-                    singleLine = true
-                )
+                // 搜索框 + 部位选择器合并成一行：选择器占用原“新增”的位置，新增下沉为右下角悬浮玻璃圆钮。
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    library.categories.forEach { category ->
-                        LiquidGlassFilterChip(
-                            selected = activeCategory == category.id,
-                            onClick = { activeCategory = category.id },
-                            label = "${category.name} ${category.count}",
-                            modifier = Modifier.testTag("action-category-${category.id}")
-                        )
-                    }
+                    GlassSearchField(
+                        value = query,
+                        onValueChange = {
+                            query = it
+                            activeCategory = ActionLibrary.ALL_CATEGORY_ID
+                        },
+                        placeholder = "搜索动作名称",
+                        onSearch = { focusManager.clearFocus() },
+                        modifier = Modifier.weight(1f),
+                        inputModifier = Modifier.testTag("action-library-search"),
+                        height = 42.dp
+                    )
+                    GlassDropdown(
+                        label = "",
+                        selectedLabel = selectedCategoryLabel,
+                        selectedValue = activeCategory,
+                        options = categoryOptions,
+                        onSelect = { activeCategory = it },
+                        modifier = Modifier.width(120.dp).testTag("action-category-dropdown"),
+                        menuTestTag = "action-category-menu",
+                        triggerHeight = 42.dp,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        footer = { dismiss ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        dismiss()
+                                        categoryFeedback = null
+                                        sheet = ActionLibrarySheet.ManageCategories
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                                    .testTag("action-manage-categories"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_tune),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "管理身体部位",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    )
                 }
             }
         }
+        // 新增动作：与模板中心“新建模板”一致的右下角主色悬浮玻璃圆钮。
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            LiquidGlassIconButton(
+                iconRes = R.drawable.ic_add,
+                contentDescription = "新增动作",
+                onClick = { sheet = ActionLibrarySheet.Create },
+                tint = colors.primary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = bottomInset + 10.dp)
+                    .testTag("action-create-fab")
+            )
+        }
+        }
+    }
+}
+
+/**
+ * 吸顶组头的顶推式替换（纯滚动驱动，无任何时间动画）：
+ * pushOffsetPx = 下一个大部位真实组头从吸顶线下方顶进来的距离（0..组头高度），
+ * 当前吸顶组头同步向上位移完全相同的距离并轻微变淡；下一个组头刚好抵达吸顶线时位移满一个组头高度，
+ * 交接为下一组并回到 0；反向滚动时 pushOffsetPx 逐像素减小，被顶出的标题完全逆向落回。
+ * 手指停在交界处时位移保持当前滚动量，两个标题各露一部分，松手后不会有任何自动播放的动画。
+ */
+@Composable
+private fun PinnedGroupHeaderOverlay(
+    group: ActionLibraryGroup?,
+    collapsedGroupIds: List<String>,
+    onToggle: (String) -> Unit,
+    pushOffsetPx: () -> Float,
+    pinHeaderHeightPx: Float,
+    modifier: Modifier = Modifier
+) {
+    if (group == null) return
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val opaque = LocalVisualEffects.current.useOpaqueFallback
+    val pinnedShadowAlpha = if (dark) 0.36f else 0.14f
+    val pinnedShadowElevation = when {
+        opaque -> 0.dp
+        dark -> 16.dp
+        else -> 10.dp
+    }
+    val headerShape = RoundedCornerShape(18.dp)
+    // 在组合阶段读取 push：顶推只影响这一颗小 Row，不触发整页重组。
+    val push = pushOffsetPx().coerceIn(0f, pinHeaderHeightPx)
+    val progress = if (pinHeaderHeightPx > 0f) push / pinHeaderHeightPx else 0f
+    val fade = 1f - 0.35f * progress
+    Box(modifier) {
+        CategoryGroupHeader(
+            name = group.categoryName,
+            count = group.totalCount,
+            collapsed = group.categoryId in collapsedGroupIds,
+            onToggle = { onToggle(group.categoryId) },
+            pinned = true,
+            drawShadow = false,
+            fade = fade,
+            modifier = Modifier
+                .fillMaxWidth()
+                // 位移与阴影放在同一层且这一层 alpha 恒为 1：真机实测（120Hz）对吸顶标题逐帧
+                // 改 graphicsLayer.alpha 会让 HWUI 走离屏合成/重画，跨组顶推时每帧 RT 从
+                // ~12ms 飙到 ~33ms；拆成兄弟阴影层同样会退回 ~35ms。因此淡出改为只预混前景色，
+                // 位移/阴影保持单层缓存，跨组不再出现连续长帧。
+                .graphicsLayer {
+                    this.shape = headerShape
+                    shadowElevation = pinnedShadowElevation.toPx()
+                    ambientShadowColor = Color.Black.copy(alpha = pinnedShadowAlpha)
+                    spotShadowColor = Color.Black.copy(alpha = pinnedShadowAlpha)
+                    translationY = -push
+                }
+                .testTag("action-pinned-group-${group.categoryId}")
+        )
+    }
+}
+
+/**
+ * 部位组头：主色染色的不透明玻璃胶囊条（与白色动作卡片明确拉开层次），
+ * chevron 旋转表示折叠/展开，右侧主色计数胶囊。吸顶时同样使用实底，保证盖在卡片上依然清晰。
+ */
+@Composable
+private fun CategoryGroupHeader(
+    name: String,
+    count: Int,
+    collapsed: Boolean,
+    onToggle: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    pinned: Boolean = false,
+    drawShadow: Boolean = true,
+    fade: Float = 1f
+) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val opaque = LocalVisualEffects.current.useOpaqueFallback
+    val shape = RoundedCornerShape(18.dp)
+    val topColor: Color
+    val bottomColor: Color
+    val rimColor: Color
+    if (opaque) {
+        topColor = colors.surface
+        bottomColor = colors.surface
+        rimColor = colors.outlineVariant
+    } else if (dark) {
+        topColor = lerp(colors.surface, colors.primary, 0.30f)
+        bottomColor = lerp(colors.surface, colors.primary, 0.22f)
+        rimColor = Color.White.copy(alpha = 0.18f)
+    } else {
+        topColor = lerp(colors.surface, colors.primary, 0.18f)
+        bottomColor = lerp(colors.surface, colors.primary, 0.12f)
+        rimColor = colors.primary.copy(alpha = 0.28f)
+    }
+    val shadowAlpha = if (dark) 0.36f else 0.14f
+    val elevation = when {
+        opaque -> 0.dp
+        pinned -> if (dark) 16.dp else 10.dp
+        else -> if (dark) 8.dp else 4.dp
+    }
+    // 顶推淡出不用图层 alpha（真机会触发每帧离屏合成）；底色用真实半透明叠加，
+    // 前景色则向底色预混成不透明色，避免文字被“双重变淡”。视觉与整层 65% 透明度基本一致。
+    val backgroundColorTop = topColor.copy(alpha = topColor.alpha * fade)
+    val backgroundColorBottom = bottomColor.copy(alpha = bottomColor.alpha * fade)
+    val borderColor = rimColor.copy(alpha = rimColor.alpha * fade)
+    val fadedPrimary = if (fade >= 0.999f) colors.primary else lerp(colors.surface, colors.primary, fade)
+    val fadedWhite = if (fade >= 0.999f) Color.White else lerp(colors.surface, Color.White, fade)
+    Row(
+        modifier
+            .then(
+                if (drawShadow) {
+                    Modifier.shadow(
+                        elevation = elevation,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = shadowAlpha),
+                        spotColor = Color.Black.copy(alpha = shadowAlpha)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .background(Brush.verticalGradient(listOf(backgroundColorTop, backgroundColorBottom)), shape)
+            .border(1.dp, borderColor, shape)
+            .clip(shape)
+            .then(
+                if (onToggle != null) Modifier.clickable(role = Role.Button, onClick = onToggle)
+                else Modifier
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = if (collapsed) "展开$name" else "折叠$name",
+            tint = fadedPrimary,
+            modifier = Modifier.size(18.dp).rotate(if (collapsed) 0f else 90f)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            name,
+            Modifier.weight(1f),
+            color = fadedPrimary,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(percent = 50))
+                .background(fadedPrimary)
+                .padding(horizontal = 9.dp, vertical = 3.dp)
+        ) {
+            Text("$count 个动作", color = fadedWhite, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** 子部位小标题：主色短竖条 + 名称 + 右侧计数 + 细分隔线，跟随滚动不吸顶。 */
+@Composable
+private fun SubgroupHeader(name: String, count: Int) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(colors.primary)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                name,
+                Modifier.weight(1f),
+                color = colors.primary,
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text("$count 个动作", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = colors.onSurface.copy(alpha = 0.08f))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActionLibraryCard(
+    action: ActionEntity,
+    categoryLabels: Map<String, String>,
+    actionCategories: List<ActionCategoryEntity>,
+    onCategoryClick: (String) -> Unit,
+    onHistoryClick: () -> Unit,
+    onClick: () -> Unit
+) {
+    val mode = remember(action.bodyweightMode) {
+        runCatching { BodyweightMode.valueOf(action.bodyweightMode) }.getOrDefault(BodyweightMode.EXTERNAL)
+    }
+    val memberships = remember(action.id, actionCategories, categoryLabels) {
+        ActionLibrary.categoryIdsFor(action, actionCategories).filter { it in categoryLabels }
+    }
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("action-library-action-${action.id}")
+            .fitActionCardSurface(shape)
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(action.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (memberships.isEmpty()) {
+                        MetaCapsule(text = "未分类")
+                    } else {
+                        memberships.forEach { categoryId ->
+                            MetaCapsule(
+                                text = categoryLabels.getValue(categoryId),
+                                accent = true,
+                                onClick = { onCategoryClick(categoryId) }
+                            )
+                        }
+                    }
+                    MetaCapsule(text = mode.label)
+                    if (action.isUnilateral) MetaCapsule(text = "单侧")
+                }
+            }
+            LightGlassCapsuleButton(
+                text = "历史",
+                onClick = onHistoryClick,
+                modifier = Modifier.testTag("action-history-${action.id}")
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArchivedActionLibraryCard(action: ActionEntity, onHistoryClick: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("archived-action-${action.id}")
+            .fitActionCardSurface(shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                action.name,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            LightGlassCapsuleButton(
+                text = "历史",
+                onClick = onHistoryClick,
+                modifier = Modifier.testTag("archived-action-history-${action.id}")
+            )
+        }
+        Text(
+            "旧版本缺失动作，仅供历史解释，不能用于新模板。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * 动作库卡片专用玻璃底：比通用 Panel 更白更实（浅色模式下与淡蓝页面背景拉开明显层次），
+ * 阴影也略深一档，滚动时卡片与分组标题更容易一眼区分。深色模式保持原有的半透玻璃质感。
+ */
+@Composable
+private fun Modifier.fitActionCardSurface(shape: Shape): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val opaque = LocalVisualEffects.current.useOpaqueFallback
+    val fill = when {
+        opaque -> Brush.verticalGradient(listOf(colors.surface.copy(alpha = 0.97f), colors.surface.copy(alpha = 0.97f)))
+        dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.065f)))
+        else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.88f)))
+    }
+    val rim = when {
+        opaque -> Brush.verticalGradient(listOf(colors.outlineVariant.copy(alpha = 0.6f), colors.outlineVariant.copy(alpha = 0.35f)))
+        dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.07f)))
+        else -> Brush.verticalGradient(listOf(Color.White, Color.White.copy(alpha = 0.55f)))
+    }
+    val shadowAlpha = if (dark) 0.42f else 0.14f
+    return this
+        .shadow(
+            elevation = if (opaque) 0.dp else 8.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = shadowAlpha),
+            spotColor = Color.Black.copy(alpha = shadowAlpha)
+        )
+        .background(fill, shape)
+        .border(1.dp, rim, shape)
+}
+
+/** 卡片元信息小胶囊：部位为可点主色浅底，动作模式 / 单侧为中性底纯展示。 */
+@Composable
+private fun MetaCapsule(
+    text: String,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+    onClick: (() -> Unit)? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(percent = 50)
+    val background = if (accent) colors.primary.copy(alpha = 0.12f) else colors.onSurface.copy(alpha = 0.07f)
+    val foreground = if (accent) colors.primary else colors.onSurfaceVariant
+    val base = modifier
+        .clip(shape)
+        .background(background, shape)
+        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        .padding(horizontal = 9.dp, vertical = 4.dp)
+    Text(
+        text = text,
+        modifier = base,
+        color = foreground,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 1
+    )
+}
+
+/**
+ * 列表层内的轻量半透玻璃胶囊：沿用 Panel 的填充 / 描边 / 轻阴影家族，不做逐项 backdrop 采样，
+ * 长列表滚动零额外开销。用于「历史」入口与归档开关。
+ */
+@Composable
+private fun Modifier.fitLightGlassCapsule(shape: Shape): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val opaque = LocalVisualEffects.current.useOpaqueFallback
+    val fill = when {
+        opaque -> colors.surface.copy(alpha = 0.95f)
+        dark -> Color.White.copy(alpha = 0.10f)
+        else -> Color.White.copy(alpha = 0.82f)
+    }
+    val rim = when {
+        opaque -> colors.outlineVariant.copy(alpha = 0.55f)
+        dark -> Color.White.copy(alpha = 0.22f)
+        else -> colors.primary.copy(alpha = 0.18f)
+    }
+    val shadowAlpha = if (dark) 0.26f else 0.08f
+    return this
+        .shadow(
+            elevation = if (opaque) 0.dp else 4.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = shadowAlpha),
+            spotColor = Color.Black.copy(alpha = shadowAlpha)
+        )
+        .background(fill, shape)
+        .border(1.dp, rim, shape)
+}
+
+@Composable
+private fun LightGlassCapsuleButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentColor: Color = MaterialTheme.colorScheme.primary
+) {
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier
+            .fitLightGlassCapsule(shape)
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = text, color = contentColor, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
     }
 }
 
@@ -547,7 +1185,11 @@ private fun CategoryManagerSheetContent(
             .testTag("category-manager-sheet"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("管理身体部位", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
@@ -556,7 +1198,8 @@ private fun CategoryManagerSheetContent(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            LiquidGlassButton(text = "完成", onClick = onDismiss, compact = true)
+            // 右上角 × 关闭弹层（原底部「完成」文字按钮不再保留）。
+            DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("category-manager-close"))
         }
         feedback?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
         LiquidGlassButton(
@@ -721,3 +1364,4 @@ private sealed interface CategoryNameRequest {
         override val initial: String get() = name
     }
 }
+

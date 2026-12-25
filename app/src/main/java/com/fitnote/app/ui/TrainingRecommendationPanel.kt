@@ -1,6 +1,7 @@
 package com.fitnote.app.ui
 
 import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -96,8 +97,10 @@ fun TrainingRecommendationPanel(
         referenceDate = referenceDate
     )
 
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).padding(bottom = LocalBottomContentInset.current),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect).padding(16.dp).padding(bottom = LocalBottomContentInset.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Panel(Modifier.fillMaxWidth().testTag("training-recommendation-result")) {
@@ -172,7 +175,7 @@ fun TrainingRecommendationPanel(
                     }
                 }
                 Text(
-                    "占比按动作净容量的绝对值计算；辅助动作的负容量仍保留符号。",
+                    "占比按动作容量的绝对值计算；只统计常规负重与负重自重的容量，自重和辅助动作不计入 kg 容量。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

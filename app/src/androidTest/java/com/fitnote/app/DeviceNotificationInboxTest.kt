@@ -65,7 +65,7 @@ class DeviceNotificationInboxTest {
 
     @Test
     fun inboxShowsUnreadStyleTypesTimePaginationAndReadAllAction() {
-        val announcement = notification(43, NotificationKind.ANNOUNCEMENT, read = false)
+        val first = notification(43, NotificationKind.TEMPLATE_REJECTED, read = false)
         val backup = notification(42, NotificationKind.BACKUP_DOWNLOADED, read = true)
         var opened: NotificationItem? = null
         var readAll = 0
@@ -76,7 +76,7 @@ class DeviceNotificationInboxTest {
                     state = NotificationInboxUiState(
                         serverUrl = "https://fitnote.example",
                         signedIn = true,
-                        items = listOf(announcement, backup),
+                        items = listOf(first, backup),
                         total = 3,
                         unreadCount = 1,
                         hasMore = true

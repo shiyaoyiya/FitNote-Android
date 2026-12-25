@@ -2,9 +2,6 @@ package com.fitnote.app.notifications
 
 import com.fitnote.app.account.ApiFailureKind
 import com.fitnote.app.account.ApiResult
-import com.fitnote.app.announcements.AnnouncementApi
-import com.fitnote.app.announcements.AnnouncementCategory
-import com.fitnote.app.announcements.HttpAnnouncementApi
 import com.fitnote.app.cloudbackup.CloudBackupApi
 import com.fitnote.app.cloudbackup.HttpCloudBackupApi
 import com.fitnote.app.community.HttpTemplateSharingApi
@@ -15,7 +12,6 @@ import com.fitnote.app.feedback.HttpFeedbackApi
 class AndroidNotificationTargetResolver(
     private val templates: TemplateSharingApi = HttpTemplateSharingApi(),
     private val feedback: FeedbackApi = HttpFeedbackApi(),
-    private val announcements: AnnouncementApi = HttpAnnouncementApi(),
     private val backups: CloudBackupApi = HttpCloudBackupApi(),
     private val pageSize: Int = 20,
     private val timeoutMillis: Int = 10_000
@@ -62,26 +58,6 @@ class AndroidNotificationTargetResolver(
                 is ApiResult.Failure -> result
                 is ApiResult.Success -> ApiResult.Success(
                     result.value.total to result.value.items.map { it.id }
-                )
-            }
-        }.map(target)
-        is NotificationTarget.Announcement -> lookup(
-            target.announcementId,
-            "",
-            "公告不存在或已下架"
-        ) { page ->
-            when (
-                val result = announcements.list(
-                    serverUrl,
-                    page,
-                    pageSize,
-                    AnnouncementCategory.ALL,
-                    timeoutMillis
-                )
-            ) {
-                is ApiResult.Failure -> result
-                is ApiResult.Success -> ApiResult.Success(
-                    result.value.total to result.value.records.map { it.id }
                 )
             }
         }.map(target)

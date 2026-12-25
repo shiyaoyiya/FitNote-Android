@@ -2,6 +2,7 @@ package com.fitnote.app.ui.components
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -15,7 +16,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,43 +34,67 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RadialGradientShader
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
@@ -81,10 +108,27 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.runtimeShaderEffect
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.util.lerp as utilLerp
+import com.kyant.backdrop.backdrops.rememberBackdrop
+import com.kyant.shapes.Capsule
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.tanh
 
 private val GlassShape = CircleShape
 
@@ -116,8 +160,11 @@ private fun Modifier.glassSurface(
 }
 
 /**
- * LiquidButton (Kyant0 Catalog): capsule glass button with a press-squash spring and optional
- * tinted surface (Hue blend + tint overlay, from the Glass Bottom Bar tutorial).
+ * LiquidButton（Kyant0 Backdrop Catalog 原版）：
+ * - 玻璃效果：vibrancy + blur 2dp + lens(12dp, 24dp)，胶囊形；标准档高 48dp、左右 16dp、15sp；
+ * - 按压动效：InteractiveHighlight + layerBlock（按压缩放 1 + 4dp/高，随手指位移 tanh 跟手偏移与拖拽拉伸）；
+ * - 两种皮肤：tint == null → Transparent（无底色）；tint != null → Surface（浅色白 30% / 深色 #121212 42%），
+ *   文字使用传入的 tint 色（主题主色 / 错误红）并加粗；compact 档保留原 FitNote 的紧凑尺寸（13sp、左右 12dp、上下 6dp）。
  */
 @Composable
 fun LiquidGlassButton(
@@ -131,75 +178,111 @@ fun LiquidGlassButton(
 ) {
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
-    val onGlass = LocalGlassOnGlass.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = 550f, visibilityThreshold = 0.001f),
-        label = "liquidButtonPress"
-    )
     val useGlass = backdrop != null && !visual.useOpaqueFallback
-    val surface = if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color(0xFFFAFAFA).copy(alpha = 0.5f)
+    val isSurface = tint != null
+    val surfaceColor = if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.3f)
     val fallback = tint ?: MaterialTheme.colorScheme.surface
-    val textColor = contentColor ?: if (tint != null) Color.White else MaterialTheme.colorScheme.onSurface
-    val horizontal = if (compact) 12.dp else 20.dp
-    val vertical = if (compact) 6.dp else 10.dp
+    val textColor = contentColor ?: when {
+        !useGlass && tint != null -> Color.White
+        tint != null -> tint
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(animationScope = animationScope)
+    }
 
     val glass = if (useGlass) {
-        Modifier.glassSurface(
-            backdrop = backdrop,
-            shape = { GlassShape },
+        val bd = backdrop!!
+        Modifier.drawBackdrop(
+            backdrop = bd,
+            shape = { Capsule() },
             effects = {
                 vibrancy()
-                blur(4.dp.toPx())
-                lens(refractionHeight = 16.dp.toPx(), refractionAmount = 32.dp.toPx())
+                blur(2.dp.toPx())
+                lens(12.dp.toPx(), 24.dp.toPx())
             },
-            shadowAlpha = if (dark) 0.32f else 0.12f,
-            innerLight = if (dark) 0.16f else 0.5f,
-            shadowEnabled = !onGlass,
-            layer = {
-                scaleX = pressScale
-                scaleY = pressScale
+            layerBlock = if (enabled) {
+                {
+                    val width = size.width
+                    val height = size.height
+
+                    val progress = interactiveHighlight.pressProgress
+                    val scale = utilLerp(1f, 1f + 4.dp.toPx() / size.height, progress)
+
+                    val maxOffset = size.minDimension
+                    val initialDerivative = 0.05f
+                    val offset = interactiveHighlight.offset
+                    translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
+                    translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
+
+                    val maxDragScale = 4.dp.toPx() / size.height
+                    val offsetAngle = atan2(offset.y, offset.x)
+                    scaleX = scale +
+                        maxDragScale * abs(cos(offsetAngle) * offset.x / size.maxDimension) *
+                        (width / height).coerceAtMost(1f)
+                    scaleY = scale +
+                        maxDragScale * abs(sin(offsetAngle) * offset.y / size.maxDimension) *
+                        (height / width).coerceAtMost(1f)
+                }
+            } else {
+                null
             },
-            onSurface = {
-                if (tint != null) {
-                    drawRect(tint, blendMode = BlendMode.Hue)
-                    drawRect(tint.copy(alpha = 0.75f))
-                } else {
-                    drawRect(surface)
+            onDrawSurface = {
+                if (isSurface) {
+                    drawRect(surfaceColor)
                 }
             }
         )
+    } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
+        Modifier.fitStaticGlassSurface(
+            shape = Capsule(),
+            dark = dark,
+            tint = tint,
+            shadowRadius = 4.dp,
+            shadowOffsetY = 1.dp,
+            shadowAlpha = if (dark) 0.28f else 0.10f
+        )
     } else {
-        Modifier
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .background(fallback, GlassShape)
+        Modifier.background(fallback, Capsule())
     }
 
-    Box(
+    Row(
         modifier
             .alpha(if (enabled) 1f else 0.45f)
+            .then(glass)
             .clickable(
-                interactionSource = interaction,
+                interactionSource = null,
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
             )
-            .then(glass)
-            .padding(horizontal = horizontal, vertical = vertical),
-        contentAlignment = Alignment.Center
+            .then(
+                if (enabled) {
+                    Modifier
+                        .then(interactiveHighlight.modifier)
+                        .then(interactiveHighlight.gestureModifier)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (compact) {
+                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                } else {
+                    Modifier.height(48.dp).padding(horizontal = 16.dp)
+                }
+            ),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = text,
             color = textColor,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = if (compact) 13.sp else 14.sp,
+            fontWeight = if (isSurface) FontWeight.Bold else FontWeight.SemiBold,
+            fontSize = if (compact) 13.sp else 15.sp,
             maxLines = 1,
             softWrap = false
         )
@@ -207,8 +290,9 @@ fun LiquidGlassButton(
 }
 
 /**
- * Circular liquid-glass icon button (FAB / floating toolbar action). Same press-squash spring and
- * tinted surface recipe as [LiquidGlassButton], with an SVG/vector [iconRes] centered inside.
+ * 圆形玻璃图标按钮 — 与 [LiquidGlassButton] 同一套 Catalog 皮肤规则：
+ * tint == null → Transparent 玻璃；tint != null → Surface 玻璃（白 30% / 深色 #121212 42%）+ tint 色图标。
+ * 保留原 FitNote 的圆形 FAB 形态、尺寸与按压动效（InteractiveHighlight）。
  */
 @Composable
 fun LiquidGlassIconButton(
@@ -223,68 +307,82 @@ fun LiquidGlassIconButton(
 ) {
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
-    val onGlass = LocalGlassOnGlass.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.90f else 1f,
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = 550f, visibilityThreshold = 0.001f),
-        label = "liquidIconButtonPress"
-    )
     val useGlass = backdrop != null && !visual.useOpaqueFallback
-    // 悬浮圆按钮使用更清的玻璃底：让滚动到下方的卡片明显透出来，只靠折射与高光描边显形。
-    val surface = if (dark) Color(0xFF121212).copy(alpha = 0.14f) else Color(0xFFFAFAFA).copy(alpha = 0.12f)
+    val isSurface = tint != null
+    val surfaceColor = if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.3f)
     val fallback = tint ?: MaterialTheme.colorScheme.surface
-    val iconColor = contentColor ?: if (tint != null) Color.White else MaterialTheme.colorScheme.onSurface
+    val iconColor = contentColor ?: when {
+        !useGlass && tint != null -> Color.White
+        tint != null -> tint
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(animationScope = animationScope)
+    }
 
     val glass = if (useGlass) {
-        Modifier.glassSurface(
-            backdrop = backdrop,
+        val bd = backdrop!!
+        Modifier.drawBackdrop(
+            backdrop = bd,
             shape = { CircleShape },
             effects = {
                 vibrancy()
-                blur(4.dp.toPx())
-                lens(refractionHeight = 16.dp.toPx(), refractionAmount = 32.dp.toPx())
+                blur(2.dp.toPx())
+                lens(12.dp.toPx(), 24.dp.toPx())
             },
-            shadowAlpha = if (dark) 0.34f else 0.14f,
-            innerLight = if (dark) 0.16f else 0.5f,
-            shadowEnabled = !onGlass,
-            layer = {
-                scaleX = pressScale
-                scaleY = pressScale
+            layerBlock = if (enabled) {
+                {
+                    val progress = interactiveHighlight.pressProgress
+                    val scale = utilLerp(1f, 1f + 4.dp.toPx() / this.size.height, progress)
+                    scaleX = scale
+                    scaleY = scale
+                }
+            } else {
+                null
             },
-            onSurface = {
-                if (tint != null) {
-                    drawRect(tint, blendMode = BlendMode.Hue)
-                    drawRect(tint.copy(alpha = 0.42f))
-                } else {
-                    drawRect(surface)
+            onDrawSurface = {
+                if (isSurface) {
+                    drawRect(surfaceColor)
                 }
             }
         )
+    } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
+        Modifier.fitStaticGlassSurface(
+            shape = CircleShape,
+            dark = dark,
+            tint = tint,
+            shadowRadius = 4.dp,
+            shadowOffsetY = 1.dp,
+            shadowAlpha = if (dark) 0.28f else 0.10f
+        )
     } else {
-        Modifier
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .background(fallback, CircleShape)
+        Modifier.background(fallback, CircleShape)
     }
 
     Box(
         modifier
             .size(size)
             .alpha(if (enabled) 1f else 0.45f)
+            .then(glass)
             .clickable(
-                interactionSource = interaction,
+                interactionSource = null,
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
             )
             .semantics { this.contentDescription = contentDescription }
-            .then(glass),
+            .then(
+                if (enabled) {
+                    Modifier
+                        .then(interactiveHighlight.modifier)
+                        .then(interactiveHighlight.gestureModifier)
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -294,6 +392,29 @@ fun LiquidGlassIconButton(
             modifier = Modifier.size(size * 0.44f)
         )
     }
+}
+
+/**
+ * 弹窗 / 弹层右上角统一的圆形玻璃「×」关闭按钮。
+ * 凡是只起「关闭弹窗」作用的文字按钮（关闭 / 好的 / 知道了 / 完成）都用它代替：
+ * 位置固定在标题行最右侧（标题 + 可选徽标在左，× 在右），底部不再保留关闭文字按钮。
+ * 与 [LiquidGlassIconButton] 同一套玻璃外观；点击热区 40dp，contentDescription 固定为「关闭」。
+ */
+@Composable
+fun DialogCloseIcon(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = 40.dp
+) {
+    LiquidGlassIconButton(
+        iconRes = com.fitnote.app.R.drawable.ic_close,
+        contentDescription = "关闭",
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        size = size
+    )
 }
 
 /**
@@ -363,6 +484,21 @@ fun LiquidGlassFilterChip(
                 }
             }
         )
+    } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
+        Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .fitStaticGlassSurface(
+                shape = GlassShape,
+                dark = dark,
+                tint = if (selected) accent else null,
+                surfaceColor = if (selected) null else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                shadowRadius = if (selected) 5.dp else 0.dp,
+                shadowOffsetY = 1.dp,
+                shadowAlpha = if (dark) 0.28f else 0.10f
+            )
     } else {
         Modifier
             .graphicsLayer {
@@ -402,9 +538,12 @@ fun LiquidGlassFilterChip(
 }
 
 /**
- * LiquidToggle: glass capsule track with an exported backdrop; the clear-glass thumb refracts
- * both the page backdrop and the tinted track (glass-on-glass via exportedBackdrop, per the
- * Glass Bottom Sheet tutorial) and slides with a damped spring.
+ * LiquidToggle — Kyant0 Backdrop Catalog `LiquidToggle` 原样移植：
+ * - 轨道 64×28dp 胶囊，颜色随进度在灰色轨道与主题主色之间过渡；
+ * - 旋钮 40×24dp：静止时是白色磨砂药丸，按下变成 1.5× 的透明玻璃透镜（blur 8dp→0、lens 5/10 + 色散）；
+ * - 动效：DampedDragAnimation（omega 20 值弹簧、omega 31.6 按压弹簧、速度挤压），点击切换 / 按住拖动；
+ * - 颜色：强调色 = MaterialTheme.colorScheme.primary，轨道沿用 Catalog 的中性灰。
+ * 保留 FitNote 的 enabled 与 Switch 语义（role / toggleableState / onClick），玻璃不可用时回落到 Material Switch。
  */
 @Composable
 fun LiquidGlassToggle(
@@ -416,91 +555,280 @@ fun LiquidGlassToggle(
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val useGlass = backdrop != null && !visual.useOpaqueFallback
-    if (!useGlass) {
+    if (!useGlass || backdrop == null) {
         Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = modifier)
         return
     }
+
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val tint = if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
+    val accentColor = MaterialTheme.colorScheme.primary
+    val trackColor =
+        if (dark) Color(0xFF787880).copy(0.36f)
+        else Color(0xFF787878).copy(0.2f)
+
+    val latestChecked by rememberUpdatedState(checked)
+    val latestOnChange by rememberUpdatedState(onCheckedChange)
+
+    val density = LocalDensity.current
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val dragWidth = with(density) { 20.dp.toPx() }
+    val animationScope = rememberCoroutineScope()
+    var didDrag by remember { mutableStateOf(false) }
+    var fraction by remember { mutableFloatStateOf(if (checked) 1f else 0f) }
+    val dampedDragAnimation = remember(animationScope) {
+        DampedDragAnimation(
+            animationScope = animationScope,
+            initialValue = if (checked) 1f else 0f,
+            valueRange = 0f..1f,
+            visibilityThreshold = 0.001f,
+            initialScale = 1f,
+            pressedScale = 1.5f,
+            onDragStarted = {},
+            onDragStopped = {
+                if (didDrag) {
+                    fraction = if (targetValue >= 0.5f) 1f else 0f
+                    latestOnChange(fraction == 1f)
+                    didDrag = false
+                } else {
+                    fraction = if (latestChecked) 0f else 1f
+                    latestOnChange(fraction == 1f)
+                }
+            },
+            onDrag = { _, dragAmount ->
+                if (!didDrag) {
+                    didDrag = dragAmount.x != 0f
+                }
+                val delta = dragAmount.x / dragWidth
+                fraction =
+                    if (isLtr) (fraction + delta).coerceIn(0f, 1f)
+                    else (fraction - delta).coerceIn(0f, 1f)
+            }
+        )
+    }
+    LaunchedEffect(dampedDragAnimation) {
+        snapshotFlow { fraction }
+            .collectLatest { value ->
+                dampedDragAnimation.updateValue(value)
+            }
+    }
+    LaunchedEffect(checked) {
+        val target = if (checked) 1f else 0f
+        if (target != fraction) {
+            fraction = target
+            if (enabled) {
+                dampedDragAnimation.animateToValue(target)
+            } else {
+                dampedDragAnimation.updateValue(target)
+            }
+        }
+    }
+
     val trackBackdrop = rememberLayerBackdrop()
-    val trackWidth = 54.dp
-    val trackHeight = 32.dp
-    val inset = 3.dp
-    val thumbWidth = 26.dp
-    val thumbRestOffset = if (checked) trackWidth - inset - thumbWidth else inset
-    val thumbOffset by animateDpAsState(
-        targetValue = thumbRestOffset,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f, visibilityThreshold = 0.01.dp),
-        label = "liquidToggleThumb"
-    )
-    val interaction = remember { MutableInteractionSource() }
+
+    // 静止态（未按下、无挤压速度、缩放归位）下旋钮是一整块不透明白色胶囊，玻璃折射完全被
+    // 它盖住；此时若仍挂 drawBackdrop，每帧都会重新采样背景、重建离屏模糊层——「部位状态」
+    // 一屏十来个开关，刚进页面滑动掉帧主要就来自这里。只在按下 / 回弹 / 切换动画期间启用玻璃
+    // 绘制，静止态退回普通白色胶囊 + 轻投影，画面一致但滚动时不再有每帧背景采样。
+    val glassActive by remember(dampedDragAnimation) {
+        derivedStateOf {
+            dampedDragAnimation.pressProgress > 0f ||
+                dampedDragAnimation.scaleX != 1f ||
+                dampedDragAnimation.scaleY != 1f ||
+                dampedDragAnimation.velocity != 0f
+        }
+    }
 
     Box(
-        modifier
-            .size(trackWidth, trackHeight)
-            .alpha(if (enabled) 1f else 0.45f)
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                interactionSource = interaction,
-                indication = null,
-                onValueChange = onCheckedChange
-            )
-            .glassSurface(
-                backdrop = backdrop,
-                shape = { GlassShape },
-                effects = {
-                    vibrancy()
-                    blur(6.dp.toPx())
-                    lens(refractionHeight = 16.dp.toPx(), refractionAmount = 32.dp.toPx())
-                },
-                shadowAlpha = if (dark) 0.32f else 0.12f,
-                innerLight = if (dark) 0.18f else 0.5f,
-                exportedBackdrop = trackBackdrop,
-                onSurface = {
-                    if (checked) {
-                        drawRect(tint, blendMode = BlendMode.Hue)
-                        drawRect(tint.copy(alpha = 0.78f))
-                    } else {
-                        drawRect(if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color(0xFFFAFAFA).copy(alpha = 0.5f))
-                    }
-                }
-            )
+        modifier.alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.CenterStart
     ) {
         Box(
             Modifier
-                .offset(x = thumbOffset, y = inset)
-                .size(thumbWidth, trackHeight - inset * 2)
+                // trackBackdrop 只在按下/回弹/切换动画期间被旋钮采样；静止态不挂层，
+                // 避免一屏十几个开关每个都常驻一个离屏 RenderNode、滚动时重复录制轨道。
+                .then(if (glassActive) Modifier.layerBackdrop(trackBackdrop) else Modifier)
+                .clip(Capsule())
+                .drawBehind {
+                    val value = dampedDragAnimation.value
+                    drawRect(lerp(trackColor, accentColor, value))
+                }
+                .size(64.dp, 28.dp)
+        )
+
+        Box(
+            Modifier
+                .graphicsLayer {
+                    val value = dampedDragAnimation.value
+                    val padding = 2.dp.toPx()
+                    translationX =
+                        if (isLtr) utilLerp(padding, padding + dragWidth, value)
+                        else utilLerp(-padding, -(padding + dragWidth), value)
+                }
+                .semantics {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(checked)
+                    if (enabled) {
+                        onClick(label = if (checked) "关闭" else "开启") {
+                            latestOnChange(!latestChecked)
+                            true
+                        }
+                    } else {
+                        disabled()
+                    }
+                }
                 .then(
-                    if (backdrop != null) {
-                        Modifier.glassSurface(
-                            backdrop = trackBackdrop,
-                            shape = { GlassShape },
-                            effects = {
-                                vibrancy()
-                                blur(2.dp.toPx())
-                                lens(
-                                    refractionHeight = 10.dp.toPx(),
-                                    refractionAmount = 12.dp.toPx(),
-                                    depthEffect = true,
-                                    chromaticAberration = true
-                                )
+                    if (enabled) {
+                        Modifier.toggleDragGesture(
+                            onPress = { dampedDragAnimation.press() },
+                            onDrag = { dx ->
+                                with(dampedDragAnimation) {
+                                    onDrag(IntSize.Zero, Offset(dx, 0f))
+                                }
                             },
-                            shadowAlpha = 0.16f,
-                            innerLight = if (dark) 0.22f else 0.7f,
-                            shadowEnabled = false,
-                            onSurface = { drawRect(Color.White.copy(alpha = if (dark) 0.72f else 0.82f)) }
+                            onDragEnd = {
+                                with(dampedDragAnimation) { onDragStopped() }
+                                dampedDragAnimation.release()
+                            },
+                            onPressCancel = { dampedDragAnimation.release() }
                         )
                     } else Modifier
                 )
+                .then(
+                    if (glassActive) {
+                        Modifier.drawBackdrop(
+                            backdrop = rememberCombinedBackdrop(
+                                backdrop,
+                                rememberBackdrop(trackBackdrop) { drawBackdrop ->
+                                    val progress = dampedDragAnimation.pressProgress
+                                    val scaleX = utilLerp(2f / 3f, 0.75f, progress)
+                                    val scaleY = utilLerp(0f, 0.75f, progress)
+                                    scale(scaleX, scaleY) {
+                                        drawBackdrop()
+                                    }
+                                }
+                            ),
+                            shape = { Capsule() },
+                            effects = {
+                                val progress = dampedDragAnimation.pressProgress
+                                blur(8.dp.toPx() * (1f - progress))
+                                lens(
+                                    5.dp.toPx() * progress,
+                                    10.dp.toPx() * progress,
+                                    chromaticAberration = true
+                                )
+                            },
+                            highlight = {
+                                val progress = dampedDragAnimation.pressProgress
+                                Highlight.Ambient.copy(
+                                    width = Highlight.Ambient.width / 1.5f,
+                                    blurRadius = Highlight.Ambient.blurRadius / 1.5f,
+                                    alpha = progress
+                                )
+                            },
+                            shadow = {
+                                Shadow(
+                                    radius = 4.dp,
+                                    color = Color.Black.copy(alpha = 0.05f)
+                                )
+                            },
+                            innerShadow = {
+                                val progress = dampedDragAnimation.pressProgress
+                                InnerShadow(
+                                    radius = 4.dp * progress,
+                                    alpha = progress
+                                )
+                            },
+                            layerBlock = {
+                                val animation = dampedDragAnimation
+                                scaleX = animation.scaleX
+                                scaleY = animation.scaleY
+                                val velocity = animation.velocity / 50f
+                                scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.2f, 0.2f)
+                                scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f)
+                            },
+                            onDrawSurface = {
+                                val progress = dampedDragAnimation.pressProgress
+                                drawRect(Color.White.copy(alpha = 1f - progress))
+                            }
+                        )
+                    } else {
+                        Modifier
+                            .shadow(
+                                elevation = 2.dp,
+                                shape = Capsule(),
+                                clip = false,
+                                ambientColor = Color.Black.copy(alpha = 0.10f),
+                                spotColor = Color.Black.copy(alpha = 0.10f)
+                            )
+                            .background(Color.White, Capsule())
+                    }
+                )
+                .size(40.dp, 24.dp)
         )
     }
 }
 
 /**
- * GlassSlider (Glass Slider tutorial): the thumb combines the page backdrop with a recorded track
- * backdrop so both the background and the blue track are refracted with chromatic aberration.
+ * 开关专用手势：只有横向拖动（超过触摸阈值且横向为主）才驱动开关，
+ * 轻点切换；纵向滑动直接让给外层滚动容器，不按、不拖、不切换。
+ * 避免列表滚动时手指擦过开关就误触（原 DampedDragAnimation 的 pointerInput 会把纵向滑动
+ * 里的一点横向抖动也当成拖拽，并在抬手时提交切换）。
+ */
+private fun Modifier.toggleDragGesture(
+    onPress: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onPressCancel: () -> Unit
+): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        onPress()
+        val slop = viewConfiguration.touchSlop
+        var dragging = false
+        var totalDx = 0f
+        var totalDy = 0f
+        var done = false
+        while (!done) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change == null) {
+                if (dragging) onDragEnd() else onPressCancel()
+                done = true
+                continue
+            }
+            if (change.changedToUpIgnoreConsumed()) {
+                onDragEnd()
+                done = true
+                continue
+            }
+            val delta = change.positionChange()
+            if (!dragging) {
+                totalDx += delta.x
+                totalDy += delta.y
+                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                    // 纵向滑动：放弃本次按压，把手势留给外层列表。
+                    onPressCancel()
+                    done = true
+                } else if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy)) {
+                    dragging = true
+                    onDrag(totalDx)
+                    change.consume()
+                }
+            } else {
+                onDrag(delta.x)
+                change.consume()
+            }
+        }
+    }
+}
+
+/**
+ * LiquidSlider — Kyant0 Backdrop Catalog `LiquidSlider` 原样移植（原生效果，连续值、不做吸附）：
+ * - 轨道高 6dp：中性灰胶囊 + 主题主色填充；点击轨道直接跳到该处；
+ * - 滑块 40×24dp：静止是白色磨砂药丸，按下变成 1.5× 透明玻璃透镜（blur 8dp→0、lens 10/14 + 色散），速度驱动挤压；
+ * - 动效：DampedDragAnimation（omega 31.6 值弹簧 / 按压弹簧、速度挤压），按住拖动跟手；
+ * - 颜色：强调色 = MaterialTheme.colorScheme.primary，轨道沿用 Catalog 的中性灰。
+ * 玻璃不可用时回落到白色不透明滑块；保留 progressBarRangeInfo / setProgress 无障碍语义。
  */
 @Composable
 fun LiquidGlassSlider(
@@ -508,124 +836,182 @@ fun LiquidGlassSlider(
     onValueChange: (Float) -> Unit,
     valueRange: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onValueChangeFinished: (() -> Unit)? = null
+    visibilityThreshold: Float = 0.01f
 ) {
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val primary = MaterialTheme.colorScheme.primary
     val useGlass = backdrop != null && !visual.useOpaqueFallback
-    val density = LocalDensity.current
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentColor = MaterialTheme.colorScheme.primary
+    val trackColor =
+        if (dark) Color(0xFF787880).copy(0.36f)
+        else Color(0xFF787878).copy(0.2f)
+    val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
-    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val thumbWidth = 56.dp
-    val thumbHeight = 32.dp
-    val trackHeight = 6.dp
+
+    val trackBackdrop = rememberLayerBackdrop()
 
     BoxWithConstraints(
         modifier
-            .height(44.dp)
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.45f)
             .semantics {
-                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(valueRange.start, valueRange.endInclusive), valueRange)
-                if (enabled) {
-                    setProgress { target ->
-                        latestOnValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
-                        latestOnFinished?.invoke()
-                        true
-                    }
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    value.coerceIn(valueRange.start, valueRange.endInclusive),
+                    valueRange
+                )
+                setProgress { target ->
+                    latestOnValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
+                    true
                 }
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        val widthPx = constraints.maxWidth.toFloat()
-        val thumbPx = with(density) { thumbWidth.toPx() }
-        val travelPx = (widthPx - thumbPx).coerceAtLeast(1f)
-        val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-        val trackBackdrop = rememberLayerBackdrop()
-        val gestureModifier = Modifier
-            .fillMaxSize()
-            .pointerInput(enabled, widthPx, thumbPx, valueRange.start, span) {
-                if (!enabled) return@pointerInput
-                fun valueAt(x: Float): Float {
-                    val f = ((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
-                    return valueRange.start + f * span
-                }
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val downX = down.position.x
-                    var dragging = false
-                    var released = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            released = true
-                            break
-                        }
-                        if (!dragging && abs(change.position.x - downX) > slop) dragging = true
-                        if (dragging) {
-                            change.consume()
-                            latestOnValueChange(valueAt(change.position.x))
-                        }
+        val trackWidth = constraints.maxWidth
+        val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val animationScope = rememberCoroutineScope()
+        var didDrag by remember { mutableStateOf(false) }
+        val dampedDragAnimation = remember(animationScope) {
+            DampedDragAnimation(
+                animationScope = animationScope,
+                initialValue = latestValue,
+                valueRange = valueRange,
+                visibilityThreshold = visibilityThreshold,
+                initialScale = 1f,
+                pressedScale = 1.5f,
+                onDragStarted = {},
+                onDragStopped = {
+                    if (didDrag) {
+                        latestOnValueChange(targetValue)
                     }
-                    if (released && !dragging) latestOnValueChange(valueAt(downX))
-                    latestOnFinished?.invoke()
-                }
-            }
-
-        // Track (recorded as its own backdrop for the thumb to sample).
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxWidth()
-                .height(trackHeight)
-                .then(
-                    if (useGlass) {
-                        Modifier
-                            .layerBackdrop(trackBackdrop)
-                            .background(primary, CircleShape)
-                    } else {
-                        Modifier.background(primary.copy(alpha = 0.4f), CircleShape)
+                },
+                onDrag = { _, dragAmount ->
+                    if (!didDrag) {
+                        didDrag = dragAmount.x != 0f
                     }
-                )
-        )
-
-        // Thumb
-        val thumbModifier = Modifier
-            .offset { IntOffset((fraction * travelPx).roundToInt(), 0) }
-            .size(thumbWidth, thumbHeight)
-        if (useGlass && backdrop != null) {
-            val combined = rememberCombinedBackdrop(backdrop, trackBackdrop)
-            Box(
-                thumbModifier.drawBackdrop(
-                    backdrop = combined,
-                    shape = { CircleShape },
-                    effects = {
-                        lens(
-                            refractionHeight = 12.dp.toPx(),
-                            refractionAmount = 16.dp.toPx(),
-                            chromaticAberration = true
-                        )
-                    },
-                    highlight = { Highlight.Default },
-                    shadow = { Shadow(radius = 10.dp, offset = DpOffset(0.dp, 2.dp), color = Color.Black.copy(alpha = if (dark) 0.30f else 0.12f)) }
-                )
+                    val delta = (valueRange.endInclusive - valueRange.start) * (dragAmount.x / trackWidth)
+                    latestOnValueChange(
+                        if (isLtr) (targetValue + delta).coerceIn(valueRange)
+                        else (targetValue - delta).coerceIn(valueRange)
+                    )
+                }
             )
-        } else {
+        }
+        LaunchedEffect(dampedDragAnimation) {
+            snapshotFlow { latestValue }
+                .collectLatest { current ->
+                    if (dampedDragAnimation.targetValue != current) {
+                        dampedDragAnimation.updateValue(current)
+                    }
+                }
+        }
+
+        Box(Modifier.layerBackdrop(trackBackdrop)) {
             Box(
-                thumbModifier
-                    .padding(6.dp)
-                    .background(if (dark) Color.White.copy(alpha = 0.9f) else primary, CircleShape)
+                Modifier
+                    .clip(Capsule())
+                    .background(trackColor)
+                    .pointerInput(animationScope) {
+                        detectTapGestures { position ->
+                            val delta = (valueRange.endInclusive - valueRange.start) * (position.x / trackWidth)
+                            val targetValue =
+                                (if (isLtr) valueRange.start + delta
+                                else valueRange.endInclusive - delta)
+                                    .coerceIn(valueRange)
+                            dampedDragAnimation.animateToValue(targetValue)
+                            latestOnValueChange(targetValue)
+                        }
+                    }
+                    .height(6.dp)
+                    .fillMaxWidth()
+            )
+
+            Box(
+                Modifier
+                    .clip(Capsule())
+                    .background(accentColor)
+                    .height(6.dp)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val width = (constraints.maxWidth * dampedDragAnimation.progress).roundToInt()
+                        layout(width, placeable.height) {
+                            placeable.place(0, 0)
+                        }
+                    }
             )
         }
 
-        // Invisible gesture layer on top of the drawing.
-        Box(gestureModifier)
+        val knobModifier = if (useGlass && backdrop != null) {
+            Modifier.drawBackdrop(
+                backdrop = rememberCombinedBackdrop(
+                    backdrop,
+                    rememberBackdrop(trackBackdrop) { drawBackdrop ->
+                        val progress = dampedDragAnimation.pressProgress
+                        val scaleX = utilLerp(2f / 3f, 1f, progress)
+                        val scaleY = utilLerp(0f, 1f, progress)
+                        scale(scaleX, scaleY) {
+                            drawBackdrop()
+                        }
+                    }
+                ),
+                shape = { Capsule() },
+                effects = {
+                    val progress = dampedDragAnimation.pressProgress
+                    blur(8.dp.toPx() * (1f - progress))
+                    lens(
+                        10.dp.toPx() * progress,
+                        14.dp.toPx() * progress,
+                        chromaticAberration = true
+                    )
+                },
+                highlight = {
+                    val progress = dampedDragAnimation.pressProgress
+                    Highlight.Ambient.copy(
+                        width = Highlight.Ambient.width / 1.5f,
+                        blurRadius = Highlight.Ambient.blurRadius / 1.5f,
+                        alpha = progress
+                    )
+                },
+                shadow = {
+                    Shadow(
+                        radius = 4.dp,
+                        color = Color.Black.copy(alpha = 0.05f)
+                    )
+                },
+                innerShadow = {
+                    val progress = dampedDragAnimation.pressProgress
+                    InnerShadow(
+                        radius = 4.dp * progress,
+                        alpha = progress
+                    )
+                },
+                layerBlock = {
+                    val animation = dampedDragAnimation
+                    scaleX = animation.scaleX
+                    scaleY = animation.scaleY
+                    val velocity = animation.velocity / 10f
+                    scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.2f, 0.2f)
+                    scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f)
+                },
+                onDrawSurface = {
+                    val progress = dampedDragAnimation.pressProgress
+                    drawRect(Color.White.copy(alpha = 1f - progress))
+                }
+            )
+        } else {
+            Modifier.background(Color.White, Capsule())
+        }
+
+        Box(
+            Modifier
+                .graphicsLayer {
+                    translationX =
+                        (-size.width / 2f + trackWidth * dampedDragAnimation.progress)
+                            .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f) * if (isLtr) 1f else -1f
+                }
+                .then(dampedDragAnimation.modifier)
+                .then(knobModifier)
+                .size(40.dp, 24.dp)
+        )
     }
 }
 
@@ -633,18 +1019,38 @@ fun LiquidGlassSlider(
 class GlassSheetHostState internal constructor() {
     internal var content: (@Composable () -> Unit)? by mutableStateOf(null)
         private set
+    internal var visible: Boolean by mutableStateOf(false)
+        private set
     internal var dismissCallback: () -> Unit = {}
         private set
 
     fun show(onDismissRequest: () -> Unit, content: @Composable () -> Unit) {
         dismissCallback = onDismissRequest
         this.content = content
+        visible = true
     }
 
     fun hide() {
+        visible = false
+        dismissCallback = {}
+    }
+
+    /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
+    internal fun clear() {
         content = null
         dismissCallback = {}
     }
+}
+
+/**
+ * 键盘（IME）当前是否可见。软键盘升起/收起动画期间，浮层会随着 `imePadding()` 每帧重新布局，
+ * 若卡片与其内部控件继续用 drawBackdrop 做实时模糊/折射，每一帧都要重跑运行时着色器，
+ * 表现出来就是键盘慢慢浮起、掉帧。键盘展开期间把浮层玻璃降级为纯色表面，收起后自动恢复。
+ */
+@Composable
+private fun rememberImeVisible(): Boolean {
+    val density = LocalDensity.current
+    return WindowInsets.ime.getBottom(density) > 0
 }
 
 @Composable
@@ -660,12 +1066,30 @@ val LocalGlassSheetHost = compositionLocalOf<GlassSheetHostState?> { null }
 @Composable
 fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val content = state.content ?: return
+    val motion = LocalMotionEnabled.current
+    val visible = state.visible
+    // 进场：0→1 不回弹弹簧；退场：回到 0 的 fast tween。退场期间保留最后一份 content，
+    // 动画结束才清空宿主状态；关闭动效时直接落到终态。
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(visible, motion) {
+        if (!motion) {
+            progress.snapTo(if (visible) 1f else 0f)
+            if (!visible) state.clear()
+        } else if (visible) {
+            progress.animateTo(1f, Motion.springSnappy())
+        } else {
+            progress.animateTo(0f, Motion.tweenFast())
+            state.clear()
+        }
+    }
     val backdrop = LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val sheetBackdrop = rememberLayerBackdrop()
     val shape = RoundedCornerShape(44.dp)
-    val useGlass = backdrop != null && !visual.useOpaqueFallback
+    val imeVisible = rememberImeVisible()
+    val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
+    val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
     val dismiss = {
         val callback = state.dismissCallback
         state.hide()
@@ -677,6 +1101,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
                 .background(Color.Black.copy(alpha = if (dark) 0.45f else 0.28f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -685,43 +1110,62 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     onClick = dismiss
                 )
         )
+        // 外层包裹块拿来做整块上滑 / 下滑：按包裹块自身高度平移，整个面板（含内边距与系统栏留白）
+        // 一起移出屏幕底边，不会留下半截露在底边。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height
+                }
+        ) {
+        Box(
+            Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
                 .semantics { dialog() }
                 .then(
-                    if (useGlass && backdrop != null) {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { shape },
-                            effects = {
-                                vibrancy()
-                                blur(4.dp.toPx())
-                                lens(
-                                    refractionHeight = 24.dp.toPx(),
-                                    refractionAmount = 48.dp.toPx(),
-                                    depthEffect = true
-                                )
-                            },
-                            highlight = { Highlight.Default },
-                            shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
-                            innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)) },
-                            exportedBackdrop = sheetBackdrop,
-                            onDrawSurface = { drawRect(if (dark) Color(0xFF161616).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.5f)) }
+                    when {
+                        useGlass && backdrop != null -> {
+                            Modifier.drawBackdrop(
+                                backdrop = backdrop,
+                                shape = { shape },
+                                effects = {
+                                    vibrancy()
+                                    blur(4.dp.toPx())
+                                    lens(
+                                        refractionHeight = 24.dp.toPx(),
+                                        refractionAmount = 48.dp.toPx(),
+                                        depthEffect = true
+                                    )
+                                },
+                                highlight = { Highlight.Default },
+                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
+                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)) },
+                                exportedBackdrop = sheetBackdrop,
+                                onDrawSurface = { drawRect(if (dark) Color(0xFF161616).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.5f)) }
+                            )
+                        }
+                        // 键盘展开期间不做实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
+                        imeDegraded -> Modifier.fitStaticGlassSurface(
+                            shape = shape,
+                            dark = dark,
+                            shadowRadius = 24.dp,
+                            shadowOffsetY = 6.dp,
+                            shadowAlpha = if (dark) 0.40f else 0.16f
                         )
-                    } else {
-                        Modifier.background(MaterialTheme.colorScheme.surface, shape)
+                        else -> Modifier.background(MaterialTheme.colorScheme.surface, shape)
                     }
                 )
         ) {
             CompositionLocalProvider(
                 LocalGlassBackdrop provides (if (useGlass) sheetBackdrop else null),
                 LocalSurfaceBackdrop provides (if (useGlass) sheetBackdrop else null),
-                LocalGlassOnGlass provides useGlass
+                LocalGlassOnGlass provides useGlass,
+                LocalStaticGlassStyle provides imeDegraded
             ) {
                 Box(
                     Modifier
@@ -732,6 +1176,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                         .pointerInput(Unit) { detectDragGestures { change, _ -> change.consume() } }
                 ) { content() }
             }
+        }
         }
     }
 }
@@ -753,6 +1198,8 @@ class GlassDialogHostState internal constructor() {
 
     internal var entry: Entry? by mutableStateOf(null)
         private set
+    internal var visible: Boolean by mutableStateOf(false)
+        private set
 
     fun show(
         token: Any,
@@ -762,11 +1209,18 @@ class GlassDialogHostState internal constructor() {
         content: @Composable () -> Unit
     ) {
         entry = Entry(token, onDismissRequest, maxWidth, maxHeightReduction, content)
+        visible = true
     }
 
     fun hide(token: Any? = null) {
         val current = entry ?: return
-        if (token == null || current.token === token) entry = null
+        if (token == null || current.token === token) visible = false
+    }
+
+    /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
+    internal fun clear(token: Any?) {
+        val current = entry ?: return
+        if (!visible && (token == null || current.token === token)) entry = null
     }
 }
 
@@ -803,12 +1257,31 @@ fun GlassDialog(
 @Composable
 fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) {
     val entry = state.entry ?: return
+    val motion = LocalMotionEnabled.current
+    val visible = state.visible
+    // 进场：遮罩淡入 + 卡片淡入并轻微上浮（只做位移与透明度，不缩放，阴影随卡片整体移动不抖动）；
+    // 退场：fast tween 淡出并回落 12dp。退场期间保留最后一份 entry，动画结束才清空；关闭动效时直接落到终态。
+    val progress = remember(entry.token) { Animatable(0f) }
+    LaunchedEffect(visible, motion, entry.token) {
+        if (!motion) {
+            progress.snapTo(if (visible) 1f else 0f)
+            if (!visible) state.clear(entry.token)
+        } else if (visible) {
+            progress.animateTo(1f, Motion.springSnappy())
+        } else {
+            progress.animateTo(0f, Motion.tweenFast())
+            state.clear(entry.token)
+        }
+    }
+    val cardRisePx = with(LocalDensity.current) { 12.dp.toPx() }
     val backdrop = LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardBackdrop = rememberLayerBackdrop()
     val shape = RoundedCornerShape(30.dp)
-    val useGlass = backdrop != null && !visual.useOpaqueFallback
+    val imeVisible = rememberImeVisible()
+    val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
+    val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
     val dismiss = {
         val callback = state.entry?.onDismissRequest ?: {}
         state.hide()
@@ -820,6 +1293,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
                 .background(Color.Black.copy(alpha = if (dark) 0.45f else 0.28f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -844,35 +1318,50 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                     // Consume taps inside the card so non-clickable gaps (labels, padding, text
                     // field chrome) never fall through to the dismiss scrim behind the dialog.
                     .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                    .graphicsLayer {
+                        val p = progress.value.coerceIn(0f, 1f)
+                        alpha = p
+                        translationY = (1f - p) * cardRisePx
+                    }
                     .then(
-                        if (useGlass && backdrop != null) {
-                            Modifier.drawBackdrop(
-                                backdrop = backdrop,
-                                shape = { shape },
-                                effects = {
-                                    vibrancy()
-                                    blur(5.dp.toPx())
-                                    lens(
-                                        refractionHeight = 24.dp.toPx(),
-                                        refractionAmount = 44.dp.toPx(),
-                                        depthEffect = true
-                                    )
-                                },
-                                highlight = { Highlight.Default },
-                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.42f else 0.18f)) },
-                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)) },
-                                exportedBackdrop = cardBackdrop,
-                                onDrawSurface = { drawRect(if (dark) Color(0xFF161616).copy(alpha = 0.58f) else Color.White.copy(alpha = 0.52f)) }
+                        when {
+                            useGlass && backdrop != null -> {
+                                Modifier.drawBackdrop(
+                                    backdrop = backdrop,
+                                    shape = { shape },
+                                    effects = {
+                                        vibrancy()
+                                        blur(5.dp.toPx())
+                                        lens(
+                                            refractionHeight = 24.dp.toPx(),
+                                            refractionAmount = 44.dp.toPx(),
+                                            depthEffect = true
+                                        )
+                                    },
+                                    highlight = { Highlight.Default },
+                                    shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.42f else 0.18f)) },
+                                    innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)) },
+                                    exportedBackdrop = cardBackdrop,
+                                    onDrawSurface = { drawRect(if (dark) Color(0xFF161616).copy(alpha = 0.58f) else Color.White.copy(alpha = 0.52f)) }
+                                )
+                            }
+                            // 键盘展开期间暂停实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
+                            imeDegraded -> Modifier.fitStaticGlassSurface(
+                                shape = shape,
+                                dark = dark,
+                                shadowRadius = 24.dp,
+                                shadowOffsetY = 6.dp,
+                                shadowAlpha = if (dark) 0.42f else 0.18f
                             )
-                        } else {
-                            Modifier.background(MaterialTheme.colorScheme.surface, shape)
+                            else -> Modifier.background(MaterialTheme.colorScheme.surface, shape)
                         }
                     )
             ) {
                 CompositionLocalProvider(
                     LocalGlassBackdrop provides (if (useGlass) cardBackdrop else null),
                     LocalSurfaceBackdrop provides (if (useGlass) cardBackdrop else null),
-                    LocalGlassOnGlass provides useGlass
+                    LocalGlassOnGlass provides useGlass,
+                    LocalStaticGlassStyle provides imeDegraded
                 ) {
                     Column(Modifier.fillMaxWidth()) { entry.content() }
                 }

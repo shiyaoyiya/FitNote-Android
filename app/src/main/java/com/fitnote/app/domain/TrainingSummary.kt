@@ -129,7 +129,8 @@ object TrainingSummaryCalculator {
         val date: LocalDate,
         val actionId: String,
         val entryId: String,
-        val volumeKg: Double
+        val volumeKg: Double,
+        val side: String? = null
     )
 
     private data class DateRange(val start: LocalDate, val endExclusive: LocalDate) {
@@ -176,29 +177,35 @@ object TrainingSummaryCalculator {
             val validStages = stagesByEntry[entry.id].orEmpty()
             if (validStages.isEmpty()) return@mapNotNull null
             val action = actionMap[entry.actionId]
-            val mode = runCatching { BodyweightMode.valueOf(action?.bodyweightMode.orEmpty()) }
-                .getOrDefault(BodyweightMode.EXTERNAL)
+            val mode = TrainingRules.entryMode(entry.mode, action?.bodyweightMode)
+            val side = TrainingRules.normalizeSide(entry.side)
             val total = TrainingRules.entryTotal(
                 Entry(
                     id = entry.id,
                     actionId = entry.actionId,
                     type = runCatching { SetType.valueOf(entry.type) }.getOrDefault(SetType.NORMAL),
                     isPlaceholder = false,
-                    stages = validStages.map { Stage(it.id, it.position, it.reps, it.weightKg) }
+                    stages = validStages.map { Stage(it.id, it.position, it.reps, it.weightKg) },
+                    side = side,
+                    mode = mode
                 ),
                 mode,
                 action?.isUnilateral == true
             )
             if (!total.isFinite()) return@mapNotNull null
-            StrengthFact(date, entry.actionId, entry.id, total)
+            StrengthFact(date, entry.actionId, entry.id, total, side)
         }.toList()
     }
 
     private fun aggregate(facts: List<StrengthFact>): List<TrainingSummaryDay> =
         facts.groupBy { it.date }.toSortedMap().map { (date, items) ->
+            // 单边休息开启后的左右侧记录按完整组计数（左右各一次 = 1 组），与目标组数口径一致。
+            val effectiveSets = items.groupBy { it.actionId }.values.sumOf { actionFacts ->
+                TrainingRules.recordedSetCount(actionFacts.map { it.side })
+            }
             TrainingSummaryDay(
                 date = date.toString(),
-                effectiveSets = items.size,
+                effectiveSets = effectiveSets,
                 volumeKg = roundSummaryTwo(items.sumOf { it.volumeKg })
             )
         }

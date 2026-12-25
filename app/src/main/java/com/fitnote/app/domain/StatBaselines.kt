@@ -82,6 +82,7 @@ object StatBaselineRules {
         StatBaselinePart("back", "背部", StatBaselineRange(12.0, 32.0)),
         StatBaselinePart("legs", "腿部", StatBaselineRange(10.0, 24.0)),
         StatBaselinePart("glutes", "臀部", StatBaselineRange(8.0, 24.0)),
+        StatBaselinePart("abs", "腹部", StatBaselineRange(6.0, 18.0)),
         StatBaselinePart("front_delt", "前束", StatBaselineRange(0.0, 6.0)),
         StatBaselinePart("side_delt", "中束", StatBaselineRange(8.0, 20.0)),
         StatBaselinePart("rear_delt", "后束", StatBaselineRange(6.0, 14.0)),
@@ -298,6 +299,9 @@ object StatBaselineCalculator {
                 "sub:shoulders:rear_delt" -> add("rear_delt")
                 "sub:arms:biceps" -> add("biceps")
                 "sub:arms:triceps" -> add("triceps")
+                "sub:arms:triceps_long", "sub:arms:triceps_lateral" -> add("triceps")
+                "part:abs" -> add("abs")
+                else -> if (target.startsWith("sub:abs:")) add("abs")
             }
         }
     }

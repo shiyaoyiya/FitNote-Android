@@ -19,7 +19,7 @@ import javax.net.ssl.SSLException
 
 /**
  * Uses the original Spring Boot template-square contract through the same transport and
- * failure vocabulary as account and announcement requests.
+ * failure vocabulary as account and notification requests.
  */
 class HttpTemplateSquareApi(
     private val transport: AccountTransport = UrlConnectionAccountTransport()

@@ -69,24 +69,22 @@ class DeviceFeedbackParityTest {
     @Test
     fun realHttpAccountSubmitPaginatedMineAndOfficialReplyWorkThroughUi() {
         val local = LocalFeedbackServer().also { server = it }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        com.fitnote.app.account.AndroidAccountSettingsStore(context).writeServerUrl(local.baseUrl)
+        app.activityRule.scenario.recreate()
+        app.waitForIdle()
         app.onNode(hasText("账号与连接") and hasClickAction()).performClick()
         app.waitForIdle()
-        app.onNodeWithTag("account-server-url").performScrollTo()
-            .performTextReplacement(local.baseUrl)
-        app.onNodeWithTag("account-check-server").performScrollTo().performClick()
-        app.waitUntil(8_000) {
-            runCatching {
-                app.onNodeWithTag("account-connection").assertTextContains("在线", substring = true)
-            }.isSuccess
-        }
         app.onNodeWithText("注册").performScrollTo().performClick()
         app.onNodeWithTag("account-username").performScrollTo()
             .performTextReplacement("feedback_user")
         app.onNodeWithTag("account-password").performScrollTo().performTextReplacement("secret1")
         app.onNodeWithTag("account-confirm-password").performScrollTo().performTextReplacement("secret1")
+        app.onNodeWithTag("account-register-email").performScrollTo()
+            .performTextReplacement("feedback@example.com")
         app.onNodeWithTag("account-submit").performScrollTo().performClick()
         app.waitUntil(8_000) {
-            app.onNodeWithTag("account-authenticated").fetchSemanticsNodeOrNull() != null
+            app.onNodeWithTag("account-profile-panel").fetchSemanticsNodeOrNull() != null
         }
 
         Espresso.pressBack()
@@ -274,7 +272,7 @@ private class LocalFeedbackServer : Closeable {
                     val body = when (path) {
                         "/api/announce/list" -> ok("{}")
                         "/api/auth/user/register", "/api/auth/user/login" ->
-                            ok("""{"token":"feedback-device-token","expiresIn":3600,"user":{"id":42,"username":"feedback_user","emailMasked":"","emailBound":false}}""")
+                            ok("""{"token":"feedback-device-token","expiresIn":3600,"user":{"id":42,"username":"feedback_user","emailMasked":"f*********@example.com","emailBound":true}}""")
                         "/api/feedback/submit" -> {
                             val json = JsonParser.parseString(rawBody).asJsonObject
                             submissions += json

@@ -177,7 +177,7 @@ object ActionLibrary {
         return ActionLibraryGroup(
             categoryId = category.id,
             categoryName = category.name,
-            totalCount = subgroups.sumOf { it.actions.size },
+            totalCount = actions.size,
             subgroups = subgroups
         )
     }

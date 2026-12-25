@@ -9,6 +9,7 @@ fun TrainingPreferencesEntity.toThemeSettings() = ThemeSettings(
     autoFill = autoFill,
     entryOrder = entryOrder,
     showTodayEntry = showTodayEntry,
+    showQuickWeightEntry = showQuickWeightEntry && showTodayEntry,
     glassAutoDegrade = glassAutoDegrade,
     partBaselines = partBaselines,
     bubbleFill = bubbleFill,
@@ -17,7 +18,10 @@ fun TrainingPreferencesEntity.toThemeSettings() = ThemeSettings(
     autoStartRest = autoStartRest,
     chestBackLegRestSeconds = chestBackLegRestSeconds.coerceIn(15, 600),
     shoulderArmRestSeconds = shoulderArmRestSeconds.coerceIn(15, 600),
-    absRestSeconds = absRestSeconds.coerceIn(15, 600)
+    absRestSeconds = absRestSeconds.coerceIn(15, 600),
+    sideRestEnabled = sideRestEnabled,
+    sideRestSeconds = sideRestSeconds.coerceIn(15, 120),
+    timerSound = com.fitnote.app.domain.TimerSound.fromKey(timerSound).key
 )
 
 fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
@@ -26,6 +30,7 @@ fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
     autoFill = autoFill,
     entryOrder = if (entryOrder == "repsFirst") "repsFirst" else "weightFirst",
     showTodayEntry = showTodayEntry,
+    showQuickWeightEntry = showQuickWeightEntry && showTodayEntry,
     glassAutoDegrade = glassAutoDegrade,
     bubbleFill = bubbleFill,
     liquidGlassEnabled = liquidGlassEnabled,
@@ -34,5 +39,8 @@ fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
     autoStartRest = autoStartRest,
     chestBackLegRestSeconds = chestBackLegRestSeconds.coerceIn(15, 600),
     shoulderArmRestSeconds = shoulderArmRestSeconds.coerceIn(15, 600),
-    absRestSeconds = absRestSeconds.coerceIn(15, 600)
+    absRestSeconds = absRestSeconds.coerceIn(15, 600),
+    sideRestEnabled = sideRestEnabled,
+    sideRestSeconds = sideRestSeconds.coerceIn(15, 120),
+    timerSound = com.fitnote.app.domain.TimerSound.fromKey(timerSound).key
 )

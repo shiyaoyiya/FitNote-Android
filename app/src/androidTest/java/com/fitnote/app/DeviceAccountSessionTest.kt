@@ -14,10 +14,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.fitnote.app.account.AccountSession
 import com.fitnote.app.account.AccountUser
+import com.fitnote.app.account.AndroidAccountProfileCache
+import com.fitnote.app.account.AndroidAccountSettingsStore
 import com.fitnote.app.account.AndroidSecureSessionStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,27 +63,39 @@ class DeviceAccountSessionTest {
     @Test
     fun realHttpRegisterRestoreLogoutAndOfflineLocalModeWorkThroughUi() {
         LocalAccountServer().use { server ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            AndroidAccountSettingsStore(context).writeServerUrl(server.baseUrl)
+            AndroidSecureSessionStore(context).clear()
+            AndroidAccountProfileCache(context).clear()
+            compose.activityRule.scenario.recreate()
+            compose.waitForIdle()
+
             compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
             compose.waitForIdle()
-            compose.onNodeWithTag("account-server-url").performScrollTo()
-                .performTextReplacement(server.baseUrl)
-            compose.onNodeWithTag("account-check-server").performScrollTo().performClick()
-            compose.waitUntil(8_000) {
-                runCatching {
-                    compose.onNodeWithTag("account-connection").assertTextContains("在线", substring = true)
-                }.isSuccess
-            }
+            compose.onNodeWithText("忘记密码").performScrollTo()
+            // 忘记密码默认收起，仅登录态展示。
+            assertTrue(compose.onNodeWithTag("account-password-recovery-panel").fetchSemanticsNodeOrNull() == null)
 
             compose.onNodeWithText("注册").performScrollTo().performClick()
             compose.onNodeWithTag("account-username").performScrollTo().performTextReplacement("device_user")
             compose.onNodeWithTag("account-password").performScrollTo().performTextReplacement("secret1")
             compose.onNodeWithTag("account-confirm-password").performScrollTo().performTextReplacement("secret1")
+            compose.onNodeWithTag("account-register-email").performScrollTo()
+                .performTextReplacement("device@example.com")
             compose.onNodeWithTag("account-submit").performScrollTo().performClick()
             compose.waitUntil(8_000) {
-                compose.onNodeWithTag("account-authenticated").fetchSemanticsNodeOrNull() != null
+                compose.onNodeWithTag("account-profile-panel").fetchSemanticsNodeOrNull() != null
+            }
+            compose.waitUntil(8_000) {
+                runCatching {
+                    compose.onNodeWithTag("account-profile-email")
+                        .assertTextContains("device", substring = true)
+                }.isSuccess || runCatching {
+                    compose.onNodeWithTag("account-profile-email")
+                        .assertTextContains("@example.com", substring = true)
+                }.isSuccess
             }
 
-            val context = InstrumentationRegistry.getInstrumentation().targetContext
             val raw = context.getSharedPreferences(
                 "fitnote_account_secure",
                 android.content.Context.MODE_PRIVATE
@@ -92,7 +107,7 @@ class DeviceAccountSessionTest {
             compose.waitForIdle()
             compose.onNode(hasText("账号与连接") and hasClickAction()).performClick()
             compose.waitUntil(8_000) {
-                compose.onNodeWithTag("account-authenticated").fetchSemanticsNodeOrNull() != null
+                compose.onNodeWithTag("account-profile-panel").fetchSemanticsNodeOrNull() != null
             }
 
             compose.onNodeWithTag("account-logout").performScrollTo().performClick()
@@ -138,11 +153,28 @@ private class LocalAccountServer : Closeable {
                             contentLength = header.substringAfter(':').trim().toIntOrNull() ?: 0
                         }
                     }
-                    repeat(contentLength) { input.read() }
+                    val requestBody = ByteArray(contentLength)
+                    var received = 0
+                    while (received < contentLength) {
+                        val count = input.read(requestBody, received, contentLength - received)
+                        if (count < 0) break
+                        received += count
+                    }
+                    val bodyText = String(requestBody, StandardCharsets.UTF_8)
+                    val email = Regex("\"email\"\\s*:\\s*\"([^\"]+)\"").find(bodyText)?.groupValues?.getOrNull(1).orEmpty()
                     val body = when (path) {
                         "/api/announce/list" -> ok("{}")
-                        "/api/auth/user/register", "/api/auth/user/login" ->
+                        "/api/auth/user/register" -> {
+                            emailState.set(email)
                             ok("""{"token":"device-register-token","expiresIn":3600,"user":{"id":9,"username":"device_user","emailMasked":"","emailBound":false}}""")
+                        }
+                        "/api/auth/user/login" -> ok("""{"token":"device-register-token","expiresIn":3600,"user":{"id":9,"username":"device_user","emailMasked":"","emailBound":true}}""")
+                        "/api/user/email" -> {
+                            if (email.isNotBlank()) emailState.set(email)
+                            boundState.set(true)
+                            ok(profileJson(emailState.get(), boundState.get()))
+                        }
+                        "/api/user/profile" -> ok(profileJson(emailState.get(), boundState.get()))
                         "/api/auth/refresh" -> ok("""{"token":"device-refreshed-token","expiresIn":3600}""")
                         "/api/auth/logout" -> ok("null")
                         else -> """{"code":404,"message":"not found","data":null}"""
@@ -169,6 +201,16 @@ private class LocalAccountServer : Closeable {
     }
 
     private fun ok(data: String) = """{"code":200,"message":"success","data":$data,"timestamp":1}"""
+
+    private val emailState = java.util.concurrent.atomic.AtomicReference("")
+    private val boundState = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun profileJson(email: String, bound: Boolean): String {
+        val masked = if (email.contains("@")) {
+            email.substring(0, 1) + "*********" + email.substring(email.indexOf('@'))
+        } else ""
+        return """{"id":9,"username":"device_user","nickname":"","avatarUrl":"","emailMasked":"$masked","emailBound":$bound,"registerTime":"2026-01-02T03:04:05"}"""
+    }
 
     private fun readLine(input: InputStream): String? {
         val bytes = ArrayList<Byte>()

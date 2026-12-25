@@ -8,18 +8,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +36,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -55,6 +66,67 @@ internal fun fitGlassHighlight(): Highlight = Highlight(
         falloff = 1.2f
     )
 )
+
+/**
+ * 键盘展开期间弹窗/底部弹层的降级态：暂停实时 blur/lens 采样，但不能退成纯色白卡，
+ * 而是用半透明渐变底 + 亮边描边 + 柔和阴影维持静态磨砂玻璃观感。
+ */
+val LocalStaticGlassStyle = compositionLocalOf { false }
+
+/**
+ * 静态磨砂玻璃表面：完全不采样背景（无运行时着色器），只靠渐变底、亮边与阴影保留玻璃质感。
+ * 用于键盘展开期间的弹窗卡片、底部弹层，以及其中输入框/按钮/标签的玻璃降级态。
+ */
+internal fun Modifier.fitStaticGlassSurface(
+    shape: Shape,
+    dark: Boolean,
+    tint: Color? = null,
+    surfaceColor: Color? = null,
+    shadowRadius: Dp = 0.dp,
+    shadowOffsetY: Dp = 2.dp,
+    shadowAlpha: Float? = null,
+    rimAlpha: Float = 1f,
+    borderWidth: Dp = 1.dp
+): Modifier {
+    val fill: Brush = when {
+        tint != null -> Brush.verticalGradient(
+            listOf(tint.copy(alpha = 0.96f), tint.copy(alpha = 0.86f))
+        )
+        surfaceColor != null -> {
+            val top = surfaceColor.copy(alpha = (surfaceColor.alpha + 0.30f).coerceAtMost(0.90f))
+            val bottom = surfaceColor.copy(alpha = (surfaceColor.alpha + 0.20f).coerceAtMost(0.84f))
+            Brush.verticalGradient(listOf(top, bottom))
+        }
+        dark -> Brush.verticalGradient(
+            listOf(Color(0xFF25272C).copy(alpha = 0.995f), Color(0xFF15171C).copy(alpha = 0.985f))
+        )
+        else -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.995f), Color(0xFFF1F5FC).copy(alpha = 0.985f))
+        )
+    }
+    val rim: Brush = if (dark) {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.34f * rimAlpha), Color.White.copy(alpha = 0.08f * rimAlpha))
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.95f * rimAlpha), Color(0xFFB4C0D6).copy(alpha = 0.55f * rimAlpha))
+        )
+    }
+    val base = if (shadowRadius > 0.dp) {
+        val alpha = shadowAlpha ?: if (dark) 0.35f else 0.10f
+        Modifier.shadow(
+            elevation = shadowRadius,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = alpha),
+            spotColor = Color.Black.copy(alpha = alpha)
+        )
+    } else Modifier
+    return base
+        .background(fill, shape)
+        .border(borderWidth, rim, shape)
+}
 
 /**
  * In-page liquid glass surface (capsule field, bar, pill...) sampled from the ambient backdrop.
@@ -84,6 +156,18 @@ fun Modifier.fitLiquidGlassSurface(
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     if (!useGlass || backdrop == null) {
+        if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
+            // 输入框等控件用自身的半透明底色（fallbackColor / 错误色）叠在静态磨砂卡片上，保持层次可辨。
+            return this.fitStaticGlassSurface(
+                shape = shape,
+                dark = dark,
+                tint = tint,
+                surfaceColor = surfaceColor ?: fallbackColor,
+                shadowRadius = if (shadowEnabled) shadowRadius else 0.dp,
+                shadowOffsetY = shadowOffsetY,
+                shadowAlpha = shadowAlpha
+            )
+        }
         val fallback = fallbackColor ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
         return this
             .background(fallback, shape)
@@ -140,13 +224,19 @@ fun Modifier.fitLiquidGlassSurface(
  * (no per-card backdrop sampling so long lists stay smooth).
  */
 @Composable
-fun Modifier.fitGlassCardSurface(shape: Shape = RoundedCornerShape(24.dp)): Modifier {
+fun Modifier.fitGlassCardSurface(
+    shape: Shape = RoundedCornerShape(24.dp),
+    solidSurface: Boolean = false
+): Modifier {
     val effects = LocalVisualEffects.current
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val opaque = effects.useOpaqueFallback
     val fillBrush: Brush = when {
-        opaque -> Brush.verticalGradient(listOf(colors.surface.copy(alpha = .97f), colors.surface.copy(alpha = .97f)))
+        // 弹出菜单等浮层使用更实的底色，避免下层内容透上来影响文字可读性。
+        solidSurface || opaque -> Brush.verticalGradient(
+            listOf(colors.surface.copy(alpha = .97f), colors.surface.copy(alpha = .93f))
+        )
         dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .115f), Color.White.copy(alpha = .05f)))
         else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .74f), Color.White.copy(alpha = .46f)))
     }
@@ -179,7 +269,12 @@ fun GlassSearchField(
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
     inputModifier: Modifier = Modifier,
-    height: Dp = 44.dp
+    height: Dp = 44.dp,
+    leadingIconRes: Int? = null,
+    showClear: Boolean = false,
+    clearContentDescription: String = "清除搜索",
+    clearTestTag: String? = null,
+    onClear: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(percent = 50)
@@ -198,25 +293,60 @@ fun GlassSearchField(
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (value.isEmpty()) {
-            Text(
-                placeholder,
-                color = colors.onSurfaceVariant.copy(alpha = 0.8f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (leadingIconRes != null) {
+                Icon(
+                    painter = painterResource(leadingIconRes),
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Box(Modifier.weight(1f)) {
+                if (value.isEmpty()) {
+                    Text(
+                        placeholder,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier.fillMaxWidth().then(inputModifier),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearch() })
+                )
+            }
+            if (showClear) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onClear)
+                        .semantics { this.contentDescription = clearContentDescription }
+                        .then(if (clearTestTag != null) Modifier.testTag(clearTestTag) else Modifier),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(com.fitnote.app.R.drawable.ic_close),
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth().then(inputModifier),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
-            cursorBrush = SolidColor(colors.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch() })
-        )
     }
 }
 
@@ -306,11 +436,12 @@ fun GlassPanel(
     shape: Shape = RoundedCornerShape(24.dp),
     contentPadding: PaddingValues = PaddingValues(18.dp),
     verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(6.dp),
+    solidSurface: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
         modifier
-            .fitGlassCardSurface(shape)
+            .fitGlassCardSurface(shape, solidSurface = solidSurface)
             .then(
                 if (onClick != null) {
                     Modifier.clip(shape).clickable(onClick = onClick)

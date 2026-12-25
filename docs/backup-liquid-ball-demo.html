@@ -1,0 +1,1030 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>备份玻璃球 · 液态玻璃重设计 Demo</title>
+<style>
+  :root{
+    --bg:#090c13; --panel:#111623; --panel2:#161c2c; --line:#212a42;
+    --text:#e9effd; --dim:#8c98b6; --accent:#4c8dff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif}
+  header{position:sticky;top:0;z-index:5;background:rgba(9,12,19,.88);
+    backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:14px 20px}
+  header .in{max-width:1180px;margin:0 auto;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+  header h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.2px}
+  header p{margin:0;color:var(--dim);font-size:13px}
+  .wrap{max-width:1180px;margin:0 auto;padding:22px 20px 64px}
+  .stages{display:flex;gap:18px;flex-wrap:wrap;justify-content:center}
+  .stage{margin:0;flex:1 1 420px;max-width:560px}
+  .stage canvas{width:100%;aspect-ratio:1/1;display:block;border-radius:22px;
+    border:1px solid var(--line);background:#0b1020;cursor:pointer}
+  .stage figcaption{display:flex;gap:10px;align-items:baseline;padding:10px 4px 0;flex-wrap:wrap}
+  .stage figcaption span{font-size:14px;font-weight:700}
+  .stage figcaption em{font-style:normal;font-size:12px;color:var(--dim)}
+  .nogl{padding:24px;border:1px dashed var(--line);border-radius:16px;color:var(--dim);font-size:13px}
+  .panel{margin-top:22px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px 18px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .row + .row{margin-top:14px}
+  button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);
+    border-radius:11px;padding:8px 14px;font-size:13px;cursor:pointer}
+  button:hover{border-color:#33406a}
+  button.primary{background:linear-gradient(180deg,#4c8dff,#2f6fe6);border-color:#4c8dff;font-weight:600}
+  button.danger{border-color:#7a2b3a;color:#ff9aa5}
+  button.seg{padding:6px 12px;font-size:12px}
+  button.seg.on{border-color:var(--accent);color:#9cc2ff;background:#14213c}
+  .chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--dim);cursor:pointer}
+  .chk input{accent-color:var(--accent)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px 20px;margin-top:16px}
+  .grid label{display:grid;grid-template-columns:74px 1fr 48px;align-items:center;gap:10px;font-size:13px;color:var(--dim)}
+  .grid input[type=range]{width:100%;accent-color:var(--accent)}
+  .grid output{font-variant-numeric:tabular-nums;color:var(--text);text-align:right}
+  .readout{margin-top:14px;font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .notes{margin-top:22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+  .note{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+  .note h3{margin:0 0 8px;font-size:13px}
+  .note ul{margin:0;padding-left:18px;color:var(--dim);font-size:12.5px;line-height:1.75}
+  .note code{color:#a8c7ff;font-size:12px}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>备份玻璃球 · 液态玻璃重设计</h1>
+  <p>左边是 WebGL2 全着色器，右边是 Canvas 2D 矢量叠层，两边共用同一套高度场水面物理。点球 = 开始备份。</p>
+</div></header>
+
+<div class="wrap">
+  <section class="stages">
+    <figure class="stage">
+      <canvas id="gl"></canvas>
+      <figcaption><span>WebGL2 · 全片元着色器</span><em>球体真实折射 / 色散 / 壁厚 / 焦散 / 流动高光</em></figcaption>
+    </figure>
+    <figure class="stage">
+      <canvas id="c2d"></canvas>
+      <figcaption><span>Canvas 2D · 矢量叠层</span><em>可移植到 Compose Canvas 的画法</em></figcaption>
+    </figure>
+  </section>
+
+  <section class="panel">
+    <div class="row">
+      <button class="primary" id="btnStart">开始备份</button>
+      <button id="btnInstant">模拟瞬间完成</button>
+      <button class="danger" id="btnFail">模拟失败</button>
+      <button id="btnReset">重置</button>
+      <button id="btnSplash">溅一下</button>
+      <label class="chk"><input type="checkbox" id="chkLoop" checked><span>循环演示</span></label>
+      <label class="chk"><input type="checkbox" id="chkPhysics" checked><span>高度场物理（关掉 = 现在的正弦波）</span></label>
+      <label class="chk"><input type="checkbox" id="chkText" checked><span>显示文字</span></label>
+    </div>
+    <div class="grid">
+      <label><span>手动进度</span><input type="range" id="rProgress" min="0" max="100" step="1" value="0"><output id="oProgress">0%</output></label>
+      <label><span>注水耗时</span><input type="range" id="rDur" min="1.5" max="6" step="0.1" value="3.2"><output id="oDur">3.2s</output></label>
+      <label><span>湍流强度</span><input type="range" id="rTurb" min="0" max="1.6" step="0.05" value="1.6"><output id="oTurb">1.60</output></label>
+      <label><span>阻尼</span><input type="range" id="rDamp" min="0.3" max="4" step="0.05" value="0.3"><output id="oDamp">0.30</output></label>
+      <label><span>波速</span><input type="range" id="rSpeed" min="0.4" max="2" step="0.05" value="0.9"><output id="oSpeed">0.90</output></label>
+      <label><span>折射率</span><input type="range" id="rIor" min="1.05" max="1.7" step="0.01" value="1.42"><output id="oIor">1.42</output></label>
+      <label><span>玻璃壁厚</span><input type="range" id="rGlass" min="0.02" max="0.16" step="0.005" value="0.02"><output id="oGlass">0.020</output></label>
+      <label><span>色散</span><input type="range" id="rDisp" min="0" max="0.09" step="0.005" value="0.09"><output id="oDisp">0.090</output></label>
+    </div>
+    <div class="row">
+      <span style="font-size:13px;color:var(--dim)">壁纸</span>
+      <button class="seg on" data-theme="0">极光（深）</button>
+      <button class="seg" data-theme="1">晨雾（浅）</button>
+      <button class="seg" data-theme="2">网格（检验折射）</button>
+    </div>
+    <div class="readout" id="readout"></div>
+  </section>
+
+  <section class="notes">
+    <div class="note">
+      <h3>这套设计改了什么</h3>
+      <ul>
+        <li>液面从“正弦曲线”换成 64 列弹簧高度场：进度突跳、点击、失败排水都会真实晃荡并衰减。</li>
+        <li>注水时按进水速度注入湍流和气泡，停止注水后水面自己安静下来。</li>
+        <li>玻璃球按实心球透镜做两次折射，边缘一圈是壁厚带，带色散。</li>
+        <li>高光不再固定：窗形反光、镜面高光、边缘流光都随时间缓慢游走。</li>
+        <li>水下文字按水面斜率折射扭曲，水上文字保持原色。</li>
+        <li>失败时水变红并排空，底部留一层红色残液。</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h3>移植到 Compose 的对应关系</h3>
+      <ul>
+        <li>水面物理：一个 <code>FloatArray(64)</code> 状态 + 每帧 <code>withFrameNanos</code> 推进，纯 Kotlin，无依赖。</li>
+        <li>Canvas 2D 版里的每一层都对应一个 <code>Canvas</code> 绘制：路径、渐变、裁剪、<code>drawImage</code>。</li>
+        <li>玻璃折射：现有 <code>drawBackdrop</code> 的 lens 继续负责背景折射，壁厚和色散靠内外两圈描边补。</li>
+        <li>想要着色器版的焦散和色散，Android 13+ 可以用 <code>RuntimeEffect</code>（AGSL）写同一份片元逻辑。</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h3>已经定下的两条</h3>
+      <ul>
+        <li>不注满：液面最高停在 93% 处，球顶留一小口气，看起来像真的装满。</li>
+        <li>演出下限 1.5 秒：真实进度瞬间到 100%，液面也按 1.5 秒注满才收尾。点「模拟瞬间完成」可以看。</li>
+        <li>循环演示现在三种结局轮播：正常注水、中途失败、瞬间完成。</li>
+      </ul>
+    </div>
+  </section>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ============ 基础常量与状态 ============ */
+const TAU = Math.PI * 2;
+const N = 64;                 // 高度场列数
+const EXT = 1.3;              // 舞台半宽（球半径 = 1）
+const BGU = 1.6;              // 壁纸贴图半宽
+const RESIDUAL = 0.14;        // 失败后残留液面
+const MIN_DURATION = 1.5;     // 演出下限：真实进度瞬间到 100% 也至少注水 1.5 秒
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+const params = {
+  duration: 3.2, turb: 1.6, damp: 0.3, waveSpeed: 0.9,
+  ior: 1.42, glass: 0.02, disp: 0.09,
+  physics: true, textOn: true, theme: 0, loop: true
+};
+
+const st = {
+  mode: 'idle',            // idle | filling | done | failed | manual
+  target: 0,               // 真实进度（备份本身）
+  display: 0,              // 演出进度：上升速度不超过 1/MIN_DURATION
+  level: 0, levelVel: 0, fake: 0,
+  fail: 0, failTarget: 0, glint: 0, t: 0,
+  press: 1, pressTarget: 1,
+  timer: 0, loopCount: 0, failAt: -1, instant: false,
+  title: '', sub: ''
+};
+
+const d = new Float32Array(N);   // 液面相对静止高度的位移
+const v = new Float32Array(N);   // 速度
+const acc = new Float32Array(N);
+const bubbles = [];
+
+/* ============ 壁纸与文字贴图 ============ */
+const BG_PX = 1024;
+const bgCanvas = document.createElement('canvas');
+bgCanvas.width = bgCanvas.height = BG_PX;
+const bgCtx = bgCanvas.getContext('2d');
+
+function paintWallpaper(theme) {
+  const c = bgCtx, S = BG_PX;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(0, 0, S, S);
+  const lin = c.createLinearGradient(0, 0, 0, S);
+  if (theme === 0) { lin.addColorStop(0, '#060a16'); lin.addColorStop(1, '#0d1730'); }
+  else if (theme === 1) { lin.addColorStop(0, '#f7f9fd'); lin.addColorStop(1, '#dfe9f8'); }
+  else { lin.addColorStop(0, '#161d2e'); lin.addColorStop(1, '#1d2538'); }
+  c.fillStyle = lin; c.fillRect(0, 0, S, S);
+
+  if (theme === 2) {
+    const cell = S / 16;
+    c.fillStyle = '#28324b';
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+      if ((x + y) % 2 === 0) c.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+
+  const blobs = theme === 0
+    ? [[250, 240, 430, 'rgba(46,214,196,0.50)'], [800, 300, 470, 'rgba(126,92,255,0.46)'],
+       [640, 820, 400, 'rgba(48,124,255,0.44)'], [180, 860, 330, 'rgba(255,96,170,0.22)']]
+    : theme === 1
+    ? [[260, 250, 430, 'rgba(120,172,255,0.50)'], [800, 330, 460, 'rgba(255,168,205,0.42)'],
+       [620, 830, 410, 'rgba(120,232,206,0.44)'], [170, 850, 320, 'rgba(255,214,130,0.30)']]
+    : [[300, 260, 420, 'rgba(255,196,64,0.55)'], [780, 760, 440, 'rgba(60,200,255,0.50)']];
+  c.globalCompositeOperation = theme === 1 ? 'multiply' : 'lighter';
+  for (const [x, y, r, col] of blobs) {
+    const g = c.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = g; c.fillRect(0, 0, S, S);
+  }
+  c.globalCompositeOperation = 'source-over';
+
+  const step = S / 16;
+  c.lineWidth = 1.5;
+  c.strokeStyle = theme === 1 ? 'rgba(20,40,90,0.07)' : 'rgba(255,255,255,0.07)';
+  c.beginPath();
+  for (let i = 1; i < 16; i++) {
+    c.moveTo(i * step, 0); c.lineTo(i * step, S);
+    c.moveTo(0, i * step); c.lineTo(S, i * step);
+  }
+  c.stroke();
+}
+
+const TEXT_PX = 512;
+const textWhite = document.createElement('canvas');
+const textBase = document.createElement('canvas');
+textWhite.width = textWhite.height = TEXT_PX;
+textBase.width = textBase.height = TEXT_PX;
+const twCtx = textWhite.getContext('2d');
+const tbCtx = textBase.getContext('2d');
+const FONT = '"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif';
+
+function paintText() {
+  const draw = (c, color) => {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, TEXT_PX, TEXT_PX);
+    c.fillStyle = color;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.font = '700 58px ' + FONT;
+    c.fillText(st.title, TEXT_PX / 2, 234);
+    c.font = '500 31px ' + FONT;
+    c.globalAlpha = 0.86;
+    c.fillText(st.sub, TEXT_PX / 2, 293);
+    c.globalAlpha = 1;
+  };
+  draw(twCtx, '#ffffff');
+  draw(tbCtx, params.theme === 1 ? '#0e1a33' : '#ffffff');
+  glTextDirty = true;
+}
+let glTextDirty = true, glBgDirty = true;
+
+/* ============ 水面物理（两边共用） ============ */
+function waveAt(x) {
+  if (!params.physics) {
+    const amp = 0.03;
+    return amp * (Math.sin(x * 3.2 + st.t * 2.6) + 0.32 * Math.sin(x * 6.4 - st.t * 1.8));
+  }
+  const f = clamp(x * 0.5 + 0.5, 0, 1) * (N - 1);
+  const i = Math.min(N - 2, Math.floor(f)), t = f - i, s = t * t * (3 - 2 * t);
+  return d[i] * (1 - s) + d[i + 1] * s;
+}
+const levelY = () => -1 + 1.93 * st.level;   // 满水时留一小口气
+const surfaceY = x => levelY() + waveAt(x);
+const slopeAt = x => (surfaceY(x + 0.03) - surfaceY(x - 0.03)) / 0.06;
+
+function stepSim(h) {
+  const dx = 2 / (N - 1), k = params.waveSpeed * params.waveSpeed / (dx * dx), g = 9;
+  for (let i = 1; i < N - 1; i++) acc[i] = k * (d[i - 1] - 2 * d[i] + d[i + 1]) - g * d[i];
+  acc[0] = k * (d[1] - d[0]) - g * d[0];
+  acc[N - 1] = k * (d[N - 2] - d[N - 1]) - g * d[N - 1];
+
+  const inflow = clamp(Math.max(0, st.levelVel) / 0.25, 0, 1.5);   // 进水速度归一化，注水耗时不影响湍流强度
+  const t = st.t, turb = params.turb * inflow;
+  for (let i = 0; i < N; i++) {
+    const x = -1 + 2 * i / (N - 1);
+    let f = 0.05 * (0.6 * Math.sin(2.6 * x + t * 1.3) + 0.4 * Math.sin(5.2 * x - t * 1.7)); // 环境微动
+    if (turb > 0.01) {
+      f += turb * 0.58 * (0.45 * Math.sin(1.7 * x + t * 1.9)
+        + 0.50 * Math.sin(3.1 * x + t * 2.9)
+        + 0.32 * Math.sin(6.3 * x - t * 3.7 + 1.3)
+        + 0.22 * Math.sin(9.4 * x + t * 5.1 + 2.1)
+        + 0.12 * Math.sin(15 * x - t * 6.3));
+      f += turb * 0.35 * (Math.random() - 0.5);
+    }
+    v[i] += (acc[i] + f) * h;
+  }
+  const damp = Math.exp(-params.damp * h);
+  for (let i = 0; i < N; i++) {
+    v[i] *= damp;
+    d[i] += v[i] * h;
+    if (d[i] > 0.09) { d[i] = 0.09; if (v[i] > 0) v[i] = 0; }
+    else if (d[i] < -0.09) { d[i] = -0.09; if (v[i] < 0) v[i] = 0; }
+  }
+}
+
+function splash(amount) {
+  for (let i = 0; i < N; i++) {
+    const x = -1 + 2 * i / (N - 1);
+    v[i] -= amount * Math.exp(-(x * x) / 0.06);
+  }
+  for (let k = 0; k < 5; k++) spawnBubble(true);
+}
+function burst() {
+  for (let i = 0; i < N; i++) v[i] += (Math.random() - 0.5) * 1.4;
+}
+
+/* ============ 气泡 ============ */
+function spawnBubble(low) {
+  if (bubbles.length >= 16) return;
+  const y = low ? -0.92 + Math.random() * 0.15 : -0.9 + Math.random() * 0.5;
+  const maxX = Math.sqrt(Math.max(0, 1 - y * y)) * 0.8;
+  bubbles.push({
+    x: (Math.random() * 2 - 1) * maxX, y,
+    r: 0.012 + Math.random() * 0.022,
+    vy: 0.32 + Math.random() * 0.5,
+    ph: Math.random() * TAU, a: 1
+  });
+}
+function updateBubbles(dt) {
+  const inflow = clamp(Math.max(0, st.levelVel) / 0.25, 0, 1.5);
+  const rate = 7 * params.turb * inflow;
+  let budget = rate * dt + Math.random();
+  while (budget >= 1) { spawnBubble(false); budget -= 1; }
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const b = bubbles[i];
+    b.y += b.vy * dt;
+    b.x += 0.06 * Math.sin(b.ph + st.t * 5) * dt;
+    const maxX = Math.sqrt(Math.max(0, 1 - b.y * b.y)) * 0.82;
+    b.x = clamp(b.x, -maxX, maxX);
+    if (b.y > surfaceY(b.x) - b.r * 1.2) {
+      const idx = clamp(Math.round((b.x * 0.5 + 0.5) * (N - 1)), 0, N - 1);
+      v[idx] += 0.05;
+      bubbles.splice(i, 1);
+    }
+  }
+}
+
+/* ============ 演示脚本 ============ */
+function startBackup(instant) {
+  if (st.mode === 'filling') return;
+  st.mode = 'filling'; st.fake = instant ? 1 : 0; st.target = st.fake;
+  st.display = 0; st.failTarget = 0; st.timer = 0; st.instant = !!instant;
+  splash(0.45);
+}
+function failNow() {
+  st.mode = 'failed'; st.target = RESIDUAL; st.failTarget = 1; st.timer = 0;
+  burst();
+}
+function resetBall() {
+  st.mode = 'idle'; st.target = 0; st.failTarget = 0; st.timer = 0;
+}
+function completeBackup() {
+  st.mode = 'done'; st.target = 1; st.glint = 0.001; st.timer = 0;
+}
+
+function currentText() {
+  const pct = Math.round(clamp(st.display, 0, 1) * 100);
+  switch (st.mode) {
+    case 'filling': case 'manual': return ['备份中…', pct + '%'];
+    case 'done': return ['已备份', '刚刚'];
+    case 'failed': return ['备份失败', '点击重试'];
+    default: return st.display > 0.99 ? ['已备份', '刚刚'] : ['尚未备份', '点击玻璃球立即备份'];
+  }
+}
+
+function update(dt) {
+  st.t += dt;
+  st.timer += dt;
+
+  if (st.mode === 'filling') {
+    st.fake = Math.min(1, st.fake + dt / params.duration);
+    st.target = st.fake;
+  }
+
+  // 演出进度：上升速度封顶 1/MIN_DURATION，下降（失败排水）不设限
+  st.display = st.target > st.display
+    ? Math.min(st.target, st.display + dt / MIN_DURATION)
+    : st.target;
+
+  if (st.mode === 'filling') {
+    if (st.failAt > 0 && st.fake >= st.failAt) failNow();
+    else if (st.fake >= 1 && st.display >= 0.999) completeBackup();   // 演满才收尾
+  }
+  if (params.loop) {
+    if (st.mode === 'idle' && st.timer > 1.0) {
+      const k = st.loopCount % 3;                 // 0 正常注水 / 1 中途失败 / 2 瞬间完成
+      st.failAt = k === 1 ? 0.62 : -1;
+      startBackup(k === 2);
+    } else if (st.mode === 'done' && st.timer > 2.6) {
+      st.loopCount++; resetBall();
+    } else if (st.mode === 'failed' && st.timer > 2.8) {
+      st.loopCount++; resetBall();
+    }
+  }
+
+  const kL = 34, cL = 2 * Math.sqrt(kL) * 0.9;
+  st.levelVel += ((st.display - st.level) * kL - st.levelVel * cL) * dt;
+  st.level = clamp(st.level + st.levelVel * dt, 0, 1.02);
+
+  st.fail += (st.failTarget - st.fail) * Math.min(1, dt * 6);
+  if (st.glint > 0) { st.glint += dt / 0.9; if (st.glint >= 1) st.glint = 0; }
+  st.press += (st.pressTarget - st.press) * Math.min(1, dt * 18);
+
+  const sub = 4, h = Math.min(dt, 0.05) / sub;
+  for (let s = 0; s < sub; s++) stepSim(h);
+  updateBubbles(dt);
+
+  const [title, sub2] = currentText();
+  if (title !== st.title || sub2 !== st.sub) { st.title = title; st.sub = sub2; paintText(); }
+}
+
+/* ============ WebGL2 版本 ============ */
+const glCanvas = document.getElementById('gl');
+let gl = glCanvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
+let prog = null, U = {}, glTex = {};
+
+const VS = `#version 300 es
+in vec2 aPos;
+out vec2 vUv;
+void main(){ vUv = aPos*0.5+0.5; gl_Position = vec4(aPos,0.0,1.0); }`;
+
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform vec2 uRes;
+uniform float uTime, uLevel, uFail, uGlint, uPress, uIor, uGlass, uDisp, uTextOn, uBgDist;
+uniform vec3 uTextColor, uGlow;
+uniform float uWave[64];
+uniform vec4 uBub[16];
+uniform sampler2D uBg, uText;
+const float EXT = 1.3;
+const float BGU = 1.6;
+
+float waveAt(float x){
+  float f = clamp(x*0.5+0.5, 0.0, 1.0)*63.0;
+  int i = int(floor(f));
+  float t = fract(f);
+  float s = t*t*(3.0-2.0*t);
+  return mix(uWave[i], uWave[min(i+1,63)], s);
+}
+vec3 bgAt(vec2 q){ return texture(uBg, clamp(q/(2.0*BGU)+0.5, 0.003, 0.997)).rgb; }
+
+// 射线穿过实心球：进入折射 -> 打到后表面 -> 出射折射
+vec2 traceBall(vec2 p, float ior){
+  float nz = sqrt(max(0.0, 1.0 - dot(p,p)));
+  vec3 n = vec3(p, nz);
+  vec3 d1 = refract(vec3(0.0,0.0,-1.0), n, 1.0/ior);
+  float t = -2.0*dot(n, d1);
+  vec3 e = n + d1*t;
+  vec3 d2 = refract(d1, -e, ior);
+  if (dot(d2,d2) < 0.001) d2 = reflect(d1, -e);
+  return e.xy + d2.xy*uBgDist;
+}
+vec3 bgRefr(vec2 p, float ior, float disp){
+  vec3 c;
+  c.r = bgAt(traceBall(p, ior - disp)).r;
+  c.g = bgAt(traceBall(p, ior)).g;
+  c.b = bgAt(traceBall(p, ior + disp)).b;
+  return c;
+}
+float caustic(vec2 uv){
+  vec2 p = uv*3.0;
+  float t = uTime*0.6;
+  float a = sin(p.x*1.3 + t) + sin(p.y*1.7 - t*1.2) + sin((p.x + p.y)*0.9 + t*0.8) + sin((p.x - p.y)*1.1 - t*0.7);
+  float b = sin(p.x*2.1 - t*1.4) + sin(p.y*2.6 + t*1.1);
+  float c = 0.5 + 0.5*sin(a*1.4 + b*0.8);
+  return pow(c, 3.0);
+}
+
+void main(){
+  vec2 sp = (vUv*2.0 - 1.0)*EXT;
+  vec2 p = sp/uPress;
+  float r = length(p);
+  float px = 2.0*EXT/uRes.x;
+
+  // 球外：壁纸 + 辉光 + 落影
+  vec3 col = bgAt(sp);
+  float dOut = max(r - 1.0, 0.0);
+  col += uGlow*exp(-dOut*8.0)*max(0.16 + 0.30*uLevel, 0.40*uFail);
+  col *= 1.0 - 0.30*smoothstep(1.32, 1.0, length(p - vec2(0.0,-0.11)))*step(1.0, r);
+
+  if (r > 1.0 + px*1.5) { fragColor = vec4(col, 1.0); return; }
+
+  vec2 pc = p*min(1.0, 0.9985/max(r, 1e-4));
+  float rc = length(pc);
+  float nz = sqrt(max(0.0, 1.0 - rc*rc));
+  vec3 n = vec3(pc, nz);
+  float ri = 1.0 - uGlass;
+
+  float base = -1.0 + 1.93*uLevel;
+  float ys = base + waveAt(pc.x);
+  float slope = (waveAt(pc.x + 0.03) - waveAt(pc.x - 0.03))/0.06;
+  float dS = pc.y - ys;
+  float depth = max(-dS, 0.0);
+  bool rim = rc > ri;
+  bool under = dS < 0.0;
+
+  vec3 c;
+  if (rim) {
+    c = bgRefr(pc, uIor, uDisp*1.6);
+    float k = smoothstep(ri, 1.0, rc);
+    c *= mix(0.94, 0.46, k);
+    c += vec3(0.86,0.93,1.0)*pow(k, 6.0)*0.34;
+  } else if (under) {
+    vec3 b = bgRefr(pc, uIor, uDisp);
+    vec3 wTop = mix(vec3(0.42,0.72,1.00), vec3(1.00,0.50,0.45), uFail);
+    vec3 wMid = mix(vec3(0.17,0.47,1.00), vec3(0.90,0.20,0.24), uFail);
+    vec3 wDeep = mix(vec3(0.05,0.19,0.62), vec3(0.50,0.05,0.10), uFail);
+    vec3 body = mix(wTop, wMid, smoothstep(0.0, 0.55, depth));
+    body = mix(body, wDeep, smoothstep(0.45, 1.9, depth));
+    c = body*0.78 + b*body*0.55;
+    c += wTop*0.24*exp(-depth*9.0);
+    float ca = min(caustic(pc*1.7 + vec2(0.0, uTime*0.05)), 1.0);
+    c += (wTop + 0.2)*ca*0.16*smoothstep(0.25, 1.2, depth);
+  } else {
+    float iorAir = 1.0 + (uIor - 1.0)*0.35;
+    c = bgRefr(pc, iorAir, uDisp*0.6);
+    c = mix(c, vec3(1.0), 0.05);
+  }
+
+  // 弯月面亮线 + 水面上方的淡淡倒影
+  if (!rim) {
+    float w = 0.011 + 0.004*abs(slope);
+    float line = smoothstep(w, 0.0, abs(dS));
+    float shade = 0.68 + 0.32*clamp(slope*2.5, -1.0, 1.0);
+    c = mix(c, vec3(0.86,0.94,1.0)*shade, line*0.85);
+    if (dS > 0.0) c += smoothstep(0.07, 0.0, dS)*0.10;
+  }
+
+  // 气泡
+  if (!rim && under) {
+    for (int i = 0; i < 16; i++) {
+      vec4 b = uBub[i];
+      if (b.w <= 0.0) continue;
+      vec2 dd = pc - b.xy;
+      float dist = length(dd);
+      float inside = smoothstep(b.z, b.z - px*1.5, dist);
+      if (inside <= 0.0) continue;
+      float ring = smoothstep(b.z*0.45, b.z, dist)*inside;
+      float hl = smoothstep(b.z*0.36, 0.0, length(dd - vec2(-0.32, 0.36)*b.z));
+      c = mix(c, c*1.10 + 0.05, inside*0.5);
+      c += ring*0.30 + hl*0.55;
+    }
+  }
+
+  // 文字：水下按水面斜率折射扭曲
+  if (uTextOn > 0.5) {
+    vec2 q = pc;
+    if (under && !rim) {
+      float k = 0.03 + 0.13*smoothstep(0.0, 0.3, depth);
+      q += vec2(clamp(slope*k, -0.06, 0.06), -0.012 - 0.02*smoothstep(0.0, 0.3, depth));
+      q.x *= 1.0 - 0.05*smoothstep(0.0, 0.5, depth);
+    }
+    float ta = texture(uText, clamp(q*0.5 + 0.5, 0.0, 1.0)).a;
+    vec3 tc = (under && !rim) ? vec3(1.0) : uTextColor;
+    c = mix(c, tc, ta*0.95);
+  }
+
+  // 边缘压暗 -> 流动高光
+  float fres = pow(1.0 - nz, 3.0);
+  c = mix(c, c*0.72, fres*0.45);
+
+  vec2 wp = pc - vec2(-0.36 + 0.05*sin(uTime*0.5), 0.44 + 0.035*cos(uTime*0.4));
+  float cs = cos(0.55), sn = sin(0.55);
+  wp = vec2(wp.x*cs - wp.y*sn, wp.x*sn + wp.y*cs);
+  c += smoothstep(0.46, 0.10, length(wp*vec2(1.0, 1.9)))*0.26;
+
+  vec3 L = normalize(vec3(-0.48 + 0.22*sin(uTime*0.6), 0.62 + 0.16*cos(uTime*0.45), 0.72));
+  vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
+  c += pow(max(dot(n, H), 0.0), 120.0)*0.85;
+
+  float ang = atan(pc.y, pc.x);
+  float flow = 0.5 + 0.5*cos(ang - uTime*0.7);
+  c += smoothstep(0.78, 1.0, rc)*(0.06 + 0.42*pow(flow, 4.0));
+  c += smoothstep(0.010, 0.0, abs(rc - ri))*0.20;
+  c += smoothstep(0.955, 1.0, rc)*0.30;
+
+  if (uGlint > 0.001 && uGlint < 0.999) {
+    float bandc = pc.x*0.8 + pc.y*0.6;
+    c += smoothstep(0.26, 0.0, abs(bandc - mix(-1.7, 1.7, uGlint)))*0.32;
+  }
+
+  float a = clamp((1.0 - r)/px + 0.5, 0.0, 1.0);
+  col = mix(col, c, a);
+  fragColor = vec4(col, 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function initGL() {
+  if (!gl) {
+    const fig = glCanvas.parentElement;
+    const box = document.createElement('div');
+    box.className = 'nogl';
+    box.textContent = '当前浏览器不支持 WebGL2，着色器版无法运行；右侧 Canvas 2D 版不受影响。';
+    fig.replaceChild(box, glCanvas);
+    return;
+  }
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  for (const name of ['uRes', 'uTime', 'uLevel', 'uFail', 'uGlint', 'uPress', 'uIor', 'uGlass',
+    'uDisp', 'uTextOn', 'uBgDist', 'uTextColor', 'uGlow', 'uWave', 'uBub', 'uBg', 'uText']) {
+    U[name] = gl.getUniformLocation(prog, name);
+  }
+  glTex.bg = gl.createTexture();
+  glTex.text = gl.createTexture();
+  for (const t of [glTex.bg, glTex.text]) {
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.uniform1i(U.uBg, 0);
+  gl.uniform1i(U.uText, 1);
+}
+
+const waveUniform = new Float32Array(N);
+const bubUniform = new Float32Array(16 * 4);
+
+function drawGL() {
+  if (!gl || !prog) return;
+  const w = glCanvas.width, h = glCanvas.height;
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(prog);
+
+  if (glBgDirty) {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, glTex.bg);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgCanvas);
+    glBgDirty = false;
+  }
+  if (glTextDirty) {
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, glTex.text);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, textWhite);
+    glTextDirty = false;
+  }
+
+  waveUniform.set(d);
+  bubUniform.fill(0);
+  for (let i = 0; i < bubbles.length && i < 16; i++) {
+    const b = bubbles[i];
+    bubUniform[i * 4] = b.x; bubUniform[i * 4 + 1] = b.y;
+    bubUniform[i * 4 + 2] = b.r; bubUniform[i * 4 + 3] = 1;
+  }
+
+  const f = st.fail;
+  gl.uniform2f(U.uRes, w, h);
+  gl.uniform1f(U.uTime, st.t);
+  gl.uniform1f(U.uLevel, st.level);
+  gl.uniform1f(U.uFail, f);
+  gl.uniform1f(U.uGlint, st.glint);
+  gl.uniform1f(U.uPress, st.press);
+  gl.uniform1f(U.uIor, params.ior);
+  gl.uniform1f(U.uGlass, params.glass);
+  gl.uniform1f(U.uDisp, params.disp);
+  gl.uniform1f(U.uTextOn, params.textOn ? 1 : 0);
+  gl.uniform1f(U.uBgDist, 1.6);
+  if (params.theme === 1) gl.uniform3f(U.uTextColor, 0.055, 0.10, 0.20);
+  else gl.uniform3f(U.uTextColor, 1, 1, 1);
+  gl.uniform3f(U.uGlow, 0.18 + 0.72 * f, 0.48 - 0.30 * f, 1.0 - 0.72 * f);
+  gl.uniform1fv(U.uWave, waveUniform);
+  gl.uniform4fv(U.uBub, bubUniform);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+/* ============ Canvas 2D 版本 ============ */
+const c2 = document.getElementById('c2d');
+const ctx2 = c2.getContext('2d');
+const chan = [0, 1, 2].map(() => {
+  const cv = document.createElement('canvas');
+  return { cv, ctx: cv.getContext('2d') };
+});
+
+function glassLayer(c, S, U, k, blur, disp, alpha) {
+  const tu = S / (2 * EXT);
+  for (let ch = 0; ch < 3; ch++) {
+    const { cv, ctx } = chan[ch];
+    if (cv.width !== c2.width || cv.height !== c2.height) { cv.width = c2.width; cv.height = c2.height; }
+    const W = cv.width;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, W, W);
+    ctx.filter = blur > 0 ? `blur(${(blur * W / S).toFixed(1)}px)` : 'none';
+    ctx.save();
+    ctx.translate(W / 2, W / 2);
+    const kk = k * (1 + disp * (ch - 1));
+    ctx.scale(-kk, -kk);
+    ctx.drawImage(bgCanvas, -BGU * tu * (W / S), -BGU * tu * (W / S), 2 * BGU * tu * (W / S), 2 * BGU * tu * (W / S));
+    ctx.restore();
+    ctx.filter = 'none';
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = ['#ff0000', '#00ff00', '#0000ff'][ch];
+    ctx.fillRect(0, 0, W, W);
+  }
+  c.save();
+  c.globalCompositeOperation = 'lighter';
+  c.globalAlpha = alpha;
+  for (let ch = 0; ch < 3; ch++) c.drawImage(chan[ch].cv, 0, 0, S, S);
+  c.restore();
+}
+
+function wavePoints(cx, cy, U, shift) {
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const x = -1 + 2 * i / (N - 1);
+    const disp = shift ? waveAt(x + 0.12) * 0.72 - 0.035 : waveAt(x);
+    pts.push([cx + x * U, cy - (levelY() + disp) * U]);
+  }
+  return pts;
+}
+function traceSmooth(c, pts) {
+  c.lineTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    c.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
+  }
+  const last = pts[pts.length - 1];
+  c.lineTo(last[0], last[1]);
+}
+function waterPath(c, cx, cy, U, shift) {
+  c.beginPath();
+  c.moveTo(cx - U, cy + U);
+  traceSmooth(c, wavePoints(cx, cy, U, shift));
+  c.lineTo(cx + U, cy + U);
+  c.closePath();
+}
+
+function draw2D() {
+  const c = ctx2, S = size2, U = S / (2 * EXT), cx = S / 2, cy = S / 2, R = U;
+  const f = st.fail;
+  c.setTransform(dpr2, 0, 0, dpr2, 0, 0);
+  c.clearRect(0, 0, S, S);
+
+  const bgPx = 2 * BGU * U;
+  c.drawImage(bgCanvas, cx - bgPx / 2, cy - bgPx / 2, bgPx, bgPx);
+
+  // 辉光与落影
+  const glow = c.createRadialGradient(cx, cy, R * 0.92, cx, cy, R * 1.42);
+  const ga = Math.max(0.16 + 0.30 * st.level, 0.40 * f);
+  glow.addColorStop(0, `rgba(${Math.round(46 + 184 * f)},${Math.round(122 - 76 * f)},${Math.round(255 - 184 * f)},${ga})`);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = glow; c.fillRect(0, 0, S, S);
+  const sh = c.createRadialGradient(cx, cy + 0.11 * U, R * 0.8, cx, cy + 0.11 * U, R * 1.3);
+  sh.addColorStop(0, 'rgba(0,0,0,0.30)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = sh; c.fillRect(0, 0, S, S);
+
+  c.save();
+  c.translate(cx, cy); c.scale(st.press, st.press); c.translate(-cx, -cy);
+  c.beginPath(); c.arc(cx, cy, R, 0, TAU); c.clip();
+
+  // 玻璃体：倒置放大的壁纸（实心球透镜）。先铺黑底，三通道再用 lighter 叠加才等于原图
+  c.fillStyle = '#000';
+  c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+  glassLayer(c, S, U, 1.18, 5, params.disp, 1);
+
+  // 壁厚带：更强的压缩
+  const ri = 1 - params.glass;
+  c.save();
+  c.beginPath(); c.arc(cx, cy, R, 0, TAU); c.arc(cx, cy, R * ri, 0, TAU, true); c.clip('evenodd');
+  c.fillStyle = '#000';
+  c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+  glassLayer(c, S, U, 1.05, 3, params.disp * 1.6, 0.95);
+  c.restore();
+
+  // 水上文字
+  if (params.textOn) c.drawImage(textBase, cx - R, cy - R, 2 * R, 2 * R);
+
+  // 水：后层波浪 + 主体 + 表面高光
+  const wTop = [Math.round(107 + 148 * f), Math.round(184 - 56 * f), Math.round(255 - 140 * f)];
+  const wMid = [Math.round(43 + 186 * f), Math.round(120 - 69 * f), Math.round(255 - 194 * f)];
+  const wDeep = [Math.round(13 + 114 * f), Math.round(48 - 35 * f), Math.round(158 - 132 * f)];
+  const surf = cy - levelY() * U;
+  c.save();
+  waterPath(c, cx, cy, U, true);
+  const gb = c.createLinearGradient(0, surf, 0, cy + R);
+  gb.addColorStop(0, `rgba(${wTop[0]},${wTop[1]},${wTop[2]},0.50)`);
+  gb.addColorStop(1, `rgba(${wMid[0]},${wMid[1]},${wMid[2]},0.50)`);
+  c.fillStyle = gb; c.fill();
+  c.restore();
+
+  c.save();
+  waterPath(c, cx, cy, U, false);
+  const gm = c.createLinearGradient(0, surf, 0, cy + R);
+  gm.addColorStop(0, `rgba(${wTop[0]},${wTop[1]},${wTop[2]},0.92)`);
+  gm.addColorStop(0.35, `rgba(${wMid[0]},${wMid[1]},${wMid[2]},0.92)`);
+  gm.addColorStop(1, `rgba(${wDeep[0]},${wDeep[1]},${wDeep[2]},0.94)`);
+  c.fillStyle = gm; c.fill();
+  const gh = c.createLinearGradient(0, surf, 0, surf + (cy + R - surf) * 0.45);
+  gh.addColorStop(0, 'rgba(255,255,255,0.26)'); gh.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = gh; c.fill();
+
+  // 水下文字：按行切片位移
+  if (params.textOn) {
+    c.save();
+    c.clip();
+    const s0 = slopeAt(0), rowH = 2, x0 = cx - R, y0 = cy - R, tS = 2 * R;
+    for (let row = Math.max(0, surf); row < cy + R; row += rowH) {
+      const depth = (row - surf) / U;
+      const k = 0.03 + 0.13 * smooth(0, 0.3, depth);
+      const dx = clamp(s0 * k, -0.06, 0.06) * U;
+      const sy = clamp((row - y0) / tS * TEXT_PX, 0, TEXT_PX - rowH);
+      c.drawImage(textWhite, 0, sy, TEXT_PX, rowH * TEXT_PX / tS, x0 + dx, row, tS, rowH);
+    }
+    c.restore();
+  }
+
+  // 气泡
+  for (const b of bubbles) {
+    const bx = cx + b.x * U, by = cy - b.y * U, br = b.r * U;
+    c.beginPath(); c.arc(bx, by, br, 0, TAU);
+    c.fillStyle = 'rgba(255,255,255,0.12)'; c.fill();
+    c.lineWidth = Math.max(1, br * 0.22); c.strokeStyle = 'rgba(255,255,255,0.42)'; c.stroke();
+    c.beginPath(); c.arc(bx - br * 0.32, by - br * 0.36, br * 0.30, 0, TAU);
+    c.fillStyle = 'rgba(255,255,255,0.70)'; c.fill();
+  }
+
+  // 弯月面亮线
+  c.beginPath();
+  c.moveTo(cx - U, cy - levelY() * U);
+  traceSmooth(c, wavePoints(cx, cy, U, false));
+  c.lineWidth = Math.max(1.5, 0.02 * U); c.lineJoin = 'round';
+  c.strokeStyle = 'rgba(220,240,255,0.82)'; c.stroke();
+  c.restore();
+
+  // 边缘压暗（菲涅尔）
+  const edge = c.createRadialGradient(cx, cy, R * 0.62, cx, cy, R);
+  edge.addColorStop(0, 'rgba(0,0,0,0)'); edge.addColorStop(1, 'rgba(0,0,0,0.34)');
+  c.fillStyle = edge; c.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+
+  // 流动高光：窗形反光
+  const wx = cx + (-0.36 + 0.05 * Math.sin(st.t * 0.5)) * U;
+  const wy = cy - (0.44 + 0.035 * Math.cos(st.t * 0.4)) * U;
+  c.save();
+  c.translate(wx, wy); c.rotate(-0.55); c.scale(1, 1 / 1.9);
+  const wg = c.createRadialGradient(0, 0, 0, 0, 0, 0.46 * U);
+  wg.addColorStop(0, 'rgba(255,255,255,0.26)'); wg.addColorStop(0.22, 'rgba(255,255,255,0.26)');
+  wg.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = wg; c.beginPath(); c.arc(0, 0, 0.46 * U, 0, TAU); c.fill();
+  c.restore();
+
+  // 镜面高光
+  const lx = -0.48 + 0.22 * Math.sin(st.t * 0.6), ly = 0.62 + 0.16 * Math.cos(st.t * 0.45), lz = 0.72;
+  const hl = Math.hypot(lx, ly, lz + 1);
+  const hx = lx / hl, hy = ly / hl;
+  const sg = c.createRadialGradient(cx + hx * U, cy - hy * U, 0, cx + hx * U, cy - hy * U, 0.16 * U);
+  sg.addColorStop(0, 'rgba(255,255,255,0.85)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = sg; c.beginPath(); c.arc(cx + hx * U, cy - hy * U, 0.16 * U, 0, TAU); c.fill();
+
+  // 边缘流光：六圈同心描边，越靠外越亮，对应着色器里的 smoothstep(0.78, 1.0)
+  c.save();
+  if (c.createConicGradient) {
+    const cg = c.createConicGradient(0, cx, cy);
+    for (let i = 0; i <= 24; i++) {
+      const a = i / 24 * TAU;
+      const flow = 0.5 + 0.5 * Math.cos(a + st.t * 0.7);
+      cg.addColorStop(i / 24, `rgba(255,255,255,${(0.05 + 0.40 * Math.pow(flow, 4)).toFixed(3)})`);
+    }
+    c.strokeStyle = cg;
+  } else c.strokeStyle = 'rgba(255,255,255,0.12)';
+  for (let i = 0; i < 6; i++) {
+    const rr = 0.80 + 0.033 * i;
+    c.globalAlpha = smooth(0.78, 1.0, rr) * 0.9;
+    c.lineWidth = 0.036 * R;
+    c.beginPath(); c.arc(cx, cy, R * rr, 0, TAU); c.stroke();
+  }
+  c.restore();
+
+  // 内壁线 + 外缘
+  c.lineWidth = Math.max(1, 0.012 * R);
+  c.strokeStyle = 'rgba(255,255,255,0.20)';
+  c.beginPath(); c.arc(cx, cy, R * ri, 0, TAU); c.stroke();
+  c.lineWidth = Math.max(1.5, 0.022 * R);
+  c.strokeStyle = 'rgba(255,255,255,0.42)';
+  c.beginPath(); c.arc(cx, cy, R - 0.011 * R, 0, TAU); c.stroke();
+
+  // 完成时的一道扫光
+  if (st.glint > 0.001 && st.glint < 0.999) {
+    const pos = (-1.7 + 3.4 * st.glint) * U;
+    c.save();
+    c.translate(cx, cy); c.rotate(Math.atan2(-0.6, 0.8));
+    const gg = c.createLinearGradient(pos - 0.26 * U, 0, pos + 0.26 * U, 0);
+    gg.addColorStop(0, 'rgba(255,255,255,0)'); gg.addColorStop(0.5, 'rgba(255,255,255,0.32)');
+    gg.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = gg; c.fillRect(pos - 0.26 * U, -2 * R, 0.52 * U, 4 * R);
+    c.restore();
+  }
+  c.restore();
+}
+
+/* ============ 尺寸与主循环 ============ */
+let size2 = 520, dpr2 = 1;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  for (const cv of [glCanvas, c2]) {
+    const css = cv.clientWidth || 520;
+    cv.width = Math.round(css * dpr); cv.height = Math.round(css * dpr);
+    if (cv === c2) { size2 = css; dpr2 = dpr; }
+  }
+}
+window.addEventListener('resize', resize);
+
+const readout = document.getElementById('readout');
+let last = performance.now();
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0, 0.05); last = now;   // rAF 时间戳可能早于脚本起点，dt 不能为负
+  update(dt);
+  drawGL();
+  draw2D();
+  readout.textContent = `真实进度 ${(clamp(st.target, 0, 1) * 100).toFixed(0)}% · 演出进度 ${(clamp(st.display, 0, 1) * 100).toFixed(1)}% · `
+    + `液面 ${(clamp(st.level, 0, 1) * 100).toFixed(1)}% · 液面速度 ${st.levelVel.toFixed(2)}/s · `
+    + `位移峰值 ${Math.max(...Array.from(d, Math.abs)).toFixed(3)} · 气泡 ${bubbles.length} · 状态 ${st.mode}`;
+  requestAnimationFrame(frame);
+}
+
+/* ============ 交互 ============ */
+const $ = id => document.getElementById(id);
+const stopLoop = () => { params.loop = false; $('chkLoop').checked = false; };
+
+$('btnStart').onclick = () => { stopLoop(); st.failAt = -1; st.mode = 'idle'; startBackup(false); };
+$('btnInstant').onclick = () => { stopLoop(); st.failAt = -1; st.mode = 'idle'; startBackup(true); };
+$('btnFail').onclick = () => { stopLoop(); failNow(); };
+$('btnReset').onclick = () => { stopLoop(); resetBall(); };
+$('btnSplash').onclick = () => splash(0.9);
+$('chkLoop').onchange = e => { params.loop = e.target.checked; if (params.loop) { resetBall(); st.timer = 0.4; } };
+$('chkPhysics').onchange = e => { params.physics = e.target.checked; };
+$('chkText').onchange = e => { params.textOn = e.target.checked; };
+
+function bind(id, out, fmt, apply) {
+  const el = $(id), o = $(out);
+  el.addEventListener('input', () => { const val = parseFloat(el.value); o.textContent = fmt(val); apply(val); });
+}
+bind('rProgress', 'oProgress', v => v + '%', v => {
+  stopLoop(); st.mode = 'manual'; st.target = v / 100; st.failTarget = 0;
+});
+bind('rDur', 'oDur', v => v.toFixed(1) + 's', v => { params.duration = v; });
+bind('rTurb', 'oTurb', v => v.toFixed(2), v => { params.turb = v; });
+bind('rDamp', 'oDamp', v => v.toFixed(2), v => { params.damp = v; });
+bind('rSpeed', 'oSpeed', v => v.toFixed(2), v => { params.waveSpeed = v; });
+bind('rIor', 'oIor', v => v.toFixed(2), v => { params.ior = v; });
+bind('rGlass', 'oGlass', v => v.toFixed(3), v => { params.glass = v; });
+bind('rDisp', 'oDisp', v => v.toFixed(3), v => { params.disp = v; });
+
+for (const btn of document.querySelectorAll('button.seg')) {
+  btn.addEventListener('click', () => {
+    for (const b of document.querySelectorAll('button.seg')) b.classList.remove('on');
+    btn.classList.add('on');
+    params.theme = parseInt(btn.dataset.theme, 10);
+    paintWallpaper(params.theme);
+    glBgDirty = true;
+    paintText();
+  });
+}
+
+for (const cv of [glCanvas, c2]) {
+  if (!cv) continue;
+  cv.addEventListener('pointerdown', () => { st.pressTarget = 0.955; });
+  const up = () => { st.pressTarget = 1; };
+  cv.addEventListener('pointerup', up);
+  cv.addEventListener('pointerleave', up);
+  cv.addEventListener('click', () => { stopLoop(); st.failAt = -1; if (st.mode !== 'filling') { st.mode = 'idle'; startBackup(false); } });
+}
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); stopLoop(); st.failAt = -1; if (st.mode !== 'filling') { st.mode = 'idle'; startBackup(false); } }
+});
+
+/* ============ 启动 ============ */
+paintWallpaper(params.theme);
+initGL();
+resize();
+
+// 调试定格：#p=0.55 手动进度，#fail=1 失败态，#theme=1 浅色壁纸
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.has('theme')) {
+  params.theme = clamp(parseInt(hash.get('theme'), 10) || 0, 0, 2);
+  paintWallpaper(params.theme);
+  glBgDirty = true;
+  for (const b of document.querySelectorAll('button.seg')) {
+    b.classList.toggle('on', parseInt(b.dataset.theme, 10) === params.theme);
+  }
+}
+if (hash.has('p')) {
+  stopLoop();
+  st.mode = 'manual';
+  st.target = st.display = st.level = clamp(parseFloat(hash.get('p')) || 0, 0, 1);
+  $('rProgress').value = Math.round(st.target * 100);
+  $('oProgress').textContent = Math.round(st.target * 100) + '%';
+}
+if (hash.get('fail') === '1') {
+  stopLoop();
+  st.mode = 'failed';
+  st.target = st.display = st.level = RESIDUAL;
+  st.fail = st.failTarget = 1;
+}
+if (hash.has('fill')) {          // #fill=8 定格在注水中途（配合 warm）
+  stopLoop();
+  params.duration = parseFloat(hash.get('fill')) || 8;
+  st.mode = 'filling';
+  st.fake = 0;
+}
+if (hash.get('instant') === '1') {   // #instant=1 真实进度瞬间到 100%，看 1.5 秒演出下限
+  stopLoop();
+  startBackup(true);
+}
+
+st.title = '尚未备份'; st.sub = '点击玻璃球立即备份';
+paintText();
+const warm = parseFloat(hash.get('warm') || '0');   // 预演若干秒，让水面先晃起来
+for (let i = 0; i < warm * 60; i++) update(1 / 60);
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -12,7 +12,8 @@ data class SquareQuery(
     val size: Int = 20,
     val keyword: String = "",
     val tagId: Long? = null,
-    val sort: SquareSort = SquareSort.LATEST
+    // 模板广场固定按热门度排序，界面不再提供排序切换。
+    val sort: SquareSort = SquareSort.HOT
 )
 
 data class TemplateTag(

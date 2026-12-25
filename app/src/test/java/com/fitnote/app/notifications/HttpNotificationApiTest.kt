@@ -49,19 +49,19 @@ class HttpNotificationApiTest {
     }
 
     @Test
-    fun inboxPageIncludesAnnouncementsAndPreservesServerTypeAndReadState() = runBlocking {
+    fun inboxPageExcludesAnnouncementsAndPreservesServerTypeAndReadState() = runBlocking {
         val result = api.list(baseUrl, "jwt", page = 2, size = 5, timeoutMillis = 1_000)
             as ApiResult.Success
 
         val call = calls.single()
         assertEquals("GET", call.method)
         assertEquals("/api/notification/list", call.path)
-        assertEquals("page=2&size=5&includeAnnouncements=true", call.query)
+        assertEquals("page=2&size=5&includeAnnouncements=false", call.query)
         assertEquals("Bearer jwt", call.authorization)
         assertEquals(4L, result.value.total)
         assertEquals(listOf(43L, 42L), result.value.records.map { it.id })
-        assertEquals(NotificationKind.ANNOUNCEMENT, result.value.records[0].kind)
-        assertEquals("系统公告", result.value.records[0].typeText)
+        assertEquals(NotificationKind.FEEDBACK_RESULT, result.value.records[0].kind)
+        assertEquals("反馈处理结果", result.value.records[0].typeText)
         assertEquals(41L, result.value.records[0].relatedId)
         assertFalse(result.value.records[0].isRead)
         assertEquals(NotificationKind.BACKUP_DOWNLOADED, result.value.records[1].kind)
@@ -72,9 +72,8 @@ class HttpNotificationApiTest {
     @Test
     fun unreadCountAndBothReadOperationsUseAuthenticatedInboxContract() = runBlocking {
         val counts = api.unreadCounts(baseUrl, "token", 1_000) as ApiResult.Success
-        assertEquals(9L, counts.value.total)
-        assertEquals(2L, counts.value.announcements)
-        assertEquals(7L, counts.value.notifications)
+        // 系统公告已移除：只取 notificationUnread，不能把公告未读算进头像小红点。
+        assertEquals(7L, counts.value.total)
 
         assertTrue(api.markRead(baseUrl, "token", 41L, 1_000) is ApiResult.Success)
         assertTrue(api.markAllRead(baseUrl, "token", 1_000) is ApiResult.Success)
@@ -83,7 +82,7 @@ class HttpNotificationApiTest {
             listOf(
                 "GET /api/notification/unread-count null Bearer token",
                 "PUT /api/notification/41/read null Bearer token",
-                "PUT /api/notification/read-all includeAnnouncements=true Bearer token"
+                "PUT /api/notification/read-all includeAnnouncements=false Bearer token"
             ),
             calls.map { "${it.method} ${it.path} ${it.query} ${it.authorization}" }
         )
@@ -119,7 +118,7 @@ class HttpNotificationApiTest {
                     200,
                     ok(
                         """{"total":4,"records":[
-                          {"id":43,"type":4,"typeText":"系统公告","title":"维护","content":"今晚维护","relatedId":41,"relatedLabel":"维护","isRead":0,"createTime":"2026-12-16T01:02:03"},
+                          {"id":43,"type":3,"typeText":"反馈处理结果","title":"反馈已回复","content":"答复内容","relatedId":41,"relatedLabel":"维护","isRead":0,"createTime":"2026-12-16T01:02:03"},
                           {"id":42,"type":5,"typeText":"云端备份下载","title":"备份已下载","content":"备份记录","relatedId":91,"relatedLabel":"backup.json","isRead":1,"createTime":"2026-12-16T01:02:03"}
                         ]}"""
                     )

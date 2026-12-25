@@ -64,6 +64,7 @@ class DeviceTrainingPlanParityTest {
         compose.onNodeWithTag("plan-day-0-training").performScrollTo().performClick()
         compose.onNodeWithTag("plan-day-2-training").performScrollTo().performClick()
         compose.onNodeWithTag("plan-day-2-template").performScrollTo().performClick()
+        compose.onNodeWithTag("plan-template-option-${pull.id}").performClick()
         compose.onNodeWithTag("plan-day-3-remove").performScrollTo().performClick()
         compose.onNodeWithTag("plan-save-state").performScrollTo().assertTextEquals("有未保存的更改")
         compose.onNodeWithTag("plan-save").performScrollTo().performClick()
@@ -106,8 +107,10 @@ class DeviceTrainingPlanParityTest {
         openProfile()
         compose.onNodeWithTag("plan-mode-week").performScrollTo().performClick()
         compose.onNodeWithTag("plan-day-$todayIndex-training").performScrollTo().performClick()
+        compose.onNodeWithTag("plan-template-option-${push.id}").performClick()
         compose.onNodeWithTag("plan-day-$todayIndex-rest").performScrollTo().performClick()
         compose.onNodeWithTag("plan-day-$todayIndex-training").performScrollTo().performClick()
+        compose.onNodeWithTag("plan-template-option-${push.id}").performClick()
         compose.onNodeWithTag("plan-save").performScrollTo().performClick()
         waitFor {
             runBlocking {

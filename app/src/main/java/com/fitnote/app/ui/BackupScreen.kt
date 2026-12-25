@@ -22,6 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +55,7 @@ import com.fitnote.app.account.AccountViewModel
 import com.fitnote.app.account.ConnectionState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.backup.BackupDirectoryFile
+import com.fitnote.app.backup.isAutoBackupFileName
 import com.fitnote.app.cloudbackup.CloudBackupPreview
 import com.fitnote.app.cloudbackup.CloudBackupRecord
 import com.fitnote.app.cloudbackup.CloudBackupViewModel
@@ -62,6 +66,7 @@ import com.fitnote.app.cloudbackup.CloudUploadState
 import com.fitnote.app.cloudbackup.formatCloudBackupEpochMillis
 import com.fitnote.app.cloudbackup.formatCloudBackupSize
 import com.fitnote.app.cloudbackup.formatCloudBackupTime
+import com.fitnote.app.cloudbackup.isAutoBackupCloudRecord
 import com.fitnote.app.cloudbackup.summaryText
 import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.data.DayEntity
@@ -72,18 +77,37 @@ import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
 import com.fitnote.app.platform.createBackupShareIntent
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.BackupLiquidBall
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.ResetScrollOnTabEnter
+import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.StaggerEnterItem
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalVisualEffects
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassToggle
-import com.fitnote.app.ui.components.ProgressiveTopBlur
+import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -95,6 +119,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collect
 
 private val backupTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
@@ -119,13 +144,158 @@ fun BackupScreen(
     nav: NavController,
     accountVm: AccountViewModel,
     accountState: AccountUiState,
-    header: @Composable () -> Unit = {}
+    header: @Composable () -> Unit = {},
+    requestedTab: Int? = null,
+    onRequestedTabConsumed: () -> Unit = {}
 ) {
-    val records by vm.backupRecords.collectAsStateWithLifecycle()
     val directory by vm.backupDirectory.collectAsStateWithLifecycle()
     val localProgress by vm.localBackupProgress.collectAsStateWithLifecycle()
     val localFailed by vm.localBackupFailed.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val autoBackup by vm.autoBackupState.collectAsStateWithLifecycle()
+    val autoBackupHint = autoBackupBackupPageHint(autoBackup)
+    val autoCloudSuccessAt = autoBackup.cloud.successAtMillis
+    // 本地 / 云端 / 文本子页签跨标签切换保留：切走再回来不会被重置回「本地备份」。
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // 从「个人资料与账号」页或通知点「云端备份」入口进来时，直接落到对应的云备份分段。
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            tab = requestedTab.coerceIn(0, 2)
+            onRequestedTabConsumed()
+        }
+    }
+
+    val colors = MaterialTheme.colorScheme
+    val pageDark = colors.background.luminance() < 0.5f
+    val visual = LocalVisualEffects.current
+    val ambient = LocalSurfaceBackdrop.current
+    val contentBackdrop = rememberLayerBackdrop()
+    val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
+    val chromeState = rememberTopChromeState()
+    val chromeHeight = chromeState.chromeHeight()
+
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            Box(Modifier.fillMaxSize()) {
+                when (tab) {
+                    0 -> LocalBackupTab(
+                        topInset = chromeHeight + 12.dp,
+                        directory = directory,
+                        localProgress = localProgress,
+                        failed = localFailed,
+                        busy = busy,
+                        autoBackupHint = autoBackupHint,
+                        onSelectBackupDirectory = vm::selectBackupDirectory,
+                        onBackupNow = { vm.saveBackupToDirectory() },
+                        onRefreshDirectory = { vm.scanBackupDirectory() },
+                        onLoadMore = { vm.loadMoreBackupDirectory() },
+                        onRestoreFile = { file -> vm.previewDirectoryBackup(file.documentUri) },
+                        onDeleteFile = { file -> vm.deleteLocalBackup(file.documentUri) }
+                    )
+                    1 -> CloudBackupTabRoute(
+                        topInset = chromeHeight + 12.dp,
+                        accountState = accountState,
+                        accountVm = accountVm,
+                        autoBackupHint = autoBackupHint,
+                        autoCloudSuccessAt = autoCloudSuccessAt,
+                        onOpenAccount = { nav.navigate("account") { launchSingleTop = true } }
+                    )
+                    else -> TextBackupTabRoute(
+                        topInset = chromeHeight,
+                        vm = vm,
+                        busy = busy
+                    )
+                }
+            }
+        }
+
+        if (visual.useOpaqueFallback) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(chromeHeight)
+                    .background(colors.background)
+            )
+        } else {
+            ProgressiveBlurFade(
+                backdrop = combined,
+                tint = colors.background,
+                tintIntensity = if (pageDark) 0.72f else 0.55f,
+                fromTop = true,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(chromeHeight + 24.dp)
+            )
+        }
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
+                header()
+                GlassSegmentedTabs(
+                    options = listOf("本地备份", "云端备份", "文本备份"),
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    testTagPrefix = "backup-tab",
+                    barHeight = 40.dp
+                )
+            }
+        }
+    }
+}
+
+/** 云端备份子页：ViewModel、账号同步和刷新只在真正进入该子页时才创建，不占备份主页首帧。 */
+@Composable
+private fun CloudBackupTabRoute(
+    topInset: Dp,
+    accountState: AccountUiState,
+    accountVm: AccountViewModel,
+    autoBackupHint: String,
+    autoCloudSuccessAt: Long,
+    onOpenAccount: () -> Unit
+) {
+    val cloudVm: CloudBackupViewModel = viewModel()
+    val cloudState by cloudVm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(accountState.serverUrl, accountState.session, cloudVm) {
+        cloudVm.syncAccount(accountState.serverUrl, accountState.session) { expected, reason ->
+            accountVm.invalidateCloudSession(expected, reason)
+        }
+    }
+    // 自动备份在后台把新快照传上云端后，如果备份页正开着就刷新一次云端列表。
+    LaunchedEffect(autoCloudSuccessAt) {
+        if (autoCloudSuccessAt > 0L && accountState.session is AccountSessionState.Authenticated) {
+            cloudVm.refresh()
+        }
+    }
+    CloudBackupTab(
+        topInset = topInset,
+        accountState = accountState,
+        cloudState = cloudState,
+        autoBackupHint = autoBackupHint,
+        onTestConnection = accountVm::checkConnection,
+        onUpload = { cloudVm.upload("") },
+        onRefresh = cloudVm::refresh,
+        onOpenAccount = onOpenAccount,
+        onRestore = cloudVm::download,
+        onRequestDelete = cloudVm::requestDelete,
+        onCancelRestore = { cloudVm.cancelRestore() },
+        onConfirmRestore = { overwrite -> cloudVm.confirmRestore(overwrite) },
+        onRetryRestore = { cloudVm.retryRestore() },
+        onCancelDelete = { cloudVm.cancelDelete() },
+        onConfirmDelete = { cloudVm.confirmDelete() },
+        onRetryDelete = { cloudVm.retryDelete() },
+        onNextPage = { cloudVm.nextPage() }
+    )
+}
+
+/** 文本备份子页：数据流、文件选择器和弹层状态只在真正进入该子页时才注册。 */
+@Composable
+private fun TextBackupTabRoute(
+    topInset: Dp,
+    vm: FitNoteViewModel,
+    busy: Boolean
+) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val templateActions by vm.templateActions.collectAsStateWithLifecycle()
     val actions by vm.actions.collectAsStateWithLifecycle()
@@ -134,22 +304,17 @@ fun BackupScreen(
     val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
-    val cloudVm: CloudBackupViewModel = viewModel()
-    val cloudState by cloudVm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val sheetHost = LocalGlassSheetHost.current
-    var tab by remember { mutableStateOf(0) }
-
-    LaunchedEffect(accountState.serverUrl, accountState.session, cloudVm) {
-        cloudVm.syncAccount(accountState.serverUrl, accountState.session) { expected, reason ->
-            accountVm.invalidateCloudSession(expected, reason)
-        }
-    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importPreview) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { vm.exportTo(it) } }
     val incrementalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { vm.exportTo(it, "incremental") } }
-    val directoryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::selectBackupDirectory) }
+    // 训练 CSV 导出从“训练偏好与设置”迁到这里：入口在文本备份的导出弹层里，沿用最近 90 天与确认弹窗。
+    var pendingTrainingCsvName by remember { mutableStateOf<String?>(null) }
+    val trainingCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        uri?.let { vm.exportTrainingCsv(it) }
+    }
 
     var showTextExportOptions by remember { mutableStateOf(false) }
     var showTextImportOptions by remember { mutableStateOf(false) }
@@ -233,6 +398,10 @@ fun BackupScreen(
                         showTextExportOptions = false
                         shareFullBackup()
                     },
+                    onExportCsv = {
+                        showTextExportOptions = false
+                        vm.prepareTrainingCsvExport { fileName -> pendingTrainingCsvName = fileName }
+                    },
                     onCancel = { showTextExportOptions = false }
                 )
             }
@@ -258,102 +427,46 @@ fun BackupScreen(
         }
     }
 
-    val colors = MaterialTheme.colorScheme
-    val pageDark = colors.background.luminance() < 0.5f
-    val density = LocalDensity.current
-    val visual = LocalVisualEffects.current
-    val ambient = LocalSurfaceBackdrop.current
-    val contentBackdrop = rememberLayerBackdrop()
-    val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
-    val chromeState = rememberTopChromeState()
-    val chromeHeight = chromeState.chromeHeight()
-
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
-            Box(Modifier.fillMaxSize()) {
-                when (tab) {
-                    0 -> LocalBackupTab(
-                        topInset = chromeHeight + 12.dp,
-                        directory = directory,
-                        localProgress = localProgress,
-                        failed = localFailed,
-                        busy = busy,
-                        onChooseDirectory = { directoryLauncher.launch(directory.treeUri?.let(Uri::parse)) },
-                        onBackupNow = { vm.saveBackupToDirectory() },
-                        onRefreshDirectory = { vm.scanBackupDirectory() },
-                        onRestoreFile = { file -> vm.previewDirectoryBackup(file.documentUri) },
-                        onDeleteFile = { file -> vm.deleteLocalBackup(file.documentUri) }
-                    )
-                    1 -> CloudBackupTab(
-                        topInset = chromeHeight + 12.dp,
-                        accountState = accountState,
-                        cloudState = cloudState,
-                        onTestConnection = accountVm::checkConnection,
-                        onUpload = { cloudVm.upload("") },
-                        onRefresh = cloudVm::refresh,
-                        onOpenAccount = { nav.navigate("account") { launchSingleTop = true } },
-                        onRestore = cloudVm::download,
-                        onRequestDelete = cloudVm::requestDelete,
-                        onCancelRestore = { cloudVm.cancelRestore() },
-                        onConfirmRestore = { overwrite -> cloudVm.confirmRestore(overwrite) },
-                        onRetryRestore = { cloudVm.retryRestore() },
-                        onCancelDelete = { cloudVm.cancelDelete() },
-                        onConfirmDelete = { cloudVm.confirmDelete() },
-                        onRetryDelete = { cloudVm.retryDelete() },
-                        onNextPage = { cloudVm.nextPage() }
-                    )
-                    else -> TextBackupTab(
-                        topInset = chromeHeight,
-                        templates = templates.filter { it.deletedAt == null }.sortedBy { it.position },
-                        templateActions = templateActions,
-                        actions = actions,
-                        planMode = plan?.mode ?: "cycle",
-                        planLength = TrainingPlanRules.planLength(plan?.mode ?: "cycle", plan?.cycleLength ?: 3),
-                        rangeStart = rangeStart,
-                        rangeEnd = rangeEnd,
-                        busy = busy,
-                        onPickRange = { showRangeDialog = true },
-                        onExport = { showTextExportOptions = true },
-                        onImport = { showTextImportOptions = true },
-                        onCopyBackupText = copyReadableBackupText
-                    )
-                }
-            }
-        }
-        if (visual.useOpaqueFallback) {
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(chromeHeight)
-                    .background(colors.background)
-            )
-        } else {
-            ProgressiveBlurFade(
-                backdrop = combined,
-                tint = colors.background,
-                tintIntensity = if (pageDark) 0.72f else 0.55f,
-                fromTop = true,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(chromeHeight + 24.dp)
-            )
-        }
-        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
-            TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
-                header()
-                GlassSegmentedTabs(
-                    options = listOf("本地备份", "云端备份", "文本备份"),
-                    selectedIndex = tab,
-                    onSelect = { tab = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                    testTagPrefix = "backup-tab",
-                    barHeight = 40.dp
+    pendingTrainingCsvName?.let { fileName ->
+        AlertDialog(
+            onDismissRequest = { pendingTrainingCsvName = null },
+            modifier = Modifier.testTag("training-csv-export-dialog"),
+            title = { Text("导出个人训练 CSV") },
+            text = {
+                Text(
+                    "将最近 90 天的训练事实导出为明文 CSV（$fileName）。文件包含模板、动作、组数、容量、次数、侧别和模式，可能涉及个人训练信息，请保存到你信任的位置。"
                 )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingTrainingCsvName = null
+                        trainingCsvLauncher.launch(fileName)
+                    },
+                    modifier = Modifier.testTag("training-csv-export")
+                ) { Text("选择保存位置") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTrainingCsvName = null }) { Text("取消") }
             }
-        }
+        )
     }
+
+    TextBackupTab(
+        topInset = topInset,
+        templates = templates.filter { it.deletedAt == null }.sortedBy { it.position },
+        templateActions = templateActions,
+        actions = actions,
+        planMode = plan?.mode ?: "cycle",
+        planLength = TrainingPlanRules.planLength(plan?.mode ?: "cycle", plan?.cycleLength ?: 3),
+        rangeStart = rangeStart,
+        rangeEnd = rangeEnd,
+        busy = busy,
+        onPickRange = { showRangeDialog = true },
+        onExport = { showTextExportOptions = true },
+        onImport = { showTextImportOptions = true },
+        onCopyBackupText = copyReadableBackupText
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -367,24 +480,46 @@ private fun LocalBackupTab(
     localProgress: Float?,
     failed: Boolean,
     busy: Boolean,
-    onChooseDirectory: () -> Unit,
+    autoBackupHint: String,
+    onSelectBackupDirectory: (Uri) -> Unit,
     onBackupNow: () -> Unit,
     onRefreshDirectory: () -> Unit,
+    onLoadMore: () -> Unit,
     onRestoreFile: (BackupDirectoryFile) -> Unit,
     onDeleteFile: (BackupDirectoryFile) -> Unit
 ) {
+    val directoryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(onSelectBackupDirectory) }
+    val onChooseDirectory: () -> Unit = {
+        runCatching { directoryLauncher.launch(directory.treeUri?.let { Uri.parse(it) }) }
+    }
     val colors = MaterialTheme.colorScheme
     var pendingDelete by remember { mutableStateOf<BackupDirectoryFile?>(null) }
     val validFiles = remember(directory.files) {
         directory.files.filter { it.valid }.sortedByDescending { it.modifiedAt }
     }
+    // 本地备份文件列表错峰入场：进入本子页后首批文件真正出现时播放一次，刷新/补读文件不重播；
+    // 顶部页常驻保活后，从其他顶部页切回备份页时重新打开闸门并重播一次。
+    val localEnterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(localEnterGate)
+    val hasValidLocalFiles = validFiles.isNotEmpty()
+    LaunchedEffect(localEnterGate, hasValidLocalFiles) {
+        if (!hasValidLocalFiles) return@LaunchedEffect
+        // 纪元变化在协程里观察，避免页面组合期读状态导致整页重组。
+        snapshotFlow { localEnterGate.epoch }.collect {
+            withFrameNanos { }
+            localEnterGate.close()
+        }
+    }
     val latestLocalMillis = validFiles.firstOrNull()?.modifiedAt?.takeIf { it > 0L }
     val filling = localProgress != null
     val ballProgress = (localProgress ?: if (latestLocalMillis != null) 1f else 0f).coerceIn(0f, 1f)
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val pageScroll = rememberScrollState()
+    ResetScrollOnTabEnter(pageScroll)
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(pageScroll, overscrollEffect = pageOverscrollEffect)
             .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomContentInset.current + 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -427,27 +562,41 @@ private fun LocalBackupTab(
                 Text("该目录仅授予只读权限，重新选择并允许写入后才能保存。", color = colors.error, style = MaterialTheme.typography.bodySmall)
             }
         }
+        Text(
+            autoBackupHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant.copy(alpha = .8f),
+            modifier = Modifier.testTag("local-auto-backup-hint")
+        )
 
-        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-            BackupLiquidBall(
-                title = when {
-                    filling -> "备份中…"
-                    failed -> "备份失败"
-                    latestLocalMillis != null -> "已备份"
-                    else -> "尚未备份"
-                },
-                subtitle = when {
-                    filling -> "${(ballProgress * 100).roundToInt().coerceIn(0, 100)}%"
-                    failed -> "点击重试"
-                    latestLocalMillis != null -> relativeBackupTime(latestLocalMillis)
-                    else -> "点击玻璃球立即备份"
-                },
-                progress = ballProgress,
-                filling = filling,
-                failed = failed && !filling,
-                onClick = { if (!busy) onBackupNow() },
-                modifier = Modifier.testTag("local-backup-ball")
-            )
+        // 液球本身是实时 backdrop 采样（折射 + 模糊），滚到屏幕外后没必要继续参与每一帧的离屏绘制；
+// 滚出约一屏后再让它退出组合，但保留等高占位，滚回来时无缝恢复，不影响布局和观感。
+        val ballOffscreenPx = with(LocalDensity.current) { 520.dp.toPx() }
+        val ballOnScreen by remember(ballOffscreenPx) {
+            derivedStateOf { pageScroll.value < ballOffscreenPx }
+        }
+        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(232.dp), contentAlignment = Alignment.Center) {
+            if (ballOnScreen) {
+                BackupLiquidBall(
+                    title = when {
+                        filling -> "备份中…"
+                        failed -> "备份失败"
+                        latestLocalMillis != null -> "已备份"
+                        else -> "尚未备份"
+                    },
+                    subtitle = when {
+                        filling -> "${(ballProgress * 100).roundToInt().coerceIn(0, 100)}%"
+                        failed -> "点击重试"
+                        latestLocalMillis != null -> relativeBackupTime(latestLocalMillis)
+                        else -> "点击玻璃球立即备份"
+                    },
+                    progress = ballProgress,
+                    filling = filling,
+                    failed = failed && !filling,
+                    onClick = { if (!busy) onBackupNow() },
+                    modifier = Modifier.testTag("local-backup-ball")
+                )
+            }
         }
 
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -482,31 +631,53 @@ private fun LocalBackupTab(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            directory.error != null && !directory.loading -> {
+                Text("目录读取失败：${directory.error}", color = colors.error, style = MaterialTheme.typography.bodySmall)
+            }
             directory.loading -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("正在读取本地备份…", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (validFiles.isEmpty()) "正在读取本地备份…" else "正在校验本地备份，已识别 ${validFiles.size} 份…",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (validFiles.isNotEmpty()) {
+                        LocalBackupFileList(
+                            files = validFiles,
+                            enabled = !busy,
+                            enterGate = localEnterGate,
+                            onRestore = onRestoreFile,
+                            onDelete = { file -> pendingDelete = file }
+                        )
+                    }
                 }
-            }
-            directory.error != null -> {
-                Text("目录读取失败：${directory.error}", color = colors.error, style = MaterialTheme.typography.bodySmall)
             }
             validFiles.isEmpty() -> {
                 Text("当前目录暂无可用备份，点击上方玻璃球立即备份。", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             else -> {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .testTag("local-history-window"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    validFiles.forEach { file ->
-                        LocalHistoryRow(
-                            file = file,
-                            enabled = !busy,
-                            onRestore = { onRestoreFile(file) },
-                            onDelete = { pendingDelete = file }
+                LocalBackupFileList(
+                    files = validFiles,
+                    enabled = !busy,
+                    enterGate = localEnterGate,
+                    onRestore = onRestoreFile,
+                    onDelete = { file -> pendingDelete = file }
+                )
+                if (directory.hasMore) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LiquidGlassButton(
+                            text = if (directory.loadingMore) "正在加载…" else "加载更多",
+                            onClick = onLoadMore,
+                            enabled = !directory.loadingMore && !busy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("local-history-load-more")
                         )
                     }
                 }
@@ -536,6 +707,34 @@ private fun LocalBackupTab(
     }
 }
 
+@Composable
+private fun LocalBackupFileList(
+    files: List<BackupDirectoryFile>,
+    enabled: Boolean,
+    enterGate: StaggerEnterGate,
+    onRestore: (BackupDirectoryFile) -> Unit,
+    onDelete: (BackupDirectoryFile) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("local-history-window"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        files.forEachIndexed { index, file ->
+            val playEnter = remember(enterGate, file.name) { enterGate.takeForComposition() }
+            StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = enterGate) {
+                LocalHistoryRow(
+                    file = file,
+                    enabled = enabled,
+                    onRestore = { onRestore(file) },
+                    onDelete = { onDelete(file) }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LocalHistoryRow(
@@ -552,13 +751,20 @@ private fun LocalHistoryRow(
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 520f, visibilityThreshold = 0.001f),
         label = "localHistoryRowScale"
     )
+    // 静止时 scale=1 不需要图层：不挂 graphicsLayer，列表滚动时每个备份条目少一个 RenderNode 合成层；
+    // 按下/回弹期间才临时挂上做缩放。
+    val needsScaleLayer by remember { derivedStateOf { pressed || scale != 1f } }
     BackupCard(
         Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(
+                if (needsScaleLayer) {
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else Modifier
+            )
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -572,11 +778,15 @@ private fun LocalHistoryRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (file.modifiedAt > 0L) formatBackupDateTime(file.modifiedAt) else "时间未知",
-                Modifier.weight(1f),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
+            if (isAutoBackupFileName(file.name)) {
+                Spacer(Modifier.width(6.dp))
+                BadgePill("自动")
+            }
+            Spacer(Modifier.weight(1f))
             Text(
                 formatCloudBackupSize(file.size),
                 Modifier.width(82.dp),
@@ -606,6 +816,7 @@ private fun CloudBackupTab(
     topInset: Dp,
     accountState: AccountUiState,
     cloudState: com.fitnote.app.cloudbackup.CloudBackupUiState,
+    autoBackupHint: String,
     onTestConnection: () -> Unit,
     onUpload: () -> Unit,
     onRefresh: () -> Unit,
@@ -626,6 +837,19 @@ private fun CloudBackupTab(
         ?: authenticated?.session?.user?.username?.takeIf { it.isNotBlank() }
         ?: authenticated?.session?.user?.nickname
     val listRecords = (cloudState.list as? CloudListState.Content)?.records.orEmpty()
+    // 云端备份文件列表错峰入场：进入本子页后首批记录真正出现时播放一次；加载更多/刷新列表不重播；
+    // 顶部页常驻保活后，从其他顶部页切回备份页时重新打开闸门并重播一次。
+    val cloudEnterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(cloudEnterGate)
+    val hasCloudRecords = listRecords.isNotEmpty()
+    LaunchedEffect(cloudEnterGate, hasCloudRecords) {
+        if (!hasCloudRecords) return@LaunchedEffect
+        // 纪元变化在协程里观察，避免页面组合期读状态导致整页重组。
+        snapshotFlow { cloudEnterGate.epoch }.collect {
+            withFrameNanos { }
+            cloudEnterGate.close()
+        }
+    }
     val uploadState = cloudState.upload
     val latestMillis = (uploadState as? CloudUploadState.Success)?.completedAtMillis
         ?: listRecords.firstOrNull()?.createTimeMillis
@@ -634,11 +858,14 @@ private fun CloudBackupTab(
     val actionsEnabled = cloudState.download !is CloudDownloadState.Downloading &&
         cloudState.download !is CloudDownloadState.Restoring &&
         cloudState.delete !is CloudDeleteState.Deleting
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val pageScroll = rememberScrollState()
+    ResetScrollOnTabEnter(pageScroll)
 
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(pageScroll, overscrollEffect = pageOverscrollEffect)
             .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomContentInset.current + 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -689,6 +916,12 @@ private fun CloudBackupTab(
                 )
             }
         }
+        Text(
+            autoBackupHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant.copy(alpha = .8f),
+            modifier = Modifier.testTag("cloud-auto-backup-hint")
+        )
 
         Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
             BackupLiquidBall(
@@ -735,7 +968,7 @@ private fun CloudBackupTab(
             Text("云端备份文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(8.dp))
             Text(
-                "最多保留 5 份，超出自动删除最旧的",
+                "最多保留 10 份，超出自动删除最旧的",
                 color = colors.onSurfaceVariant.copy(alpha = .68f),
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
@@ -772,13 +1005,18 @@ private fun CloudBackupTab(
                         if (list.records.isEmpty()) {
                             Text("云端暂无备份", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
-                        list.records.forEach { record ->
-                            CloudHistoryRow(
-                                record = record,
-                                enabled = actionsEnabled,
-                                onRestore = { onRestore(record) },
-                                onDelete = { onRequestDelete(record) }
-                            )
+                        list.records.forEachIndexed { index, record ->
+                            val playEnter = remember(cloudEnterGate, record.fileName) {
+                                cloudEnterGate.takeForComposition()
+                            }
+                            StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = cloudEnterGate) {
+                                CloudHistoryRow(
+                                    record = record,
+                                    enabled = actionsEnabled,
+                                    onRestore = { onRestore(record) },
+                                    onDelete = { onRequestDelete(record) }
+                                )
+                            }
                         }
                         if (list.hasNext) {
                             Text(
@@ -828,33 +1066,32 @@ private fun CloudBackupTab(
             )
         }
         is CloudDownloadState.Restored -> {
-            AlertDialog(
-                onDismissRequest = onCancelRestore,
-                title = { Text(if (download.overwrite) "已覆盖恢复云端备份" else "已合并恢复云端备份") },
-                text = { Text("${download.record.fileName} 已恢复；本地导出文件与自动备份未被删除。") },
-                confirmButton = { Button(onClick = onCancelRestore) { Text("知道了") } }
+            // 纯结果提示：右上角 × 关闭（原 AlertDialog 的「知道了」文字按钮），底部不再保留按钮。
+            CloudNoticeDialog(
+                title = if (download.overwrite) "已覆盖恢复云端备份" else "已合并恢复云端备份",
+                message = "${download.record.fileName} 已恢复；本地导出文件与自动备份未被删除。",
+                onDismiss = onCancelRestore,
+                testTag = "cloud-restore-result-dialog"
             )
         }
         is CloudDownloadState.Failure -> {
             if (download.preview == null) {
-                AlertDialog(
-                    onDismissRequest = onCancelRestore,
-                    title = { Text("下载云端备份失败") },
-                    text = { Text(download.message) },
-                    confirmButton = {
-                        if (download.canRetry) Button(onClick = { onRestore(download.record) }) { Text("重试下载") }
-                    },
-                    dismissButton = { TextButton(onClick = onCancelRestore) { Text("关闭") } }
+                CloudNoticeDialog(
+                    title = "下载云端备份失败",
+                    message = download.message,
+                    onDismiss = onCancelRestore,
+                    testTag = "cloud-download-failure-dialog",
+                    retryLabel = if (download.canRetry) "重试下载" else null,
+                    onRetry = if (download.canRetry) ({ onRestore(download.record) }) else null
                 )
             } else {
-                AlertDialog(
-                    onDismissRequest = onCancelRestore,
-                    title = { Text("恢复失败") },
-                    text = { Text(download.message) },
-                    confirmButton = {
-                        if (download.canRetry) Button(onClick = onRetryRestore) { Text("重试恢复") }
-                    },
-                    dismissButton = { TextButton(onClick = onCancelRestore) { Text("关闭") } }
+                CloudNoticeDialog(
+                    title = "恢复失败",
+                    message = download.message,
+                    onDismiss = onCancelRestore,
+                    testTag = "cloud-restore-failure-dialog",
+                    retryLabel = if (download.canRetry) "重试恢复" else null,
+                    onRetry = if (download.canRetry) onRetryRestore else null
                 )
             }
         }
@@ -871,23 +1108,72 @@ private fun CloudBackupTab(
             )
         }
         is CloudDeleteState.Success -> {
-            AlertDialog(
-                onDismissRequest = onCancelDelete,
-                title = { Text("已删除云端备份") },
-                text = { Text("已删除“${deletion.record.fileName}”，本地训练与本地备份未改变。") },
-                confirmButton = { Button(onClick = onCancelDelete) { Text("知道了") } }
+            CloudNoticeDialog(
+                title = "已删除云端备份",
+                message = "已删除“${deletion.record.fileName}”，本地训练与本地备份未改变。",
+                onDismiss = onCancelDelete,
+                testTag = "cloud-delete-result-dialog"
             )
         }
         is CloudDeleteState.Failure -> {
-            AlertDialog(
-                onDismissRequest = onCancelDelete,
-                title = { Text("删除失败") },
-                text = { Text(deletion.message) },
-                confirmButton = { if (deletion.canRetry) Button(onClick = onRetryDelete) { Text("重试删除") } },
-                dismissButton = { TextButton(onClick = onCancelDelete) { Text("关闭") } }
+            CloudNoticeDialog(
+                title = "删除失败",
+                message = deletion.message,
+                onDismiss = onCancelDelete,
+                testTag = "cloud-delete-failure-dialog",
+                retryLabel = if (deletion.canRetry) "重试删除" else null,
+                onRetry = if (deletion.canRetry) onRetryDelete else null
             )
         }
         else -> Unit
+    }
+}
+
+/**
+ * 云端备份恢复 / 删除的结果或失败提示弹窗：液态玻璃弹窗，标题在左 + 右上角 × 关闭（取代原「知道了 / 关闭」文字按钮）。
+ * 只有可重试时才在底部保留「重试…」按钮；确认类弹窗（取消 / 确认删除）仍保留文字操作按钮。
+ */
+@Composable
+private fun CloudNoticeDialog(
+    title: String,
+    message: String,
+    onDismiss: () -> Unit,
+    testTag: String,
+    retryLabel: String? = null,
+    onRetry: (() -> Unit)? = null
+) {
+    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().padding(20.dp).testTag(testTag),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    title,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("$testTag-close"))
+            }
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (retryLabel != null && onRetry != null) {
+                LiquidGlassButton(
+                    text = retryLabel,
+                    onClick = onRetry,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().testTag("$testTag-retry")
+                )
+            }
+        }
     }
 }
 
@@ -927,10 +1213,14 @@ private fun CloudHistoryRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 formatCloudBackupTime(record),
-                Modifier.weight(1f),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
+            if (isAutoBackupCloudRecord(record)) {
+                Spacer(Modifier.width(6.dp))
+                BadgePill("自动")
+            }
+            Spacer(Modifier.weight(1f))
             OutlinedChipButton(
                 text = "恢复",
                 color = colors.primary,
@@ -975,14 +1265,14 @@ private fun TextBackupTab(
     onCopyBackupText: (BackupTextOptions) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminanceLessThanHalf()
-    val visual = LocalVisualEffects.current
+    // 只录制滚动模块卡片给本页的玻璃按钮（导入/导出/复制）采样；不能对外层页面的 combined 采样，
+    // 否则按钮本身被录进外层 contentBackdrop 后会形成 backdrop 自引用，渲染树递归导致闪退。
     val ambient = LocalSurfaceBackdrop.current
     val contentBackdrop = rememberLayerBackdrop()
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
-    val density = LocalDensity.current
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    val topBarHeight = with(density) { topBarHeightPx.toDp() }
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val pageScroll = rememberScrollState()
+    ResetScrollOnTabEnter(pageScroll)
 
     var templateDataOn by remember { mutableStateOf(true) }
     var planOn by remember { mutableStateOf(true) }
@@ -1006,15 +1296,15 @@ private fun TextBackupTab(
     val planModeLabel = if (TrainingPlanRules.normalizeMode(planMode) == "weekly") "按周" else "按天数"
 
     Box(Modifier.fillMaxSize()) {
-        // 滚动模块列表录制成独立图层，顶部导入导出按钮和底部复制按钮采样该图层，
-        // 模块卡片滑到固定按钮下方时会被玻璃真实模糊折射。
+        // 滚动模块列表录制成独立图层，供导出/导入/复制按钮采样做真实毛玻璃；
+        // 顶部整页渐变模糊由外层 BackupScreen 统一绘制，这里不再叠第二层渐变。
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(pageScroll, overscrollEffect = pageOverscrollEffect)
                     .padding(horizontal = 16.dp)
-                    .padding(top = topInset + topBarHeight + 12.dp, bottom = LocalBottomContentInset.current + 74.dp),
+                    .padding(top = topInset + 12.dp, bottom = LocalBottomContentInset.current + 74.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // 模板数据
@@ -1142,59 +1432,24 @@ private fun TextBackupTab(
             }
         }
 
-        // 顶部固定玻璃区：越靠上越模糊，越往下越清晰，模块卡片会从其下方透出滚动。
-        if (visual.useOpaqueFallback) {
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(topBarHeight)
-                    .offset(y = topInset)
-                    .background(colors.background)
-            )
-        } else {
-            ProgressiveTopBlur(
-                backdrop = combined,
-                tint = colors.background,
-                tintIntensity = if (dark) 0.80f else 0.64f,
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .offset(y = topInset).height(topBarHeight + 22.dp)
-            )
-        }
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            // 与本地模板页一致的布局：左右下角各悬浮一个圆形液态玻璃按钮（左导入、右导出），
+            // 使用矢量 SVG 图标；中间保留“复制备份文本”胶囊按钮。
             Row(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .offset(y = topInset)
-                    .onSizeChanged { topBarHeightPx = it.height }
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 2.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                BackupGlassActionButton(
-                    text = "导出",
-                    iconRes = R.drawable.ic_upload,
-                    primary = true,
-                    onClick = onExport,
-                    modifier = Modifier.weight(1f).testTag("text-backup-export")
-                )
-                BackupGlassActionButton(
-                    text = "导入",
-                    iconRes = R.drawable.ic_download,
-                    primary = false,
-                    onClick = onImport,
-                    modifier = Modifier.weight(1f).testTag("text-backup-import")
-                )
-            }
-            Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = 20.dp)
                     .padding(bottom = LocalBottomContentInset.current + 10.dp),
-                contentAlignment = Alignment.Center
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                LiquidGlassIconButton(
+                    iconRes = R.drawable.ic_download,
+                    contentDescription = "导入",
+                    onClick = onImport,
+                    modifier = Modifier.testTag("text-backup-import")
+                )
                 BackupGlassActionButton(
                     text = "复制备份文本",
                     iconRes = R.drawable.ic_doc,
@@ -1214,6 +1469,13 @@ private fun TextBackupTab(
                     },
                     modifier = Modifier.testTag("text-backup-copy")
                 )
+                LiquidGlassIconButton(
+                    iconRes = R.drawable.ic_upload,
+                    contentDescription = "导出",
+                    onClick = onExport,
+                    tint = colors.primary,
+                    modifier = Modifier.testTag("text-backup-export")
+                )
             }
         }
     }
@@ -1229,6 +1491,7 @@ private fun TextExportSheetContent(
     onExportIncremental: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onExportCsv: () -> Unit,
     onCancel: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1236,7 +1499,20 @@ private fun TextExportSheetContent(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("导出备份文本", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        // 标题行：标题 + 右上角 × 关闭（原底部整行「取消」文字按钮不再保留；点遮罩 / 返回键同样可关）。
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "导出备份文本",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            DialogCloseIcon(onClick = onCancel, modifier = Modifier.testTag("text-export-sheet-close"))
+        }
         Text(
             "版本 1.0 明文 JSON，不加密，请只保存到值得信任的位置。",
             style = MaterialTheme.typography.bodySmall,
@@ -1247,9 +1523,7 @@ private fun TextExportSheetContent(
             BackupSheetOption("导出增量 JSON", R.drawable.ic_upload, onClick = onExportIncremental)
             BackupSheetOption("复制 JSON 到剪贴板", R.drawable.ic_doc, onClick = onCopy)
             BackupSheetOption("调用系统分享", R.drawable.ic_link, onClick = onShare)
-        }
-        Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) {
-            LiquidGlassButton(text = "取消", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            BackupSheetOption("导出训练 CSV（最近 90 天）", R.drawable.ic_chart, onClick = onExportCsv, modifier = Modifier.testTag("text-backup-export-csv"))
         }
     }
 }
@@ -1265,7 +1539,20 @@ private fun TextImportSheetContent(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("导入备份", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        // 标题行：标题 + 右上角 × 关闭（原底部整行「取消」文字按钮不再保留）。
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "导入备份",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            DialogCloseIcon(onClick = onCancel, modifier = Modifier.testTag("text-import-sheet-close"))
+        }
         Text(
             "导入前会先校验并预览；覆盖或合并都只在一个事务中提交。",
             style = MaterialTheme.typography.bodySmall,
@@ -1274,9 +1561,6 @@ private fun TextImportSheetContent(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             BackupSheetOption("从文件选择", R.drawable.ic_folder, primary = true, onClick = onPickFile)
             BackupSheetOption("粘贴剪贴板文本并校验", R.drawable.ic_doc, onClick = onPaste)
-        }
-        Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) {
-            LiquidGlassButton(text = "取消", onClick = onCancel, modifier = Modifier.fillMaxWidth())
         }
     }
 }

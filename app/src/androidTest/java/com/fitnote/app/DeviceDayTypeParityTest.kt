@@ -74,7 +74,7 @@ class DeviceDayTypeParityTest {
 
         backToMonth()
         compose.onNodeWithTag("calendar-day-$date").assertContentDescriptionContains("休息日", substring = true)
-        compose.onNodeWithText("全年").performClick()
+        compose.onNodeWithTag("calendar-year-entry").performClick()
         waitForTag("annual-overview")
         compose.onNodeWithTag("annual-month-$currentMonth")
             .assertContentDescriptionContains("休息 1 天", substring = true)
@@ -108,7 +108,7 @@ class DeviceDayTypeParityTest {
         backToMonth()
         compose.onNodeWithTag("calendar-day-$date")
             .assertContentDescriptionContains("力量和有氧训练", substring = true)
-        compose.onNodeWithText("全年").performClick()
+        compose.onNodeWithTag("calendar-year-entry").performClick()
         waitForTag("annual-overview")
         compose.onNodeWithTag("annual-month-$currentMonth")
             .assertContentDescriptionContains("力量 1 天，有氧 1 天，休息 0 天", substring = true)

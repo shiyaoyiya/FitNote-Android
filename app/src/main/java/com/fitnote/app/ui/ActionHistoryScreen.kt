@@ -2,6 +2,11 @@ package com.fitnote.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -19,7 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -45,6 +50,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -59,15 +67,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.ActionHistoryViewModel
+import com.fitnote.app.data.ActionEntity
 import com.fitnote.app.domain.ActionHistoryPoint
 import com.fitnote.app.domain.ActionHistoryRange
 import com.fitnote.app.domain.ActionHistoryRules
 import com.fitnote.app.domain.ActionHistorySession
 import com.fitnote.app.domain.ActionHistoryTrendMode
+import com.fitnote.app.domain.BodyweightMode
+import com.fitnote.app.domain.SetSide
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import com.fitnote.app.ui.components.LocalMotionEnabled
+import com.fitnote.app.ui.components.Motion
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import kotlinx.coroutines.delay
 import kotlin.math.min
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -97,6 +112,11 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val visible = history.take(visibleCount.coerceAtLeast(10))
     val hasMore = visible.size < history.size
+    val listOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    // 错峰入场只给「进入页面首帧就铺出来的那批卡片」：首次布局时闸门还是开的（这期间组合出来的卡片
+    // 各自在 remember 里记下 play=true），首帧布局完成后关闭；之后滚动、加载更多、切选择模式才组合的
+    // 卡片读到 false，直接以终态显示，不再重播。
+    val enterGate = remember(actionId) { FirstFrameEnterGate() }
 
     fun toggleSelection(date: String) {
         selectedDates = if (date in selectedDates) selectedDates - date else selectedDates + date
@@ -183,12 +203,14 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxSize().testTag("history-list"),
+                Modifier.fillMaxSize().testTag("history-list")
+                    .onGloballyPositioned { enterGate.close() },
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                overscrollEffect = listOverscrollEffect
             ) {
                 item(key = "trend") {
-                    ActionHistoryTrendPanel(action.name, history)
+                    ActionHistoryTrendPanel(action.name, history, actionBodyweightMode(action))
                 }
                 if (selectionMode) {
                     item(key = "selection") {
@@ -238,18 +260,22 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
                         }
                     }
                 }
-                items(visible, key = { it.date }) { session ->
-                    ActionHistoryRow(
-                        session = session,
-                        selecting = selectionMode,
-                        selected = session.date in selectedDates,
-                        onLongClick = {
-                            selectionMode = true
-                            if (session.date !in selectedDates) toggleSelection(session.date)
-                        },
-                        onClick = { if (selectionMode) toggleSelection(session.date) },
-                        onCheckedChange = { toggleSelection(session.date) }
-                    )
+                itemsIndexed(visible, key = { _, session -> session.date }) { index, session ->
+                    val playEnter = remember(session.date) { enterGate.takeForComposition() }
+                    HistoryCardEnter(play = playEnter, staggerIndex = index) {
+                        ActionHistoryRow(
+                            session = session,
+                            mode = actionBodyweightMode(action),
+                            selecting = selectionMode,
+                            selected = session.date in selectedDates,
+                            onLongClick = {
+                                selectionMode = true
+                                if (session.date !in selectedDates) toggleSelection(session.date)
+                            },
+                            onClick = { if (selectionMode) toggleSelection(session.date) },
+                            onCheckedChange = { toggleSelection(session.date) }
+                        )
+                    }
                 }
                 item(key = "pagination") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
@@ -274,10 +300,47 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
     }
 }
 
+/**
+ * 首帧入场闸门：不参与快照状态，只在首帧布局期间返回 true。
+ * 首帧布局完成（LazyColumn 的 onGloballyPositioned 回调）后关闭，之后组合出来的卡片不再播入场。
+ */
+private class FirstFrameEnterGate {
+    private var open = true
+    fun takeForComposition(): Boolean = open
+    fun close() { open = false }
+}
+
+/** 动作历史记录卡片入场：透明 0→1 + 从下方 16dp 上浮，220ms 阻尼弹簧（不回弹），按索引每 50ms 错开。 */
+@Composable
+private fun HistoryCardEnter(
+    play: Boolean,
+    staggerIndex: Int,
+    content: @Composable () -> Unit
+) {
+    val motion = LocalMotionEnabled.current
+    val animate = play && motion
+    val appear = remember { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (animate) {
+            if (staggerIndex > 0) delay(staggerIndex * Motion.HistoryCardStagger.toLong())
+            appear.animateTo(1f, Motion.springSnappy())
+        }
+    }
+    val liftPx = with(LocalDensity.current) { 16.dp.toPx() }
+    Box(
+        Modifier.graphicsLayer {
+            val p = appear.value
+            alpha = p.coerceIn(0f, 1f)
+            translationY = (1f - p) * liftPx
+        }
+    ) { content() }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActionHistoryRow(
     session: ActionHistorySession,
+    mode: BodyweightMode,
     selecting: Boolean,
     selected: Boolean,
     onLongClick: () -> Unit,
@@ -304,41 +367,99 @@ private fun ActionHistoryRow(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
-            DeltaBadge(session.deltaFromPreviousKg)
+            DeltaBadge(session, mode)
         }
         session.entries.forEachIndexed { index, entry ->
-            Text("第${index + 1}组：${entry.displayText}")
+            val number = entry.setNumber.takeIf { it > 0 } ?: (index + 1)
+            Row(
+                Modifier.fillMaxWidth().testTag("history-set-${session.date}-${entry.entryId}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("第${number}组")
+                entry.side?.let { side ->
+                    HistorySideBadge(side, Modifier.testTag("history-side-${session.date}-${entry.entryId}"))
+                }
+                Text("：${entry.displayText}")
+            }
+        }
+        // 容量口径跟随负重模式：自重只记次数，辅助看总次数/平均辅助，负重自重只算附加重量容量。
+        val summary = when (mode) {
+            BodyweightMode.EXTERNAL -> "总容量：${historyNumber(session.totalVolumeKg)} kg"
+            BodyweightMode.WEIGHTED -> "附加容量：${historyNumber(session.totalVolumeKg)} kg"
+            BodyweightMode.BODYWEIGHT -> "总次数：${session.totalReps} 次"
+            BodyweightMode.ASSISTED ->
+                "总次数：${session.totalReps} 次 · 平均辅助：${historyNumber(session.averageAssistKg)} kg"
         }
         Text(
-            "总容量：${historyNumber(session.totalVolumeKg)} kg",
+            summary,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("history-session-summary-${session.date}")
         )
     }
 }
 
+/** 单边休息记录的侧别胶囊：右侧强调色、左侧中性色，方便一眼区分左右。 */
 @Composable
-private fun DeltaBadge(delta: Double?) {
+private fun HistorySideBadge(side: SetSide, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val (background, content) = when (side) {
+        SetSide.RIGHT -> colors.primaryContainer to colors.onPrimaryContainer
+        SetSide.LEFT -> colors.surfaceVariant to colors.onSurfaceVariant
+    }
+    Text(
+        side.label,
+        modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(background)
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+        color = content,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold
+    )
+}
+
+@Composable
+private fun DeltaBadge(session: ActionHistorySession, mode: BodyweightMode) {
+    when (mode) {
+        BodyweightMode.EXTERNAL, BodyweightMode.WEIGHTED ->
+            DeltaText(session.deltaFromPreviousKg, "kg", lowerIsBetter = false)
+        BodyweightMode.BODYWEIGHT ->
+            DeltaText(session.deltaFromPreviousReps?.toDouble(), "次", lowerIsBetter = false)
+        BodyweightMode.ASSISTED ->
+            DeltaText(session.deltaFromPreviousAssistKg, "kg", lowerIsBetter = true)
+    }
+}
+
+@Composable
+private fun DeltaText(delta: Double?, unit: String, lowerIsBetter: Boolean) {
     if (delta == null) {
         Text("首次记录", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         return
     }
     val text = when {
-        delta > 0 -> "较上次 +${historyNumber(delta)} kg"
-        delta < 0 -> "较上次 ${historyNumber(delta)} kg"
+        delta > 0 -> "较上次 +${historyNumber(delta)} $unit"
+        delta < 0 -> "较上次 ${historyNumber(delta)} $unit"
         else -> "较上次 持平"
     }
+    val improved = if (lowerIsBetter) delta < 0 else delta > 0
+    val regressed = if (lowerIsBetter) delta > 0 else delta < 0
     val color = when {
-        delta > 0 -> MaterialTheme.colorScheme.primary
-        delta < 0 -> MaterialTheme.colorScheme.error
+        improved -> MaterialTheme.colorScheme.primary
+        regressed -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Text(text, color = color, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
 }
 
+private fun actionBodyweightMode(action: ActionEntity?): BodyweightMode =
+    action?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL
+
 @Composable
-private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHistorySession>) {
-    var mode by rememberSaveable { mutableStateOf(ActionHistoryTrendMode.VOLUME) }
+private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHistorySession>, actionMode: BodyweightMode) {
+    val availableModes = remember(actionMode) { ActionHistoryTrendMode.forBodyweightMode(actionMode) }
+    var mode by rememberSaveable(actionMode) { mutableStateOf(availableModes.first()) }
     var range by rememberSaveable { mutableStateOf(ActionHistoryRange.THREE_MONTHS) }
     var collapsed by rememberSaveable { mutableStateOf(false) }
     val today = LocalDate.now()
@@ -369,13 +490,18 @@ private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHist
         }
         if (!collapsed) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionHistoryTrendMode.entries.forEach { item ->
+                availableModes.forEach { item ->
                     FilterChip(
                         selected = mode == item,
                         onClick = { mode = item },
                         label = { Text(item.label) },
                         modifier = Modifier.testTag(
-                            if (item == ActionHistoryTrendMode.VOLUME) "history-mode-volume" else "history-mode-1rm"
+                            when (item) {
+                                ActionHistoryTrendMode.VOLUME -> "history-mode-volume"
+                                ActionHistoryTrendMode.ONE_RM -> "history-mode-1rm"
+                                ActionHistoryTrendMode.REPS -> "history-mode-reps"
+                                ActionHistoryTrendMode.ASSIST_VOLUME -> "history-mode-assist"
+                            }
                         )
                     )
                 }
@@ -399,9 +525,17 @@ private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHist
                     onSelect = { selectedDate = it.date }
                 )
                 selected?.let { point ->
-                    val valueLabel = if (mode == ActionHistoryTrendMode.VOLUME) "总容量" else "估算 1RM"
+                    val valueLabel = when (mode) {
+                        ActionHistoryTrendMode.VOLUME ->
+                            if (actionMode == BodyweightMode.WEIGHTED) "附加容量" else "总容量"
+                        ActionHistoryTrendMode.ONE_RM ->
+                            if (actionMode == BodyweightMode.WEIGHTED) "估算 1RM（附加）" else "估算 1RM"
+                        ActionHistoryTrendMode.REPS -> "总次数"
+                        ActionHistoryTrendMode.ASSIST_VOLUME -> "辅助量"
+                    }
+                    val recordLabel = if (mode.lowerIsBetter) "区间新低" else "区间新高"
                     Text(
-                        "${point.date} · $valueLabel ${historyNumber(point.valueKg)} kg${if (point.isPersonalRecord) " · 区间新高" else ""}",
+                        "${point.date} · $valueLabel ${historyNumber(point.valueKg)} ${mode.unit}${if (point.isPersonalRecord) " · $recordLabel" else ""}",
                         Modifier.testTag("history-point-value"),
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
@@ -412,6 +546,11 @@ private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHist
     }
 }
 
+/** 数据点弹入时允许的轻微过冲（约 1.1 倍），比线性出现更有“点”感，但不夸张。 */
+private val DotPopEasing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
+/** 数据点开始弹出的提前量（占折线横向跨度的比例）：线头快扫到时圆点就弹出，保证最后一个点也能弹完。 */
+private const val DOT_LEAD_FRACTION = 0.05f
+
 @Composable
 private fun ActionHistoryChart(
     points: List<ActionHistoryPoint>,
@@ -419,6 +558,18 @@ private fun ActionHistoryChart(
     onSelect: (ActionHistoryPoint) -> Unit
 ) {
     var canvasWidth by remember { mutableFloatStateOf(1f) }
+    val motion = LocalMotionEnabled.current
+    // 折线从左往右生长：0→1 线性墙钟进度（600ms 减速曲线在绘制时按点换算），读取放在 Canvas draw lambda 里逐帧只重绘。
+    val grow = remember { Animatable(if (motion) 0f else 1f) }
+    val pointsKey = remember(points) { points.map { it.date to it.valueKg } }
+    LaunchedEffect(pointsKey, motion) {
+        if (!motion) {
+            grow.snapTo(1f)
+            return@LaunchedEffect
+        }
+        grow.snapTo(0f)
+        grow.animateTo(1f, tween(Motion.HistoryLineGrow, easing = LinearEasing))
+    }
     val edge = with(LocalDensity.current) { 24.dp.toPx() }
     val line = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.outlineVariant
@@ -468,6 +619,10 @@ private fun ActionHistoryChart(
             if (points.size == 1) (left + right) / 2 else left + (right - left) * index / points.lastIndex
         fun yAt(value: Double): Float =
             bottom - ((value - low) / (high - low).coerceAtLeast(1e-9) * (bottom - top)).toFloat()
+        // 生长进度：raw 是 0→1 的线性墙钟，减速后得到线头当前位置 head（0..1）。
+        val raw = grow.value.coerceIn(0f, 1f)
+        val head = Motion.decelerate(raw)
+        val headX = left + (right - left) * head
         if (points.size > 1) {
             val path = Path().apply {
                 points.forEachIndexed { index, point ->
@@ -475,17 +630,40 @@ private fun ActionHistoryChart(
                     if (index == 0) moveTo(offset.x, offset.y) else lineTo(offset.x, offset.y)
                 }
             }
-            drawPath(path, line, style = Stroke(width = 3.dp.toPx()))
+            // 线头从左往右揭开：只画 headX 左侧的部分，线本身先画满、由裁切露出。
+            clipRect(left = 0f, top = 0f, right = headX.coerceAtMost(size.width), bottom = size.height) {
+                drawPath(path, line, style = Stroke(width = 3.dp.toPx()))
+            }
         }
         points.forEachIndexed { index, point ->
+            val xFraction = if (points.size == 1) 1f else index.toFloat() / points.lastIndex
+            // 圆点弹出进度：线头扫到该点前 DOT_LEAD_FRACTION 时起步；只有一个点时整体在 260ms 内直接弹出。
+            val pop = if (points.size <= 1) {
+                (raw * Motion.HistoryLineGrow / 260f).coerceIn(0f, 1f)
+            } else {
+                ((head - (xFraction - DOT_LEAD_FRACTION)) / DOT_LEAD_FRACTION).coerceIn(0f, 1f)
+            }
+            if (pop <= 0f) return@forEachIndexed
             val center = Offset(xAt(index), yAt(point.valueKg))
             val chosen = point.date == selectedDate
+            val popScale = DotPopEasing.transform(pop).coerceAtLeast(0f)
             if (chosen) {
+                // 选中竖线与选中点不参与弹入：线头到达后才一起出现，保持原尺寸。
                 drawLine(selectedColor, Offset(center.x, top), Offset(center.x, bottom), strokeWidth = 1.5f)
-            }
-            drawCircle(if (chosen) selectedColor else line, radius = if (chosen) 6.dp.toPx() else 4.dp.toPx(), center = center)
-            if (point.isPersonalRecord) {
-                drawCircle(Color(0xFFFFB300), radius = 8.dp.toPx(), center = center, style = Stroke(width = 2.dp.toPx()))
+                drawCircle(selectedColor, radius = 6.dp.toPx(), center = center)
+                if (point.isPersonalRecord) {
+                    drawCircle(Color(0xFFFFB300), radius = 8.dp.toPx(), center = center, style = Stroke(width = 2.dp.toPx()))
+                }
+            } else {
+                drawCircle(line, radius = 4.dp.toPx() * popScale, center = center)
+                if (point.isPersonalRecord) {
+                    drawCircle(
+                        Color(0xFFFFB300),
+                        radius = 8.dp.toPx() * popScale,
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
             }
         }
     }

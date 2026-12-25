@@ -85,14 +85,14 @@ class DeviceStatBaselineTest {
 
         replace("stat-baseline-low-chest", "9")
         replace("stat-baseline-high-chest", "3")
-        compose.onNodeWithTag("stat-baseline-save").performScrollTo().performClick()
+        compose.onNodeWithTag("stat-baseline-save").performClick()
         waitForText("stat-baseline-message", "胸部下限不能大于上限")
         runBlocking { assertNull(dao.statConfig()) }
         compose.onNodeWithTag("stat-baseline-status-chest").assertTextEquals("未知")
 
         replace("stat-baseline-low-chest", "1")
         replace("stat-baseline-high-chest", "3")
-        compose.onNodeWithTag("stat-baseline-save").performScrollTo().performClick()
+        compose.onNodeWithTag("stat-baseline-save").performClick()
         waitForText("stat-baseline-message", "固定基线已保存")
         waitForText("stat-baseline-status-chest", "正常")
         runBlocking {
@@ -124,7 +124,7 @@ class DeviceStatBaselineTest {
         waitForText("stat-baseline-status-chest", "正常")
 
         compose.onNodeWithTag("stat-baseline-adaptive").performScrollTo().performClick()
-        compose.onNodeWithTag("stat-baseline-save").performScrollTo().performClick()
+        compose.onNodeWithTag("stat-baseline-save").performClick()
         waitForText("stat-baseline-message", "基线已保存：优先自适应，历史不足时回退固定区间")
         waitForTag("stat-baseline-status-chest")
         compose.onNodeWithTag("stat-baseline-status-chest").assertTextEquals("正常")
@@ -148,6 +148,9 @@ class DeviceStatBaselineTest {
         compose.onNode(hasText("统计") and hasClickAction()).performClick()
         compose.waitForIdle()
         compose.onNode(hasText("部位状态") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        waitForTag("stat-baseline-settings-open")
+        compose.onNodeWithTag("stat-baseline-settings-open").performClick()
         compose.waitForIdle()
         waitForTag("stat-baseline-save")
     }

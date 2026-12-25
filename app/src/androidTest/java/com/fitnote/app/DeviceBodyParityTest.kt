@@ -85,6 +85,8 @@ class DeviceBodyParityTest {
         assertEquals(70.0, runBlocking { dao.weights().single().weightKg }, 0.0)
 
         val stored = runBlocking { dao.profile() }
+        compose.onNodeWithTag("body-profile-toggle").performScrollTo().performClick()
+        settle()
         compose.onNodeWithTag("body-weight").performScrollTo().performTextReplacement("5")
         compose.onNodeWithTag("body-save-profile").performScrollTo()
             .performSemanticsAction(SemanticsActions.OnClick)
@@ -119,7 +121,7 @@ class DeviceBodyParityTest {
         }
         settle()
         compose.onNodeWithTag("body-weight-readout").assertTextEquals(
-            "十字准星：${today.minusDays(13)} · 76 kg"
+            "${today.minusDays(13)} · 76 kg"
         )
 
         compose.onNodeWithTag("body-weight-chart").performTouchInput {
@@ -128,7 +130,7 @@ class DeviceBodyParityTest {
         }
         settle()
         compose.onNodeWithTag("body-weight-readout").assertTextEquals(
-            "十字准星：$today · 70 kg"
+            "$today · 70 kg"
         )
     }
 

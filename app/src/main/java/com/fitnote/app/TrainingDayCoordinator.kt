@@ -88,10 +88,17 @@ internal class TrainingDayCoordinator(
         actionId: String,
         type: SetType,
         inputStages: List<Pair<Int, Double>>,
-        editingId: String? = null
-    ) = entriesCoordinator.saveEntry(date, actionId, type, inputStages, editingId)
-    fun convertPlaceholder(id: String, type: SetType, inputStages: List<Pair<Int, Double>>) =
-        entriesCoordinator.convertPlaceholder(id, type, inputStages)
+        editingId: String? = null,
+        side: String? = null,
+        mode: String? = null
+    ) = entriesCoordinator.saveEntry(date, actionId, type, inputStages, editingId, side, mode)
+    fun convertPlaceholder(
+        id: String,
+        type: SetType,
+        inputStages: List<Pair<Int, Double>>,
+        side: String? = null,
+        mode: String? = null
+    ) = entriesCoordinator.convertPlaceholder(id, type, inputStages, side, mode)
     fun addPlaceholder(date: String, actionId: String) =
         entriesCoordinator.addPlaceholder(date, actionId)
     fun deleteEntry(id: String) = entriesCoordinator.deleteEntry(id)
@@ -99,7 +106,7 @@ internal class TrainingDayCoordinator(
         entriesCoordinator.saveDraft(date, templateId, scroll, weight, reps, actionId)
     fun clearDraft(date: String) = entriesCoordinator.clearDraft(date)
 
-    fun startRest(seconds: Int? = null) = sessions.startRest(seconds)
+    fun startRest(seconds: Int? = null, label: String? = null, date: String? = null) = sessions.startRest(seconds, label, date)
     fun stopRest() = sessions.stopRest()
     fun completeRest() = sessions.completeRest()
     fun adjustRest(deltaSeconds: Int) = sessions.adjustRest(deltaSeconds)

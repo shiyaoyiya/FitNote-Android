@@ -120,9 +120,12 @@ class DeviceAnnualOverviewTest {
         }
 
         compose.onNodeWithText("日历").performClick()
-        compose.onNodeWithText("全年").performClick()
+        compose.onNodeWithTag("calendar-year-entry").performClick()
         waitForText("annual-training-total", "全年共训练 3 天")
         compose.onNodeWithTag("annual-year-label").assertTextEquals("$year 年")
+        // 年页面是独立全屏页：不显示主顶栏（含「我的」头像）和底栏
+        compose.onNodeWithTag("header-me").assertDoesNotExist()
+        compose.onNodeWithText("模板").assertDoesNotExist()
         compose.onNodeWithText("力量 2 天 · 有氧 2 天 · 休息 1 天，其中 1 天同时有力量和氧").assertExists()
         compose.onNodeWithTag("annual-month-$month")
             .assertContentDescriptionContains("力量 2 天，有氧 2 天，休息 1 天", substring = true)
@@ -148,10 +151,14 @@ class DeviceAnnualOverviewTest {
         compose.onNodeWithTag("annual-overview").performTouchInput { swipeLeft() }
         waitForText("annual-training-total", "全年共训练 3 天")
         compose.onNodeWithTag("annual-year-label").assertTextEquals("$year 年")
+        // 年页面是独立全屏页：不显示主顶栏（含「我的」头像）和底栏
+        compose.onNodeWithTag("header-me").assertDoesNotExist()
+        compose.onNodeWithText("模板").assertDoesNotExist()
 
         compose.onNodeWithTag("annual-month-$month").performScrollTo().performClick()
-        compose.onNodeWithText("$year 年 $month 月").assertIsDisplayed()
-        compose.onNodeWithText("上月").assertIsDisplayed()
+        compose.onNodeWithTag("calendar-year-entry").assertTextEquals("$year")
+        compose.onNodeWithTag("calendar-day-$strengthDate").assertIsDisplayed()
+        compose.onNodeWithTag("header-me").assertExists()
     }
 
     private fun waitForText(tag: String, expected: String) {

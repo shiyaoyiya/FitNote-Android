@@ -37,12 +37,18 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
 
     val state = controller.state
 
-    fun start() {
-        if (started) return
-        started = true
+    /**
+     * 每次进入 / 切回模板广场时调用：首次正常加载，之后后台静默刷新第一页。
+     * 模板广场已无刷新按钮，靠这里替代手动刷新。
+     */
+    fun onSquareShown() {
         viewModelScope.launch {
-            controller.load()
-            controller.refreshFavorites()
+            if (!started) {
+                started = true
+                controller.load()
+            } else {
+                controller.silentRefresh()
+            }
         }
     }
 
@@ -64,20 +70,15 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
         if (serverChanged) {
             _sourceServer.value = targetServer
             controller.updateSource(targetServer, accessToken, userId)
-            if (started) viewModelScope.launch {
-                controller.load()
-                controller.refreshFavorites()
-            }
+            if (started) viewModelScope.launch { controller.load() }
         } else if (accountServerUrl == currentServer) {
             // The same server can gain/lose a session without refetching the public list.
             controller.updateSource(currentServer, accessToken, userId)
-            viewModelScope.launch { controller.refreshFavorites() }
         }
     }
 
     fun search(keyword: String) = viewModelScope.launch { controller.search(keyword) }
     fun selectTag(tagId: Long?) = viewModelScope.launch { controller.selectTag(tagId) }
-    fun selectSort(sort: SquareSort) = viewModelScope.launch { controller.selectSort(sort) }
     fun refresh() = viewModelScope.launch { controller.refresh() }
     fun loadMore() = viewModelScope.launch { controller.loadMore() }
     fun retryTags() = viewModelScope.launch { controller.retryTags() }
@@ -88,5 +89,4 @@ class TemplateSquareViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmImport() = viewModelScope.launch { controller.confirmImport() }
     fun cancelImport() = controller.cancelImport()
     fun clearImportMessage() = controller.clearImportMessage()
-    fun toggleCollection() = viewModelScope.launch { controller.toggleCollection() }
 }

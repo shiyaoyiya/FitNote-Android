@@ -37,7 +37,10 @@ class CategoryManagementUiTest {
         advance()
         compose.onNodeWithText("动作").performClick()
         advance()
-        compose.onNodeWithText("管理部位").performClick()
+        // 管理部位入口已收进部位选择器菜单底部。
+        compose.onNodeWithTag("action-category-dropdown").performClick()
+        advance()
+        compose.onNodeWithTag("action-manage-categories").performClick()
         advance()
         compose.onNodeWithText("管理身体部位").assertIsDisplayed()
 
@@ -102,7 +105,8 @@ class CategoryManagementUiTest {
         }
         advance()
         compose.onNodeWithTag("delete-category-$categoryId").assertDoesNotExist()
-        compose.onNodeWithText("完成").performClick()
+        // 弹层关闭按钮已统一为右上角 ×（原底部「完成」文字按钮）。
+        compose.onNodeWithTag("category-manager-close").performClick()
         advance()
         compose.onNodeWithText("动作库").assertIsDisplayed()
     }

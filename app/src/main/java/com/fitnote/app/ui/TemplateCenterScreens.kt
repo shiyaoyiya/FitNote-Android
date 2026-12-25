@@ -1,6 +1,7 @@
 package com.fitnote.app.ui
 
 import com.fitnote.app.R
+import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassOnGlass
@@ -9,15 +10,23 @@ import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalVisualEffects
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ShareSource
+import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.ResetScrollOnTabEnter
+import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.StaggerEnterItem
 import com.fitnote.app.ui.components.TopChrome
 import com.fitnote.app.ui.components.TopChromeFade
+import com.fitnote.app.ui.components.TopChromeState
 import com.fitnote.app.ui.components.chromeHeight
 import com.fitnote.app.ui.components.rememberTopChromeState
-import com.fitnote.app.ui.components.SwipeRevealDraggableCard
+import com.fitnote.app.ui.components.SwipeDragReorderColumn
 import com.fitnote.app.ui.components.fitGlassCardSurface
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.fitnote.app.ui.components.rememberDragReorderState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,6 +46,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +56,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -75,8 +89,10 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collect
 
-private val TEMPLATE_COLORS = listOf("#378BFF", "#18B68C", "#F59E42", "#E56388", "#8B6CE8", "#5CA8A8")
+/** 模板/分享封面统一的 6 色预设；模板颜色弹窗与发布/编辑分享弹窗共用。 */
+internal val TEMPLATE_COLORS = listOf("#378BFF", "#18B68C", "#F59E42", "#E56388", "#8B6CE8", "#5CA8A8")
 
 private fun uniqueNewTemplateName(templates: List<TemplateEntity>): String {
     val occupied = templates.filter { it.deletedAt == null }.mapTo(mutableSetOf()) { it.name.trim().lowercase() }
@@ -99,27 +115,45 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
     var exchangeOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
     val active = remember(templates) { templates.filter { it.deletedAt == null }.sortedBy { it.position } }
+    // 每个模板包含几个动作只统计一次：之前每张模板卡都在组合时对整张 templateActions 表 count 一遍（模板数×动作数）。
+    val localActionCounts = remember(templateActions) { templateActions.groupingBy { it.templateId }.eachCount() }
     LaunchedEffect(pendingExchange) {
         if (pendingExchange != null) exchangeOpen = false
     }
     // 两个子页共用同一块 backdrop：切换时不会出现“新的一帧 backdrop 还是空的”，
     // 顶栏的模糊渐变也因此不再闪一下。
     val sharedBackdrop = rememberLayerBackdrop()
+    // 顶栏高度状态必须按子页常驻在父级：如果跟随 if/else 每次重建，新子页第一帧 chromeHeight=0，
+    // 列表会按 padding=0 从屏幕最顶端铺满整屏闪一帧，等测量完才跳回正确位置。
+    val density = LocalDensity.current
+    val statusBarPx = WindowInsets.statusBars.getTop(density)
+    val localChromeState = rememberTopChromeState(
+        initialHeightPx = statusBarPx + with(density) { 104.dp.roundToPx() }
+    )
+    val squareChromeState = rememberTopChromeState(
+        // 顶部只剩全局标题栏 + 分段标签 + 一行（标签下拉 + 搜索框），比旧版 186dp 少了整行筛选行。
+        initialHeightPx = statusBarPx + with(density) { 149.dp.roundToPx() }
+    )
+    val planChromeState = rememberTopChromeState(
+        // 计划广场顶栏：全局标题栏 + 分段标签 + 单行（标签下拉 | 搜索框 | 我的分享），与模板广场同高。
+        initialHeightPx = statusBarPx + with(density) { 149.dp.roundToPx() }
+    )
     Box(Modifier.fillMaxSize()) {
         if (tab == 0) {
             LocalTemplatesPane(
                 vm = vm,
                 nav = nav,
                 active = active,
-                templateActions = templateActions,
+                actionCounts = localActionCounts,
                 onRequestDelete = { pendingDelete = it },
                 onExchangeOpen = { exchangeOpen = true },
                 onCreate = { nav.navigate("template/_new") },
                 onSelectTab = { tab = it },
                 header = header,
-                contentBackdrop = sharedBackdrop
+                contentBackdrop = sharedBackdrop,
+                chromeState = localChromeState
             )
-        } else {
+        } else if (tab == 1) {
             TemplateSquareRoute(
                 accountState = accountState,
                 onBack = {},
@@ -129,7 +163,20 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
                 selectedTab = tab,
                 onSelectTab = { tab = it },
                 header = header,
-                contentBackdrop = sharedBackdrop
+                contentBackdrop = sharedBackdrop,
+                chromeState = squareChromeState
+            )
+        } else {
+            com.fitnote.app.planshare.PlanSquareRoute(
+                accountState = accountState,
+                onManageSharing = { nav.navigate("plan-sharing") { launchSingleTop = true } },
+                onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                embedded = true,
+                selectedTab = tab,
+                onSelectTab = { tab = it },
+                header = header,
+                contentBackdrop = sharedBackdrop,
+                chromeState = planChromeState
             )
         }
     }
@@ -175,203 +222,122 @@ private fun LocalTemplatesPane(
     vm: FitNoteViewModel,
     nav: NavController,
     active: List<TemplateEntity>,
-    templateActions: List<TemplateActionEntity>,
+    actionCounts: Map<String, Int>,
     onRequestDelete: (TemplateEntity) -> Unit,
     onExchangeOpen: () -> Unit,
     onCreate: () -> Unit,
     onSelectTab: (Int) -> Unit,
     header: @Composable () -> Unit = {},
-    contentBackdrop: LayerBackdrop = rememberLayerBackdrop()
+    contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
+    chromeState: TopChromeState = rememberTopChromeState()
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val ambient = LocalSurfaceBackdrop.current
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
-    val chromeState = rememberTopChromeState()
     val headerHeight = chromeState.chromeHeight()
     val bottomInset = LocalBottomContentInset.current
+    // 首屏后台预组合分帧：第一帧只组合顶栏/背景壳，下一帧再挂列表（列表自身再分批铺卡片），
+    // 把原本单帧 30ms+ 的整页组合拆成每帧十几毫秒以内。正常进入页面时 pendingPrewarm=false，直接挂列表。
+    val prewarm = LocalTopTabPrewarmSignal.current
+    val pendingPrewarm = remember { prewarm.active }
+    var showList by remember { mutableStateOf(!pendingPrewarm) }
+    // 顶栏外壳拆三帧：0 无 → 1 TopChromeFade 渐变模糊 → 2 TopChrome + 分段切换 → 3 底部两个玻璃按钮。
+    // 三块一起组合仍有约 16ms 的单帧 UI 耗时；后台预组合时分帧组装，正常进入页面时直接为 3。
+    var chromeStage by remember { mutableIntStateOf(if (pendingPrewarm) 0 else 3) }
+    LaunchedEffect(pendingPrewarm) {
+        if (!pendingPrewarm) {
+            showList = true
+            chromeStage = 3
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        withFrameNanos { }
+        showList = true
+        // 等列表卡片分批铺完（LocalTemplateList 结束时把 active 置 false），再逐帧组合顶栏与玻璃按钮，
+        // 这样页面外壳、列表壳、卡片、渐变模糊、顶栏、底部按钮各占独立帧，预组合时不再出现长帧。
+        var frames = 0
+        while (prewarm.active && frames < 40) {
+            withFrameNanos { }
+            frames++
+        }
+        withFrameNanos { }
+        withFrameNanos { }
+        chromeStage = 1
+        withFrameNanos { }
+        withFrameNanos { }
+        chromeStage = 2
+        withFrameNanos { }
+        withFrameNanos { }
+        chromeStage = 3
+    }
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
-            LocalTemplateList(
-                vm = vm,
-                nav = nav,
-                active = active,
-                templateActions = templateActions,
-                onRequestDelete = onRequestDelete,
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = headerHeight + 16.dp,
-                    bottom = bottomInset + 84.dp
-                )
-            )
-        }
-        // Mirrored progressive blur: opaque near the top edge, crystal clear at the bottom so the
-        // template cards visibly scroll up underneath the transparent tab bar.
-        TopChromeFade(
-            state = chromeState,
-            backdrop = combined,
-            tintIntensity = if (dark) 0.72f else 0.55f,
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
-        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
-            TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
-                header()
-                GlassSegmentedTabs(
-                    options = listOf("本地模板", "模板广场"),
-                    selectedIndex = 0,
-                    onSelect = { if (it != 0) onSelectTab(it) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
-                )
-            }
-        }
-        // Transparent floating action row: only the two circular glass buttons are drawn; the list
-        // scrolls freely behind them.
-        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
-            Row(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = bottomInset + 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LiquidGlassIconButton(
-                    iconRes = R.drawable.ic_share,
-                    contentDescription = "导入 / 导出模板",
-                    onClick = onExchangeOpen,
-                    modifier = Modifier.testTag("template-exchange-open")
-                )
-                LiquidGlassIconButton(
-                    iconRes = R.drawable.ic_add,
-                    contentDescription = "新建模板",
-                    onClick = onCreate,
-                    tint = colors.primary,
-                    modifier = Modifier.testTag("create-template")
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun GlassSegmentedTabs(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    testTagPrefix: String = "template-tab",
-    barHeight: Dp = 44.dp
-) {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.5f
-    val density = LocalDensity.current
-    val selectedBlue = if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
-    val barSurface = if (dark) Color(0xFF121212).copy(alpha = 0.40f) else Color(0xFFFAFAFA).copy(alpha = 0.40f)
-    val pillSurface = if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.42f)
-    val capsuleShape = RoundedCornerShape(percent = 50)
-    val useGlass = LocalSurfaceBackdrop.current != null && !LocalVisualEffects.current.useOpaqueFallback
-    val pos = remember { Animatable(selectedIndex.toFloat()) }
-    LaunchedEffect(selectedIndex) {
-        pos.animateTo(
-            selectedIndex.toFloat(),
-            spring(dampingRatio = 0.72f, stiffness = 360f, visibilityThreshold = 0.001f)
-        )
-    }
-    BoxWithConstraints(
-        modifier
-            .height(barHeight)
-            .semantics { stateDescription = if (useGlass) "液态玻璃已启用" else "实体表面降级" }
-    ) {
-        val inset = 4.dp
-        val insetPx = with(density) { inset.roundToPx() }
-        val tabWidth = (maxWidth - inset * 2) / options.size
-        val tabWidthPx = with(density) { tabWidth.toPx() }
-        // Outer glass capsule bar (same recipe as the floating bottom tab bar).
-        Box(
-            Modifier
-                .matchParentSize()
-                .fitLiquidGlassSurface(
-                    shape = capsuleShape,
-                    blurRadius = 6.dp,
-                    refractionHeight = 22.dp,
-                    refractionAmount = 26.dp,
-                    depthEffect = true,
-                    chromaticAberration = true,
-                    surfaceColor = barSurface,
-                    shadowRadius = 16.dp,
-                    shadowOffsetY = 4.dp
-                )
-        )
-        // Sliding glass pill following the selected segment.
-        if (useGlass) {
-            Box(
-                Modifier
-                    .offset { IntOffset((tabWidthPx * pos.value).roundToInt() + insetPx, insetPx) }
-                    .width(tabWidth)
-                    .height(barHeight - inset * 2)
-                    .fitLiquidGlassSurface(
-                        shape = capsuleShape,
-                        blurRadius = 2.dp,
-                        refractionHeight = 12.dp,
-                        refractionAmount = 20.dp,
-                        depthEffect = true,
-                        chromaticAberration = true,
-                        surfaceColor = pillSurface,
-                        shadowRadius = 6.dp,
-                        shadowOffsetY = 1.5.dp,
-                        innerLight = if (dark) 0.20f else 0.60f
+            if (showList) {
+                LocalTemplateList(
+                    vm = vm,
+                    nav = nav,
+                    active = active,
+                    actionCounts = actionCounts,
+                    onRequestDelete = onRequestDelete,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = headerHeight + 16.dp,
+                        bottom = bottomInset + 84.dp
                     )
-            )
-        } else {
-            Box(
-                Modifier
-                    .offset { IntOffset((tabWidthPx * pos.value).roundToInt() + insetPx, insetPx) }
-                    .width(tabWidth)
-                    .height(barHeight - inset * 2)
-                    .clip(capsuleShape)
-                    .background(colors.primary)
+                )
+            }
+        }
+        if (chromeStage >= 1) {
+            // Mirrored progressive blur: opaque near the top edge, crystal clear at the bottom so the
+            // template cards visibly scroll up underneath the transparent tab bar.
+            TopChromeFade(
+                state = chromeState,
+                backdrop = combined,
+                tintIntensity = if (dark) 0.72f else 0.55f,
+                modifier = Modifier.align(Alignment.TopCenter)
             )
         }
-        Row(Modifier.matchParentSize().padding(inset), verticalAlignment = Alignment.CenterVertically) {
-            options.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
-                val labelScale by animateFloatAsState(
-                    targetValue = if (pressed) 0.90f else 1f,
-                    animationSpec = spring(dampingRatio = 0.5f, stiffness = 550f, visibilityThreshold = 0.001f),
-                    label = "segmentedTabPressScale"
-                )
-                Box(
+        if (chromeStage >= 2) {
+            CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+                TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
+                    header()
+                    GlassSegmentedTabs(
+                        options = listOf("本地模板", "模板广场", "计划广场"),
+                        selectedIndex = 0,
+                        onSelect = { if (it != 0) onSelectTab(it) },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+        if (chromeStage >= 3) {
+            // Transparent floating action row: only the two circular glass buttons are drawn; the list
+            // scrolls freely behind them.
+            CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+                Row(
                     Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { if (index != selectedIndex) onSelect(index) }
-                        )
-                        .testTag("$testTagPrefix-$index"),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = bottomInset + 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = label,
-                        color = if (selected) {
-                            if (useGlass) selectedBlue else colors.onPrimary
-                        } else {
-                            colors.onSurfaceVariant
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = labelScale
-                            scaleY = labelScale
-                        }
+                    LiquidGlassIconButton(
+                        iconRes = R.drawable.ic_share,
+                        contentDescription = "导入 / 导出模板",
+                        onClick = onExchangeOpen,
+                        modifier = Modifier.testTag("template-exchange-open")
+                    )
+                    LiquidGlassIconButton(
+                        iconRes = R.drawable.ic_add,
+                        contentDescription = "新建模板",
+                        onClick = onCreate,
+                        tint = colors.primary,
+                        modifier = Modifier.testTag("create-template")
                     )
                 }
             }
@@ -384,19 +350,53 @@ private fun LocalTemplateList(
     vm: FitNoteViewModel,
     nav: NavController,
     active: List<TemplateEntity>,
-    templateActions: List<TemplateActionEntity>,
+    actionCounts: Map<String, Int>,
     onRequestDelete: (TemplateEntity) -> Unit,
     contentPadding: PaddingValues
 ) {
     val density = LocalDensity.current
     val keys = remember(active) { active.map { it.id } }
-    val dragState = rememberDragReorderState(
-        keys = keys,
-        spacingPx = with(density) { 10.dp.toPx() },
-        fallbackItemHeightPx = with(density) { 72.dp.toPx() }
-    )
-    var revealedId by remember { mutableStateOf<String?>(null) }
+    // 首屏后台预组合时把卡片列表分帧铺开：首帧只组合前 1 张，后续每两帧补 2 张，
+    // 避免待机时一帧集中组合整页（实测曾出现 30ms+ 的待机长帧）。全部完成后信号置 false，之后行为不变。
+    val prewarm = LocalTopTabPrewarmSignal.current
+    val pendingPrewarm = remember { prewarm.active && keys.isNotEmpty() }
+    var prewarmCount by remember {
+        mutableIntStateOf(if (pendingPrewarm) 0 else Int.MAX_VALUE)
+    }
+    LaunchedEffect(pendingPrewarm, keys.size) {
+        if (!pendingPrewarm) {
+            prewarmCount = Int.MAX_VALUE
+            prewarm.active = false
+            return@LaunchedEffect
+        }
+        var count = prewarmCount
+        while (count < keys.size) {
+            withFrameNanos { }
+            withFrameNanos { }
+            count = minOf(keys.size, count + 1)
+            prewarmCount = count
+        }
+        prewarm.active = false
+    }
+    val listScroll = rememberScrollState()
+    ResetScrollOnTabEnter(listScroll)
+    val listOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    var viewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val byId = remember(active) { active.associateBy { it.id } }
+    // 本地模板列表错峰入场：与动作历史页相同的闸门，首批卡片布局后即关闭，拖拽排序/新增模板不重播；
+    // 顶部页常驻保活后，从其他顶部页切回本页时重新打开闸门并从 0 重播错峰入场。
+    val enterGate = remember { StaggerEnterGate() }
+    ReplayStaggerOnTabEnter(enterGate)
+    val hasActiveTemplates = active.isNotEmpty()
+    LaunchedEffect(enterGate, hasActiveTemplates) {
+        if (!hasActiveTemplates) return@LaunchedEffect
+        // 纪元变化在协程里观察，避免页面组合期读状态导致整页重组。
+        snapshotFlow { enterGate.epoch }.collect {
+            withFrameNanos { }
+            enterGate.close()
+        }
+    }
+    val indexById = remember(keys) { keys.withIndex().associate { (index, key) -> key to index } }
     if (active.isEmpty()) {
         Column(
             Modifier
@@ -409,43 +409,43 @@ private fun LocalTemplateList(
         }
         return
     }
-    // 用普通 Column（不是 LazyColumn）：长按拖起的卡片需要盖在相邻卡片之上，
-    // 而 LazyColumn 的每一项是独立子布局，zIndex 无法跨项生效，卡片会被下面的项压住。
+    // 普通 Column（不是 LazyColumn）+ 共享的拖动排序列：长按拖起的卡片始终在其它卡片之上，
+    // 可以一次连续跨越多张，松手后落位并持久化新顺序。
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .onGloballyPositioned { viewportCoords = it }
+            .verticalScroll(listScroll, overscrollEffect = listOverscrollEffect)
             .testTag("template-local-list")
             .padding(start = contentPadding.calculateStartPadding(LocalLayoutDirection.current))
-            .padding(end = contentPadding.calculateEndPadding(LocalLayoutDirection.current)),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(end = contentPadding.calculateEndPadding(LocalLayoutDirection.current))
     ) {
         Spacer(Modifier.height(contentPadding.calculateTopPadding()))
-        dragState.order.forEach { templateId ->
-            val template = byId[templateId] ?: return@forEach
-            val count = templateActions.count { it.templateId == template.id }
-            SwipeRevealDraggableCard(
-                id = templateId,
-                dragState = dragState,
-                revealed = revealedId == templateId,
-                onRevealChange = { open ->
-                    revealedId = if (open) templateId else if (revealedId == templateId) null else revealedId
-                },
-                onSwipeStart = { if (revealedId != null && revealedId != templateId) revealedId = null },
-                onDragStart = { revealedId = null },
-                onDeleteClick = {
-                    revealedId = null
-                    onRequestDelete(template)
-                },
-                onDragFinished = { order -> vm.reorderTemplates(order) },
-                cornerRadius = 18.dp,
-                actionLabel = "删除",
-                actionModifier = Modifier.testTag("template-card-delete-${template.id}"),
-                onClick = { nav.navigate("template/${android.net.Uri.encode(template.id)}") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("template-card-${template.id}")
-            ) {
+        SwipeDragReorderColumn(
+            keys = keys,
+            onDragFinished = { order -> vm.reorderTemplates(order) },
+            onDeleteClick = { templateId ->
+                byId[templateId]?.let(onRequestDelete)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            spacing = 10.dp,
+            cornerRadius = 18.dp,
+            actionWidth = 88.dp,
+            actionLabel = "删除",
+            fallbackItemHeight = 72.dp,
+            scrollState = listScroll,
+            viewportCoordinates = viewportCoords,
+            renderLimit = if (pendingPrewarm && prewarmCount < keys.size) prewarmCount else Int.MAX_VALUE,
+            itemModifier = { templateId ->
+                Modifier.fillMaxWidth().testTag("template-card-$templateId")
+            },
+            actionModifier = { templateId -> Modifier.testTag("template-card-delete-$templateId") },
+            onClick = { templateId -> nav.navigate("template/${android.net.Uri.encode(templateId)}") }
+        ) { templateId ->
+            val template = byId[templateId] ?: return@SwipeDragReorderColumn
+            val count = actionCounts[template.id] ?: 0
+            val playEnter = remember(enterGate, templateId) { enterGate.takeForComposition() }
+            StaggerEnterItem(play = playEnter, staggerIndex = indexById[templateId] ?: 0, enterGate = enterGate) {
                 TemplateListCard(template = template, actionCount = count)
             }
         }
@@ -507,19 +507,15 @@ private fun TemplateExchangeSheet(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "导入 / 导出模板",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                LiquidGlassButton(
-                    text = "关闭",
-                    onClick = onDismiss,
-                    compact = true,
-                    modifier = Modifier.testTag("close-template-exchange")
-                )
+                // 右上角 × 关闭（沿用原「关闭」按钮的 testTag）。
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("close-template-exchange"))
             }
             TemplateExchangeSection(vm, active, selected, onExported = onDismiss)
             if (deleted.isNotEmpty()) {
@@ -540,8 +536,13 @@ fun TemplatePickerSheetContent(
     templates: List<TemplateEntity>,
     templateActions: List<TemplateActionEntity>,
     onPick: (TemplateEntity) -> Unit,
-    onOpenSquare: () -> Unit
+    onOpenSquare: () -> Unit,
+    /** 带原始文字位置的回调：日历→训练页共享元素转场用，从被点的模板名那一行起飞。 */
+    onPickWithSource: ((TemplateEntity, ShareSource) -> Unit)? = null
 ) {
+    val density = LocalDensity.current
+    val nameFontPx = with(density) { MaterialTheme.typography.bodyLarge.fontSize.toPx() }
+    val nameSources = remember { mutableMapOf<String, ShareSource>() }
     Column(
         Modifier
             .fillMaxWidth()
@@ -570,7 +571,11 @@ fun TemplatePickerSheetContent(
                             .fillMaxWidth()
                             .clip(shape)
                             .background(colors.surfaceVariant.copy(alpha = .4f))
-                            .clickable { onPick(tpl) }
+                            .clickable {
+                                val source = nameSources[tpl.id]
+                                if (onPickWithSource != null && source != null) onPickWithSource(tpl, source)
+                                else onPick(tpl)
+                            }
                             .testTag("picker-template-${tpl.id}")
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -578,7 +583,18 @@ fun TemplatePickerSheetContent(
                         Box(Modifier.size(12.dp).background(colorFromHex(tpl.color), CircleShape))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(tpl.name, fontWeight = FontWeight.Bold)
+                            Text(
+                                tpl.name,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    nameSources[tpl.id] = ShareSource(
+                                        text = tpl.name,
+                                        bounds = coords.boundsInRoot(),
+                                        fontSizePx = nameFontPx,
+                                        color = colors.onSurface
+                                    )
+                                }
+                            )
                             Text("$count 个动作", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
                         Text("选择", color = colors.primary, fontWeight = FontWeight.Bold)
@@ -690,11 +706,9 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     }
 
     val linkKeys = links.map { it.first }
-    val dragState = rememberDragReorderState(
-        keys = linkKeys,
-        spacingPx = with(density) { 10.dp.toPx() },
-        fallbackItemHeightPx = with(density) { 72.dp.toPx() }
-    )
+    val detailScroll = rememberScrollState()
+    val detailOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    var detailViewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val contentBackdrop = rememberLayerBackdrop()
     val barBackdrop = if (ambientBackdrop != null) {
         rememberCombinedBackdrop(ambientBackdrop, contentBackdrop)
@@ -713,7 +727,8 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .onGloballyPositioned { detailViewport = it }
+                .verticalScroll(detailScroll, overscrollEffect = detailOverscrollEffect)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -726,48 +741,46 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                 if (links.isEmpty()) {
                     EmptyHint("还没有动作。点击下方“添加动作”从动作库选择。")
                 }
-                dragState.order.forEach { actionId ->
-                    val targetSets = links.firstOrNull { it.first == actionId }?.second ?: return@forEach
+                SwipeDragReorderColumn(
+                    keys = linkKeys,
+                    onDragFinished = { newOrder ->
+                        val byId = links.associateBy { it.first }
+                        val reordered = newOrder.mapNotNull { byId[it] }
+                        if (reordered.size == links.size && reordered != links.toList()) {
+                            links.clear()
+                            links.addAll(reordered)
+                            persist()
+                        }
+                    },
+                    onDeleteClick = { actionId ->
+                        if (links.size <= 1) {
+                            vm.reportMessage("模板至少保留一个动作")
+                        } else {
+                            links.removeAll { it.first == actionId }
+                            persist()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    spacing = 10.dp,
+                    cornerRadius = 24.dp,
+                    actionWidth = 88.dp,
+                    actionLabel = "移出",
+                    fallbackItemHeight = 72.dp,
+                    scrollState = detailScroll,
+                    viewportCoordinates = detailViewport,
+                    itemModifier = { actionId ->
+                        Modifier.fillMaxWidth().testTag("template-detail-action-$actionId")
+                    },
+                    actionModifier = { actionId -> Modifier.testTag("template-action-remove-$actionId") }
+                ) { actionId ->
+                    val targetSets = links.firstOrNull { it.first == actionId }?.second
+                        ?: return@SwipeDragReorderColumn
                     val action = actions.firstOrNull { it.id == actionId }
                     val actionName = action?.name ?: "归档动作"
                     val categoryText = action?.let { a ->
                         a.categoryName.ifBlank { a.categories.replace('|', '·') }.takeIf { it.isNotBlank() }
                     }
-                    SwipeRevealDraggableCard(
-                        id = actionId,
-                        dragState = dragState,
-                        revealed = revealedActionId == actionId,
-                        onRevealChange = { open ->
-                            revealedActionId = if (open) actionId else if (revealedActionId == actionId) null else revealedActionId
-                        },
-                        onSwipeStart = { if (revealedActionId != null && revealedActionId != actionId) revealedActionId = null },
-                        onDragStart = { revealedActionId = null },
-                        onDeleteClick = {
-                            revealedActionId = null
-                            if (links.size <= 1) {
-                                vm.reportMessage("模板至少保留一个动作")
-                            } else {
-                                links.removeAll { it.first == actionId }
-                                persist()
-                            }
-                        },
-                        onDragFinished = { newOrder ->
-                            val byId = links.associateBy { it.first }
-                            val reordered = newOrder.mapNotNull { byId[it] }
-                            if (reordered.size == links.size && reordered != links.toList()) {
-                                links.clear()
-                                links.addAll(reordered)
-                                persist()
-                            }
-                        },
-                        cornerRadius = 24.dp,
-                        actionLabel = "移出",
-                        actionModifier = Modifier.testTag("template-action-remove-$actionId"),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("template-detail-action-$actionId")
-                    ) {
-                        Panel(Modifier.fillMaxWidth()) {
+                    Panel(Modifier.fillMaxWidth()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -781,7 +794,12 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                                     Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { nav.navigate("action-history/${android.net.Uri.encode(actionId)}") }
+                                        // 关闭点击水波纹：长按拖起卡片时会被按下态画出一条矩形高亮长条，
+                                        // 看起来像卡片里多了一块底板；点击跳转本身保留。
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { nav.navigate("action-history/${android.net.Uri.encode(actionId)}") }
                                         .padding(vertical = 2.dp)
                                         .testTag("template-action-history-$actionId")
                                 ) {
@@ -834,7 +852,6 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                             }
                         }
                     }
-                }
                 Spacer(Modifier.height(96.dp))
             }
         }
@@ -984,7 +1001,20 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                 Modifier.fillMaxWidth().testTag("template-color-dialog").padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("模板颜色", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "模板颜色",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    // 右上角 × 关闭（沿用原底部「关闭」按钮的 testTag）。
+                    DialogCloseIcon(onClick = { colorOpen = false }, modifier = Modifier.testTag("template-color-close"))
+                }
                 Text(
                     "选择模板在列表与训练日中的标识色。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1023,11 +1053,6 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                         }
                     }
                 }
-                LiquidGlassButton(
-                    text = "关闭",
-                    onClick = { colorOpen = false },
-                    modifier = Modifier.fillMaxWidth().testTag("template-color-close")
-                )
             }
         }
     }
@@ -1077,9 +1102,14 @@ private fun AddActionSheetContent(
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 22.dp, bottom = 16.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text("添加动作", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onDismiss) { Text("完成") }
+            // 右上角 × 关闭弹层（原「完成」文字按钮）。
+            DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("add-action-sheet-close"))
         }
         OutlinedTextField(
             value = query,
@@ -1123,3 +1153,4 @@ private fun AddActionSheetContent(
         }
     }
 }
+

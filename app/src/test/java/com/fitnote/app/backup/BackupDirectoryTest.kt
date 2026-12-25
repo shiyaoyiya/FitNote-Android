@@ -40,6 +40,38 @@ class BackupDirectoryTest {
     }
 
     @Test
+    fun `delete removes the document and refreshes the scan result`() {
+        val access = FakeAccess()
+        access.add("keep", "keep.json", 200, syntheticBackup("2026-12-13"))
+        access.add("drop", "drop.json", 100, syntheticBackup("2026-12-12"))
+        val manager = BackupDirectoryManager(access)
+
+        manager.delete("content://tree/drop")
+
+        assertEquals(listOf("keep.json"), manager.scan("content://tree").files.map { it.name })
+        assertFalse(access.contents.containsKey("content://tree/drop"))
+    }
+
+    @Test
+    fun `snapshot lists metadata without reading and inspection cache is reused`() {
+        val access = FakeAccess()
+        access.add("cached", "cached.json", 200, syntheticBackup("2026-12-13"))
+        val manager = BackupDirectoryManager(access)
+
+        val snapshot = manager.snapshot("content://tree")
+        assertEquals(listOf("cached.json"), snapshot.documents.map { it.name })
+        assertTrue(manager.cachedInspections(snapshot.documents).isEmpty())
+
+        val inspected = manager.inspectAndCache(snapshot.documents.single())
+        assertTrue(inspected.valid)
+        // 清掉源内容，若再次扫描还去读文件就会失败；命中缓存则保持有效。
+        access.contents.clear()
+        val listing = manager.scan("content://tree")
+        assertEquals("cached.json", listing.files.single().name)
+        assertTrue(listing.files.single().valid)
+    }
+
+    @Test
     fun `oversized document is rejected without parsing or returning content`() {
         val access = FakeAccess()
         access.addBytes("huge", "huge.json", ByteArray(BackupDirectoryManager.MAX_BACKUP_BYTES + 1))
@@ -133,6 +165,52 @@ class BackupDirectoryTest {
         assertEquals(BackupDirectoryManager.TOO_LARGE, byBytes.message)
     }
 
+    @Test
+    fun `auto snapshot keeps only the newest auto files and never deletes manual backups`() {
+        val access = FakeAccess()
+        access.add("manual-1", "fitnote-backup-20260101-000000-000.json", 50, syntheticBackup())
+        access.add("manual-2", "old-manual.json", 40, syntheticBackup())
+        val manager = BackupDirectoryManager(access)
+        val json = syntheticBackup("2026-12-13")
+        val base = 1_800_000_000_000
+        var lastWritten = ""
+
+        repeat(12) { index ->
+            val (document, _) = manager.writeAutoSnapshot("content://tree", json, base + index * 1000L)
+            assertTrue(document.name.startsWith(AUTO_BACKUP_FILE_PREFIX))
+            lastWritten = document.name
+        }
+
+        val names = access.documents.map { it.name }
+        assertEquals(10, names.count { isAutoBackupFileName(it) })
+        assertTrue(names.contains("fitnote-backup-20260101-000000-000.json"))
+        assertTrue(names.contains("old-manual.json"))
+        assertTrue(names.contains(lastWritten))
+        val oldestAuto = "${AUTO_BACKUP_FILE_PREFIX}${java.time.format.DateTimeFormatter
+            .ofPattern("yyyyMMdd-HHmmss-SSS")
+            .withZone(java.time.ZoneId.systemDefault())
+            .format(java.time.Instant.ofEpochMilli(base))}.json"
+        assertTrue(names.none { it == oldestAuto })
+    }
+
+    @Test
+    fun `pruneAutoSnapshots ignores manual files even when they are older`() {
+        val access = FakeAccess()
+        access.add("manual-old", "fitnote-backup-20200101-000000-000.json", 1, syntheticBackup())
+        repeat(3) { index ->
+            access.add("auto-$index", "${AUTO_BACKUP_FILE_PREFIX}20260101-00000$index-000.json", 1, syntheticBackup())
+        }
+        val manager = BackupDirectoryManager(access)
+
+        val deleted = manager.pruneAutoSnapshots("content://tree", keep = 1)
+
+        assertEquals(2, deleted)
+        val names = access.documents.map { it.name }
+        assertTrue(names.contains("fitnote-backup-20200101-000000-000.json"))
+        assertEquals(1, names.count { isAutoBackupFileName(it) })
+        assertTrue(names.any { it == "${AUTO_BACKUP_FILE_PREFIX}20260101-000002-000.json" })
+    }
+
     private class FakeAccess : BackupFileAccess {
         val documents = mutableListOf<BackupDirectoryDocument>()
         val contents = mutableMapOf<String, ByteArray>()
@@ -175,6 +253,11 @@ class BackupDirectoryTest {
             documents += document
             contents[document.documentUri] = text.toByteArray()
             return document
+        }
+
+        override fun deleteDocument(documentUri: String) {
+            documents.removeAll { it.documentUri == documentUri }
+            contents.remove(documentUri)
         }
     }
 }

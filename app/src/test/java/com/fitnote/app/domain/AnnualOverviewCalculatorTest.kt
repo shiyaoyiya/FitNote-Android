@@ -5,6 +5,7 @@ import com.fitnote.app.data.DayEntity
 import com.fitnote.app.data.DayTemplateEntity
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
+import com.fitnote.app.data.TemplateEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -141,6 +142,79 @@ class AnnualOverviewCalculatorTest {
             overview.months.flatMap { it.cells }.filterNotNull()
                 .all { it.kind == AnnualDayKind.EMPTY }
         )
+    }
+
+    @Test
+    fun `days without saved template color fall back to library template color and defaults`() {
+        val overview = AnnualOverviewCalculator.calculate(
+            year = 2026,
+            days = listOf(
+                DayEntity("2026-02-01"),
+                DayEntity("2026-02-02"),
+                DayEntity("2026-02-05")
+            ),
+            dayTemplates = listOf(
+                DayTemplateEntity("legacy-lib", "2026-02-01", "背+后束+三头", ""),
+                DayTemplateEntity("legacy-default", "2026-02-02", "已删除模板", ""),
+                DayTemplateEntity(
+                    "legacy-aerobic", "2026-02-05", "户外跑", "",
+                    isAerobic = true, aerobicMinutes = 30.0
+                )
+            ),
+            entries = listOf(
+                entry("e1", "2026-02-01", "row", "legacy-lib"),
+                entry("e2", "2026-02-02", "row", "legacy-default")
+            ),
+            stages = listOf(
+                StageEntity("s1", "e1", 0, reps = 8, weightKg = 50.0),
+                StageEntity("s2", "e2", 0, reps = 8, weightKg = 50.0)
+            ),
+            actions = listOf(ActionEntity("row", "划船")),
+            templates = listOf(
+                TemplateEntity("t1", "背+后束+三头", "#eb261a"),
+                TemplateEntity("t2", "胸+中束+二头", "#93d5dc")
+            )
+        )
+
+        assertEquals("#eb261a", overview.day(LocalDate.parse("2026-02-01"))?.colorHex)
+        assertEquals("#93d5dc", overview.day(LocalDate.parse("2026-02-02"))?.colorHex)
+        assertEquals("#01847f", overview.day(LocalDate.parse("2026-02-05"))?.colorHex)
+    }
+
+    @Test
+    fun `a saved day custom color wins over template snapshot color`() {
+        val overview = AnnualOverviewCalculator.calculate(
+            year = 2026,
+            days = listOf(DayEntity("2026-02-03", color = "#445566")),
+            dayTemplates = listOf(DayTemplateEntity("snap", "2026-02-03", "胸", "")),
+            entries = listOf(entry("e3", "2026-02-03", "bench", "snap")),
+            stages = listOf(StageEntity("s3", "e3", 0, reps = 8, weightKg = 60.0)),
+            actions = listOf(ActionEntity("bench", "卧推")),
+            templates = listOf(TemplateEntity("t", "胸", "#eb261a"))
+        )
+
+        assertEquals("#445566", overview.day(LocalDate.parse("2026-02-03"))?.colorHex)
+    }
+
+    @Test
+    fun `optional real golden backup resolves every training day color`() {
+        val path = System.getenv("FITNOTE_REAL_BACKUP") ?: return
+        val parsed = com.fitnote.app.backup.BackupFormat.parse(java.io.File(path).readText())
+        val overview = AnnualOverviewCalculator.calculate(
+            year = 2026,
+            days = parsed.days,
+            dayTemplates = parsed.dayTemplates,
+            entries = parsed.entries,
+            stages = parsed.stages,
+            actions = parsed.actions,
+            templates = parsed.templates
+        )
+        val trainingDays = overview.months.flatMap { it.cells }.filterNotNull().filter { it.countsAsTraining }
+        assertTrue(trainingDays.isNotEmpty())
+        assertTrue(trainingDays.all { it.colorHex.isNotBlank() })
+        assertEquals("#eb261a", overview.day(LocalDate.parse("2026-06-13"))?.colorHex)
+        assertEquals("#93d5dc", overview.day(LocalDate.parse("2026-06-14"))?.colorHex)
+        assertEquals("#8076a3", overview.day(LocalDate.parse("2026-08-05"))?.colorHex)
     }
 
     private fun entry(

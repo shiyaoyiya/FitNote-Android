@@ -33,9 +33,14 @@ class AnalyticsTest {
         assertEquals(24, d13.reps)
     }
 
-    @Test fun `assisted unilateral capacity is negative and doubled`() {
-        val d10 = Analytics.dailyTraining(entries, stages, actions.map { if (it.id == "b") it.copy(bodyweightMode = "ASSISTED") else it }).first { it.date == "2026-12-10" }
-        assertEquals(-160.0, d10.volumeKg, 0.001)
+    @Test fun `assisted and bodyweight sets count sets and reps but contribute no kg volume`() {
+        val assisted = Analytics.dailyTraining(entries, stages, actions.map { if (it.id == "b") it.copy(bodyweightMode = "ASSISTED") else it })
+        val assistedDay = assisted.first { it.date == "2026-12-10" }
+        assertEquals(0.0, assistedDay.volumeKg, 0.001)
+        assertEquals(1, assistedDay.sets)
+        assertEquals(8, assistedDay.reps)
+        val bodyweight = Analytics.dailyTraining(entries, stages, actions.map { if (it.id == "b") it.copy(bodyweightMode = "BODYWEIGHT") else it })
+        assertEquals(0.0, bodyweight.first { it.date == "2026-12-10" }.volumeKg, 0.001)
     }
 
     @Test fun `strength best remains attached to a deleted action identity`() {

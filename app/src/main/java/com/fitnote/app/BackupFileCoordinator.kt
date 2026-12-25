@@ -5,10 +5,14 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
 import com.fitnote.app.backup.AndroidBackupFileAccess
+import com.fitnote.app.backup.AUTO_BACKUP_KEEP
+import com.fitnote.app.backup.AutoBackupStore
 import com.fitnote.app.backup.BACKUP_SHARE_CACHE_PATH
+import com.fitnote.app.backup.BackupDirectoryDocument
 import com.fitnote.app.backup.BackupDirectoryFile
 import com.fitnote.app.backup.BackupDirectoryManager
 import com.fitnote.app.backup.BackupDirectoryStore
+import com.fitnote.app.backup.LOCAL_BACKUP_PAGE_SIZE
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.ParsedBackup
 import com.fitnote.app.backup.PreparedBackup
@@ -27,10 +31,17 @@ import com.fitnote.app.trainingexport.trainingCsvFileName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -42,9 +53,23 @@ data class BackupDirectoryState(
     val displayName: String? = null,
     val files: List<BackupDirectoryFile> = emptyList(),
     val loading: Boolean = false,
+    /** 点击“加载更多”正在校验下一批文件。 */
+    val loadingMore: Boolean = false,
     val writable: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    /** 当前目录 JSON 总数（含尚未读取的旧备份）。 */
+    val totalCount: Int = 0,
+    /** 目录里还有未读取的旧备份可以“加载更多”。 */
+    val hasMore: Boolean = false
 )
+
+/** 自动备份写入本地所选目录的结果。 */
+sealed interface AutoLocalBackupResult {
+    data object NoDirectory : AutoLocalBackupResult
+    data object ReadOnly : AutoLocalBackupResult
+    data class Success(val documentName: String, val pruned: Int) : AutoLocalBackupResult
+    data class Failure(val message: String) : AutoLocalBackupResult
+}
 
 /**
  * Owns full/incremental files, backup directories, CSV and clipboard/share flows.
@@ -55,6 +80,7 @@ internal class BackupFileCoordinator(
     private val db: AppDatabase,
     private val gateway: BackupGateway,
     private val localBackups: LocalBackupUseCases,
+    private val autoBackupStore: AutoBackupStore,
     private val scope: CoroutineScope,
     private val reconcileSessions: suspend () -> Unit,
     private val notify: (String) -> Unit,
@@ -86,12 +112,234 @@ internal class BackupFileCoordinator(
             }
         }
 
+    private var directoryScanJob: Job? = null
+    /** 当前目录按最新优先排序后的全部文档元数据（只含 SAF 列出的文件名/大小/时间，不读内容）。 */
+    private var directoryDocuments: List<BackupDirectoryDocument> = emptyList()
+    private var directoryDocumentsTreeUri: String? = null
+
+    private fun cancelDirectoryScan() {
+        directoryScanJob?.cancel()
+        directoryScanJob = null
+    }
+
     fun restoreSavedDirectory() {
-        scope.launch(Dispatchers.IO) {
-            backupOperation {
-                backupDirectoryStore.readTreeUri()?.let(::scanBackupDirectoryNow)
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val treeUri = backupDirectoryStore.readTreeUri() ?: return@runCatching null
+                    val writable = backupDirectoryManager.hasWritePermission(treeUri)
+                    val displayName = runCatching { backupDirectoryManager.displayName(treeUri) }.getOrNull()
+                    Triple(treeUri, writable, displayName)
+                }.getOrNull()
+            } ?: return@launch
+            startDirectoryScan(
+                treeUri = saved.first,
+                writable = saved.second,
+                displayName = saved.third,
+                keepExistingFiles = false,
+                onSuccess = null,
+                onFailure = null
+            )
+        }
+    }
+
+    /**
+     * 先立即切到新目录的卡片状态，再后台列出目录：
+     * 只读取并校验最新一页（[LOCAL_BACKUP_PAGE_SIZE] 份），已校验过的文件直接用缓存秒出，
+     * 未缓存的备份最多 4 个并发读取+校验，每校验完一份就更新到列表里；
+     * 更早的备份等用户点击“加载更多”时再按批读取，避免目录文件多时一次性解析、组合全部列表行。
+     */
+    private fun startDirectoryScan(
+        treeUri: String,
+        writable: Boolean,
+        displayName: String?,
+        keepExistingFiles: Boolean,
+        onSuccess: ((BackupDirectoryState) -> Unit)?,
+        onFailure: ((Throwable) -> Unit)?
+    ) {
+        cancelDirectoryScan()
+        directoryDocuments = emptyList()
+        directoryDocumentsTreeUri = null
+        val previous = backupDirectory.value
+        val keepPrevious = keepExistingFiles && previous.treeUri == treeUri
+        backupDirectory.value = BackupDirectoryState(
+            treeUri = treeUri,
+            displayName = displayName
+                ?: if (previous.treeUri == treeUri && !previous.displayName.isNullOrBlank()) previous.displayName else "已选目录",
+            files = if (keepPrevious) previous.files else emptyList(),
+            loading = true,
+            loadingMore = false,
+            writable = writable,
+            error = null,
+            totalCount = if (keepPrevious) previous.totalCount else 0,
+            hasMore = false
+        )
+        directoryScanJob = scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val snapshot = backupDirectoryManager.sortedSnapshot(treeUri)
+                    directoryDocuments = snapshot.documents
+                    directoryDocumentsTreeUri = treeUri
+                    val firstPage = snapshot.documents.take(LOCAL_BACKUP_PAGE_SIZE)
+                    val total = snapshot.documents.size
+                    val hasMore = firstPage.size < total
+                    val cached = firstPage.mapNotNull(backupDirectoryManager::cachedInspection)
+                    val cachedUris = cached.mapTo(mutableSetOf()) { it.documentUri }
+                    backupDirectory.value = BackupDirectoryState(
+                        treeUri = treeUri,
+                        displayName = snapshot.displayName,
+                        files = backupDirectoryManager.sortFiles(cached),
+                        loading = true,
+                        loadingMore = false,
+                        writable = writable,
+                        error = null,
+                        totalCount = total,
+                        hasMore = hasMore
+                    )
+                    val missing = firstPage.filter { it.documentUri !in cachedUris }
+                    val inspected = if (missing.isEmpty()) emptyList() else coroutineScope {
+                        val gate = Semaphore(4)
+                        missing.map { document ->
+                            async(Dispatchers.IO) {
+                                gate.withPermit {
+                                    val file = backupDirectoryManager.inspectAndCache(document)
+                                    backupDirectory.update { state ->
+                                        if (state.treeUri != treeUri) return@update state
+                                        val merged = state.files.filterNot { it.documentUri == file.documentUri } + file
+                                        state.copy(files = backupDirectoryManager.sortFiles(merged))
+                                    }
+                                    file
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    BackupDirectoryState(
+                        treeUri = treeUri,
+                        displayName = snapshot.displayName,
+                        files = backupDirectoryManager.sortFiles(
+                            (cached + inspected).distinctBy { it.documentUri }
+                        ),
+                        loading = false,
+                        loadingMore = false,
+                        writable = writable,
+                        error = null,
+                        totalCount = total,
+                        hasMore = hasMore
+                    ).also { backupDirectory.value = it }
+                }
+            }
+            result.fold(
+                onSuccess = { state -> onSuccess?.invoke(state) },
+                onFailure = { error ->
+                    if (error is CancellationException) throw error
+                    backupDirectory.value = backupDirectory.value.copy(
+                        treeUri = treeUri,
+                        loading = false,
+                        loadingMore = false,
+                        error = error.message ?: "无法读取目录"
+                    )
+                    onFailure?.invoke(error)
+                }
+            )
+        }
+    }
+
+    /** 本地备份“加载更多”：从目录元数据里取下一批 [LOCAL_BACKUP_PAGE_SIZE] 份，只读取并校验这一批。 */
+    fun loadMoreDirectory() {
+        val state = backupDirectory.value
+        val treeUri = state.treeUri ?: return
+        if (state.loading || state.loadingMore || !state.hasMore) return
+        val documents = directoryDocuments
+        if (directoryDocumentsTreeUri != treeUri || documents.isEmpty()) {
+            // 目录文档列表不在内存（例如进程重建后）：重新从第一页扫描
+            startDirectoryScan(
+                treeUri = treeUri,
+                writable = runCatching { backupDirectoryManager.hasWritePermission(treeUri) }.getOrDefault(state.writable),
+                displayName = state.displayName,
+                keepExistingFiles = true,
+                onSuccess = null,
+                onFailure = null
+            )
+            return
+        }
+        val nextPage = documents.drop(state.files.size).take(LOCAL_BACKUP_PAGE_SIZE)
+        if (nextPage.isEmpty()) {
+            backupDirectory.update { it.copy(hasMore = false) }
+            return
+        }
+        backupDirectory.update { current ->
+            if (current.treeUri != treeUri) current else current.copy(loadingMore = true, error = null)
+        }
+        directoryScanJob = scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val cached = nextPage.mapNotNull(backupDirectoryManager::cachedInspection)
+                    val cachedUris = cached.mapTo(mutableSetOf()) { it.documentUri }
+                    val missing = nextPage.filter { it.documentUri !in cachedUris }
+                    val inspected = if (missing.isEmpty()) emptyList() else coroutineScope {
+                        val gate = Semaphore(4)
+                        missing.map { document ->
+                            async(Dispatchers.IO) {
+                                gate.withPermit {
+                                    val file = backupDirectoryManager.inspectAndCache(document)
+                                    backupDirectory.update { state ->
+                                        if (state.treeUri != treeUri) return@update state
+                                        val merged = state.files.filterNot { it.documentUri == file.documentUri } + file
+                                        state.copy(files = backupDirectoryManager.sortFiles(merged))
+                                    }
+                                    file
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    val merged = backupDirectoryManager.sortFiles(
+                        (backupDirectory.value.files + cached + inspected).distinctBy { it.documentUri }
+                    )
+                    val total = directoryDocuments.size
+                    backupDirectory.update { current ->
+                        if (current.treeUri != treeUri) return@update current
+                        current.copy(
+                            files = merged,
+                            loading = false,
+                            loadingMore = false,
+                            error = null,
+                            totalCount = total,
+                            hasMore = merged.size < total
+                        )
+                    }
+                }
+            }
+            result.onFailure { error ->
+                if (error is CancellationException) throw error
+                backupDirectory.update { current ->
+                    if (current.treeUri != treeUri) current
+                    else current.copy(
+                        loadingMore = false,
+                        error = current.error ?: error.message ?: "无法读取目录"
+                    )
+                }
             }
         }
+    }
+
+    /** 写完/删完文件后同步刷新第一页（不读取更早的旧备份，保持列表为最新一页 + 加载更多）。 */
+    private fun freshFirstPageState(treeUri: String, writable: Boolean): BackupDirectoryState {
+        val snapshot = backupDirectoryManager.sortedSnapshot(treeUri)
+        directoryDocuments = snapshot.documents
+        directoryDocumentsTreeUri = treeUri
+        val firstPage = snapshot.documents.take(LOCAL_BACKUP_PAGE_SIZE)
+        val files = firstPage.map(backupDirectoryManager::inspectAndCache)
+        return BackupDirectoryState(
+            treeUri = treeUri,
+            displayName = snapshot.displayName,
+            files = backupDirectoryManager.sortFiles(files),
+            loading = false,
+            loadingMore = false,
+            writable = writable,
+            error = null,
+            totalCount = snapshot.documents.size,
+            hasMore = snapshot.documents.size > firstPage.size
+        )
     }
 
     fun importPreview(uri: Uri) = scope.launch {
@@ -155,29 +403,37 @@ internal class BackupFileCoordinator(
     }
 
     fun selectBackupDirectory(uri: Uri) = scope.launch {
-        val result = withContext(Dispatchers.IO) {
-            backupOperation {
-                val treeUri = uri.toString()
+        val treeUri = uri.toString()
+        val prepared = withContext(Dispatchers.IO) {
+            runCatching {
                 val writable = backupDirectoryManager.persistTreePermission(treeUri)
-                val listing = backupDirectoryManager.scan(treeUri)
                 backupDirectoryStore.writeTreeUri(treeUri)
-                BackupDirectoryState(
-                    treeUri = treeUri,
-                    displayName = listing.displayName,
-                    files = listing.files,
-                    writable = writable,
-                    error = null
-                ).also { backupDirectory.value = it }
+                val displayName = runCatching { backupDirectoryManager.displayName(treeUri) }.getOrNull()
+                writable to displayName
             }
         }
-        result.fold(
-            onSuccess = { state ->
-                notify(
-                    "已选择备份目录：${state.displayName ?: "已选目录"}，" +
-                        "识别 ${state.files.count { it.valid }} 份有效备份"
+        prepared.fold(
+            onFailure = { notify("无法使用所选备份目录：${it.message ?: "权限或存储错误"}") },
+            onSuccess = { (writable, displayName) ->
+                startDirectoryScan(
+                    treeUri = treeUri,
+                    writable = writable,
+                    displayName = displayName,
+                    keepExistingFiles = false,
+                    onSuccess = { state ->
+                        notify(
+                            if (state.hasMore) {
+                                "已选择备份目录：${state.displayName ?: "已选目录"}，共 ${state.totalCount} 份文件，" +
+                                    "已列出最新 ${state.files.size} 份"
+                            } else {
+                                "已选择备份目录：${state.displayName ?: "已选目录"}，" +
+                                    "识别 ${state.files.count { it.valid }} 份有效备份"
+                            }
+                        )
+                    },
+                    onFailure = { notify("无法使用所选备份目录：${it.message ?: "权限或存储错误"}") }
                 )
-            },
-            onFailure = { notify("无法使用所选备份目录：${it.message ?: "权限或存储错误"}") }
+            }
         )
     }
 
@@ -187,44 +443,27 @@ internal class BackupFileCoordinator(
             notify("请先选择备份目录")
             return
         }
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                backupOperation { scanBackupDirectoryNow(treeUri) }
-            }
-            result.fold(
-                onSuccess = {
-                    val state = backupDirectory.value
-                    state.error?.let { notify("扫描备份目录失败：$it") }
-                        ?: notify("已重新扫描：识别 ${state.files.count { it.valid }} 份有效备份")
-                },
-                onFailure = { notify("扫描备份目录失败：${it.message ?: "无法读取目录"}") }
-            )
-        }
-    }
-
-    private fun scanBackupDirectoryNow(treeUri: String) {
-        backupDirectory.value = backupDirectory.value.copy(treeUri = treeUri, loading = true, error = null)
-        runCatching { backupDirectoryManager.scan(treeUri) }.fold(
-            onSuccess = { listing ->
-                backupDirectory.value = BackupDirectoryState(
-                    treeUri = treeUri,
-                    displayName = listing.displayName,
-                    files = listing.files,
-                    writable = backupDirectoryManager.hasWritePermission(treeUri)
+        val current = backupDirectory.value
+        startDirectoryScan(
+            treeUri = treeUri,
+            writable = runCatching { backupDirectoryManager.hasWritePermission(treeUri) }.getOrDefault(current.writable),
+            displayName = current.displayName,
+            keepExistingFiles = true,
+            onSuccess = { state ->
+                notify(
+                    if (state.hasMore) {
+                        "已重新扫描：共 ${state.totalCount} 份文件，已列出最新 ${state.files.size} 份"
+                    } else {
+                        "已重新扫描：识别 ${state.files.count { it.valid }} 份有效备份"
+                    }
                 )
             },
-            onFailure = { error ->
-                backupDirectory.value = backupDirectory.value.copy(
-                    treeUri = treeUri,
-                    loading = false,
-                    writable = backupDirectoryManager.hasWritePermission(treeUri),
-                    error = error.message ?: "无法读取目录"
-                )
-            }
+            onFailure = { notify("扫描备份目录失败：${it.message ?: "无法读取目录"}") }
         )
     }
 
     fun deleteLocalBackup(documentUri: String) = scope.launch {
+        cancelDirectoryScan()
         val treeUri = backupDirectory.value.treeUri
         if (treeUri == null) {
             notify("请先选择备份目录")
@@ -238,13 +477,7 @@ internal class BackupFileCoordinator(
                 val target = backupDirectory.value.files.firstOrNull { it.documentUri == documentUri }
                     ?: error("该文件已不在当前备份列表中，请先刷新")
                 backupDirectoryManager.delete(target.documentUri)
-                val listing = backupDirectoryManager.scan(treeUri)
-                backupDirectory.value = BackupDirectoryState(
-                    treeUri = treeUri,
-                    displayName = listing.displayName,
-                    files = listing.files,
-                    writable = true
-                )
+                backupDirectory.value = freshFirstPageState(treeUri, writable = true)
                 target.name
             }
         }
@@ -255,6 +488,7 @@ internal class BackupFileCoordinator(
     }
 
     fun saveBackupToDirectory() = scope.launch {
+        cancelDirectoryScan()
         val treeUri = backupDirectory.value.treeUri
         if (treeUri == null) {
             notify("请先选择备份目录")
@@ -278,18 +512,20 @@ internal class BackupFileCoordinator(
                     )
                     localBackupProgress.value = 0.82f
                     localBackups.recordSuccessfulBackup(prepared)
+                    // 手动保存到目录成功：计入“今天本地已备份”，当天的自动备份会跳过本地通道。
+                    autoBackupStore.markLocalSuccess(
+                        LocalDate.now().toString(),
+                        System.currentTimeMillis(),
+                        manual = true
+                    )
                     localBackupProgress.value = 0.92f
-                    val refresh = runCatching { backupDirectoryManager.scan(treeUri) }
-                    refresh.onSuccess { listing ->
-                        backupDirectory.value = BackupDirectoryState(
-                            treeUri = treeUri,
-                            displayName = listing.displayName,
-                            files = listing.files,
-                            writable = true
-                        )
+                    val refresh = runCatching { freshFirstPageState(treeUri, writable = true) }
+                    refresh.onSuccess { state ->
+                        backupDirectory.value = state
                     }.onFailure { error ->
                         backupDirectory.value = backupDirectory.value.copy(
                             loading = false,
+                            loadingMore = false,
                             error = error.message ?: "无法重新读取目录"
                         )
                     }
@@ -312,6 +548,44 @@ internal class BackupFileCoordinator(
                 notify("保存备份失败，本地训练数据未改变：${it.message ?: "写入错误"}")
             }
         )
+    }
+
+    /**
+     * 自动备份写入所选目录：使用独立文件名前缀，写成功后只清理超出 10 份的最旧自动文件
+     * （手动保存的文件不会被自动删除），并刷新目录列表。不弹提示。
+     */
+    suspend fun writeAutoBackupSnapshot(json: String, nowMillis: Long): AutoLocalBackupResult {
+        cancelDirectoryScan()
+        val state = backupDirectory.value
+        val treeUri = state.treeUri ?: return AutoLocalBackupResult.NoDirectory
+        val writable = runCatching { backupDirectoryManager.hasWritePermission(treeUri) }
+            .getOrDefault(state.writable)
+        if (!writable) return AutoLocalBackupResult.ReadOnly
+        val result = withContext(Dispatchers.IO) {
+            backupOperation {
+                if (!backupDirectoryManager.hasWritePermission(treeUri)) {
+                    return@backupOperation AutoLocalBackupResult.ReadOnly
+                }
+                val (document, pruned) = backupDirectoryManager.writeAutoSnapshot(
+                    treeUri,
+                    json,
+                    nowMillis,
+                    AUTO_BACKUP_KEEP
+                )
+                val refresh = runCatching { freshFirstPageState(treeUri, writable = true) }
+                refresh.onSuccess { state ->
+                    backupDirectory.value = state
+                }.onFailure { error ->
+                    backupDirectory.value = backupDirectory.value.copy(
+                        loading = false,
+                        loadingMore = false,
+                        error = error.message ?: "无法重新读取目录"
+                    )
+                }
+                AutoLocalBackupResult.Success(document.name, pruned)
+            }
+        }
+        return result.getOrElse { AutoLocalBackupResult.Failure(it.message ?: "写入错误") }
     }
 
     fun cancelImport() {

@@ -4,6 +4,42 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object FitNoteMigrations {
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS plan_import_backups (" +
+                    "id INTEGER NOT NULL PRIMARY KEY, " +
+                    "planJson TEXT NOT NULL, " +
+                    "slotsJson TEXT NOT NULL, " +
+                    "createdAt INTEGER NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS plan_share_imports (" +
+                    "id TEXT NOT NULL PRIMARY KEY, " +
+                    "serverUrl TEXT NOT NULL, " +
+                    "remotePlanId INTEGER NOT NULL, " +
+                    "importedAt INTEGER NOT NULL, " +
+                    "localTemplateIds TEXT NOT NULL)"
+            )
+        }
+    }
+
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN showQuickWeightEntry INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN side TEXT")
+            db.execSQL("ALTER TABLE entries ADD COLUMN mode TEXT")
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN sideRestEnabled INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN sideRestSeconds INTEGER NOT NULL DEFAULT 60")
+            db.execSQL("ALTER TABLE training_preferences ADD COLUMN timerSound TEXT NOT NULL DEFAULT 'CHIME'")
+        }
+    }
+
     val MIGRATION_3_4 = object : Migration(3, 4) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE training_preferences ADD COLUMN autoStartRest INTEGER NOT NULL DEFAULT 1")
