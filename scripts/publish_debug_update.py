@@ -41,7 +41,7 @@ ADB = r"D:\SDK\platform-tools\adb.exe"
 PHONE = "46edb721"
 DEBUG_PKG = "com.fitnote.app.debug"
 PERF_PKG = "com.fitnote.app.perf"
-PUBLIC_BASE = "http://47.106.64.79:5303/fitnote"
+PUBLIC_BASE = "http://47.106.64.79:814/fitnote"
 REMOTE_DIR = "/opt/fitnote/update"
 DEFAULT_NOTES = "调试包在线更新：1. 悬浮窗玻璃更通透，基础样式间距减半 2. debug 包支持检查更新（同版本可更新） 3. 下载后校验 sha256 与包名"
 

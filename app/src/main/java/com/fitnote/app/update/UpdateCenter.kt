@@ -131,7 +131,7 @@ class UpdateApi {
  */
 object UpdateCenter {
     /** Static manifest on the official FitNote server (fixed; never follows the user-editable account server). */
-    const val MANIFEST_URL = "http://47.106.64.79:5303/fitnote/update.json"
+    const val MANIFEST_URL = "http://47.106.64.79:814/fitnote/update.json"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = UpdateApi()

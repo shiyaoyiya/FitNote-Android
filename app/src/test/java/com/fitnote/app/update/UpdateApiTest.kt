@@ -15,7 +15,7 @@ class UpdateApiTest {
             {
               "versionCode": 4,
               "versionName": "1.1.1",
-              "apkUrl": "http://47.106.64.79:5303/fitnote/fitnote-1.1.1.apk",
+              "apkUrl": "http://47.106.64.79:814/fitnote/fitnote-1.1.1.apk",
               "sizeBytes": 12845056,
               "sha256": "ABCDEF0123",
               "force": false,
@@ -28,7 +28,7 @@ class UpdateApiTest {
         val manifest = (result as ApiResult.Success).value
         assertEquals(4, manifest.versionCode)
         assertEquals("1.1.1", manifest.versionName)
-        assertEquals("http://47.106.64.79:5303/fitnote/fitnote-1.1.1.apk", manifest.apkUrl)
+        assertEquals("http://47.106.64.79:814/fitnote/fitnote-1.1.1.apk", manifest.apkUrl)
         assertEquals(12845056L, manifest.sizeBytes)
         assertEquals("abcdef0123", manifest.sha256)
         assertEquals(2, manifest.minVersionCode)

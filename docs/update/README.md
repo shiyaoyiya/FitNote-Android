@@ -3,7 +3,7 @@
 FitNote 正式版启动时会静默请求一份写死在客户端里的静态清单：
 
 ```
-http://47.106.64.79:5303/fitnote/update.json
+http://47.106.64.79:814/fitnote/update.json
 ```
 
 这份地址**不跟随**「账号与连接」里可改的服务器，只认你的官方服务器。
@@ -45,7 +45,7 @@ http://47.106.64.79:5303/fitnote/update.json
    {
      "versionCode": 4,
      "versionName": "1.1.1",
-     "apkUrl": "http://47.106.64.79:5303/fitnote/fitnote-1.1.1.apk",
+     "apkUrl": "http://47.106.64.79:814/fitnote/fitnote-1.1.1.apk",
      "sizeBytes": 12845056,
      "sha256": "小写十六进制",
      "force": false,
@@ -54,7 +54,7 @@ http://47.106.64.79:5303/fitnote/update.json
    }
    ```
    - `apkUrl` 必须是**绝对地址**（`http://` 或 `https://`）。
-   - `sha256` **必填**；建议顺便用 `curl http://47.106.64.79:5303/fitnote/fitnote-1.1.1.apk | sha256sum` 核对服务器上的文件与你本地算的一致。
+   - `sha256` **必填**；建议顺便用 `curl http://47.106.64.79:814/fitnote/fitnote-1.1.1.apk | sha256sum` 核对服务器上的文件与你本地算的一致。
    - `notes` 支持 `\n` 换行，弹窗里会滚动显示。
    - `sizeBytes` 可选；不填时进度按响应头 Content-Length 计算，都没有就显示循环进度。
    - 只想小版本提示：`force: false`、`minVersionCode` 留 `1`。想强制：`force: true`，或 `minVersionCode` 设为"低于它就强制更新"的 versionCode（比如 `3` 表示 versionCode < 3 的旧版必须升级）。
@@ -96,7 +96,7 @@ http://47.106.64.79:5303/fitnote/update.json
    {
      "versionCode": 3,
      "versionName": "1.1.0",
-     "apkUrl": "http://47.106.64.79:5303/fitnote/fitnote-debug-1.1.0.apk",
+     "apkUrl": "http://47.106.64.79:814/fitnote/fitnote-debug-1.1.0.apk",
      "sizeBytes": 9600000,
      "sha256": "调试包的 sha256",
      "force": false,
@@ -121,13 +121,13 @@ http://47.106.64.79:5303/fitnote/update.json
 1. `gradlew :app:assembleDebug` 重新打 debug 包
 2. 把 `app-debug.apk` 上传到服务器 `/opt/fitnote/update/fitnote-debug-<versionName>.apk`
 3. 用 APK 实际的 `versionCode / versionName / sizeBytes / sha256` 生成 `update.json` 并上传到 `/opt/fitnote/update/update.json`
-4. 在服务器 `sha256sum` 核对一致，再从公网回读 `http://47.106.64.79:5303/fitnote/update.json` 和 APK 验证 200 与校验值
+4. 在服务器 `sha256sum` 核对一致，再从公网回读 `http://47.106.64.79:814/fitnote/update.json` 和 APK 验证 200 与校验值
 5. 真机 `46edb721` 连着就顺手 `adb install -r`；没连着会跳过并提示
 6. 安装成功后自动执行 `cmd package compile -m speed -f com.fitnote.app.debug` 做全量 AOT，并用 `pm art dump` 回读确认 `status=speed`（侧载新包默认是 `verify`，不编译会全走解释/JIT）
 
 常用参数：`--bump`（先自动把 `versionCode` +1、`versionName` 末段 +1，再构建上传，**改完代码发布时默认带这个**）、`--skip-build`（只重新上传当前 APK）、`--no-adb`、`--force`、`--min-version-code N`、`--notes "更新说明"`。带 `--bump` 后手机「检查更新」会明确显示“发现新版本 v1.1.x”，安装后版本号也对得上。
 
-服务器侧布局（已配置好）：nginx 5303 站点新增 `location /fitnote/ { alias /opt/fitnote/update/; add_header Cache-Control "no-cache" always; }`，文件放在 `/opt/fitnote/update/`，公网地址 `http://47.106.64.79:5303/fitnote/...`。SSH 凭据沿用 `D:\家政系统\.deploy_credentials.json`（或用环境变量 `FITNOTE_SSH_PW` 覆盖）。
+服务器侧布局（已配置好）：nginx 814 站点新增 `location /fitnote/ { alias /opt/fitnote/update/; add_header Cache-Control "no-cache" always; }`，文件放在 `/opt/fitnote/update/`，公网地址 `http://47.106.64.79:814/fitnote/...`。SSH 凭据沿用 `D:\家政系统\.deploy_credentials.json`（或用环境变量 `FITNOTE_SSH_PW` 覆盖）。
 
 注意：debug 包与正式包共用同一份 `update.json`。发正式版前必须用正式 release APK 覆盖 `update.json`，否则正式版用户会拉到 `.debug` 包（下载后会被包名校验拦下，报“安装包包名不匹配”）。
 
