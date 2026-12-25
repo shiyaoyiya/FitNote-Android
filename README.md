@@ -6,60 +6,90 @@
 
 <p align="center">离线优先的健身训练记录 Android 应用</p>
 
-FitNote 是一款使用 Kotlin + Jetpack Compose 构建的离线优先健身训练记录 Android 应用。它围绕日常健身流程设计，将训练日历、动作库、模板与分化计划、组间休息计时、训练统计、身体数据和备份恢复整合在一起；无需注册账号即可完整记录和查看本地训练，登录后可按需使用云端备份、模板广场、反馈与通知。
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-13%2B-3ddc84?logo=android&logoColor=white" alt="Android 13+">
+  <img src="https://img.shields.io/badge/Kotlin-2.4-7f52ff?logo=kotlin&logoColor=white" alt="Kotlin 2.4">
+  <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285f4?logo=jetpackcompose&logoColor=white" alt="Jetpack Compose">
+  <a href="https://github.com/shiyaoyiya/FitNote-Android/releases/latest"><img src="https://img.shields.io/github/v/release/shiyaoyiya/FitNote-Android?label=release&color=378bff" alt="Latest release"></a>
+</p>
+
+FitNote 是一款使用 Kotlin + Jetpack Compose 构建的离线优先健身训练记录 Android 应用。它把训练日历、动作库、模板与分化计划、组间休息计时、训练统计、身体数据和备份恢复放进一个完整的工作流里：无需注册账号就能完整记录和查看本地训练，登录后可按需使用云端备份、模板广场、计划广场、反馈与通知。
 
 界面采用统一的液态玻璃视觉、可中断弹簧动效和深浅色主题，数据默认保存在本机，强调打开即用、记录顺手和长期可回看。
 
-## 功能特性
+## 核心体验
 
-- **日历与训练日**：月历和年度总览、训练日详情，支持为空白日期选择有氧或休息；已有记录的日期可长按删除当天训练记录；支持纪念日与快捷记录体重。
-- **今日训练与分化计划**：根据分化计划自动推荐当天训练日，今日训练按钮支持待开始/进行中状态，长按可进入分化计划编辑。
-- **训练执行**：动作库与训练模板、普通/递减/递增/暂停/复合组录入、自重/辅助/负重自重模式切换、单侧动作与单边休息、组间休息计时与后台通知、悬浮窗倒计时、提示音选择、草稿恢复与训练状态自动判定。
-- **模板中心**：本地模板管理、拖拽排序、模板详情、模板文本导入导出，以及按热门展示、标签筛选与搜索的模板广场和分享管理。
-- **动作库**：按身体部位分组、搜索、新增与编辑动作、管理部位与子部位、单侧与动作模式标记、归档软删除、动作训练历史与趋势。
-- **数据备份**：本地目录备份、云端备份、文本备份（完整/增量 JSON、剪贴板、系统分享、最近 90 天训练 CSV），支持覆盖与合并恢复；每日自动备份可同时写入云端与本地。
-- **身体与统计**：身体档案、体重趋势、训练组数与出勤率、部位组数分布、部位概览热力图、部位压力状态与自适应基线、年度概览、动作历史、主题与视觉偏好。
-- **账号与通知**：账号登录/注册/资料与安全设置、反馈提交、通知收件箱（模板审核、反馈结果、云端备份下载）与每日训练提醒。
-- **界面**：统一液态玻璃视觉组件、自定义底栏、页面切换与列表动效、应用内更新检查。
+- **日历与训练日**：月历与年度总览、训练日详情、有氧/休息日标记、纪念日和快捷体重记录；长按日期即可调整或删除当天安排。
+- **今日训练与分化计划**：按最近 14 天记录推荐今天练什么，支持循环/周计划、休息日、动作检查与计划文本导入导出。
+- **训练执行**：普通、递减、递增、暂停、复合组自动识别，自重/辅助/负重自重模式，单侧动作与单边休息，组间休息计时、后台通知、悬浮窗倒计时与提示音。
+- **模板与计划广场**：本地模板管理、拖拽排序、文本导入导出；模板广场和计划广场支持热门/标签筛选、搜索、分享与导入。
+- **动作库**：按身体部位与子部位分组，支持搜索、自定义部位、单侧与动作模式标记、归档以及动作历史趋势。
+- **数据与统计**：身体档案、体重趋势、训练组数、出勤率、部位组数分布、人体热力图、压力状态、年度概览与自适应基线。
+- **备份与恢复**：本地目录备份、每日自动备份、云端备份、完整/增量 JSON 文本备份、系统分享与最近 90 天训练 CSV，支持覆盖或合并恢复。
+- **账号与通知**：登录/注册/资料与安全设置、反馈提交、通知收件箱（模板审核、反馈结果、云端备份下载）与每日训练提醒。
+- **界面与更新**：液态玻璃组件、自定义底栏、页面切换与错峰入场动效、首次训练引导、应用内更新检查。
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/shiyaoyiya/FitNote-Android/releases) 下载最新 APK。
-2. 安装包支持 Android 13（API 33）及以上。
-3. Release APK 使用 release keystore 签名，后续版本需使用同一 keystore 签名才能覆盖升级。
+1. 前往 [GitHub Releases](https://github.com/shiyaoyiya/FitNote-Android/releases/latest) 下载最新 APK。
+2. 也可以访问应用主页：[shiyaoyiya.github.io/fitnote](https://shiyaoyiya.github.io/fitnote/)，查看实拍截图、规格和更新日志。
+3. 安装包支持 Android 13（API 33）及以上。
+4. 正式包使用 release keystore 签名，后续版本需使用同一 keystore 签名才能覆盖升级。
 
-也可以先逛应用主页：<https://shiyaoyiya.github.io/fitnote/>，那里有实拍截图、规格说明和更新日志。
+## 技术栈
 
-## 构建项目
+- **语言与 UI**：Kotlin 2.4、Jetpack Compose、Material 3、Navigation Compose
+- **数据**：Room、DataStore、Gson
+- **视觉**：Liquid Glass（`io.github.kyant0:backdrop`）、自定义弹簧动效与手势
+- **性能**：Baseline Profile + Profile Installer、Release R8 优化、debug/perf 独立变体
+- **最低系统**：Android 13（API 33）；compileSdk 37.2
+- **应用 ID**：`com.fitnote.app`
+
+## 工程结构
+
+```text
+app/                  Android 客户端（Kotlin + Compose）
+baselineprofile/      真机 Baseline Profile 生成测试（针对 perf 变体）
+backend/              Android 版专用后端与审核后台源码（仅源码入库）
+docs/                 设计规格、更新发布说明与 Agent 文档
+scripts/              调试包发布与在线更新辅助脚本
+```
+
+## 本地构建
 
 使用 Android Studio 打开项目，或通过命令行执行：
 
 ```powershell
 ./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
 ./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleRelease
 ```
 
-生产签名可通过环境变量或本地 `~/.gradle/gradle.properties` 配置：
+调试包使用独立包名 `com.fitnote.app.debug`，可与正式版 `com.fitnote.app` 共存；`perf` 变体（`com.fitnote.app.perf`）用于真机性能对照测试，不会覆盖正式版。
+
+### Baseline Profile
+
+`app/src/release/generated/baselineProfiles/baseline-prof.txt` 会随 Release 包一起打包进 `assets/dexopt/baseline.prof`。需要重新采集时，在真机连接后执行：
+
+```powershell
+./gradlew :app:generatePerfBaselineProfile
+```
+
+生成器位于 `baselineprofile/src/main/java/com/fitnote/app/baselineprofile/BaselineProfileGenerator.kt`，覆盖冷启动首屏、五个主页面切换以及模板广场/计划广场的列表滚动。
+
+## 正式签名与发布
+
+生产签名只从本机环境变量或 `~/.gradle/gradle.properties` 读取，不写入仓库：
 
 - `FITNOTE_RELEASE_KEYSTORE`
 - `FITNOTE_RELEASE_STORE_PASSWORD`
 - `FITNOTE_RELEASE_KEY_ALIAS`（默认 `fitnote`）
 - `FITNOTE_RELEASE_KEY_PASSWORD`
 
-未配置正式签名时，`assembleRelease` 生成未签名 APK，可再使用 `zipalign` 和 `apksigner` 处理。
+配置后执行 `./gradlew :app:assembleRelease`，产物位于 `app/build/outputs/apk/release/`。未配置签名时生成未签名 APK，可再使用 `zipalign` 和 `apksigner` 处理。版本号以 `app/build.gradle.kts` 中的 `versionName` / `versionCode` 为准。
 
-## 工程配置
-
-- Kotlin 2.4.21
-- Jetpack Compose、Navigation Compose、Room、DataStore
-- 最低 Android 13 / API 33
-- 编译 SDK 37.2
-- namespace：`com.fitnote.app`
-- applicationId：`com.fitnote.app`
-- 版本：以 `app/build.gradle.kts` 中的 `versionName` / `versionCode` 为准
-- Liquid Glass：`io.github.kyant0:backdrop:2.0.2`
+发版流程与在线更新清单说明见 [docs/update/README.md](docs/update/README.md)。
 
 ## 数据说明
 
-派生容量、训练状态和兼容导出均由事实重新计算。个人备份文件不会提交到仓库。
+派生容量、训练状态和兼容导出均由事实重新计算。个人备份文件、性能抓取日志、签名密钥和本地发布产物不会提交到仓库。
