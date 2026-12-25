@@ -88,6 +88,8 @@ scripts/              调试包发布与在线更新辅助脚本
 
 配置后执行 `./gradlew :app:assembleRelease`，产物位于 `app/build/outputs/apk/release/`。未配置签名时生成未签名 APK，可再使用 `zipalign` 和 `apksigner` 处理。版本号以 `app/build.gradle.kts` 中的 `versionName` / `versionCode` 为准。
 
+正式包证书固定为 `CN=Lucien`（证书 SHA-256 `99d91ff9cea6e35b0d200c068282cd14a3f93a73c5137da465695bbeae668fda`），打包后请用 `apksigner verify --print-certs` 核对指纹，必须与 v1.0.0 一致。早期 beta 测试包 `com.fitnote.native.beta` 使用的另一张 `CN=FitNote` 证书不能用于正式包签名，否则无法覆盖升级。
+
 发版流程与在线更新清单说明见 [docs/update/README.md](docs/update/README.md)。
 
 ## 数据说明
