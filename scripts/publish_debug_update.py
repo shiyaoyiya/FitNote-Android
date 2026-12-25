@@ -15,8 +15,13 @@
   ... --force           # 清单 force=true
   ... --min-version-code 1
 
-服务器 SSH 密码从环境变量 FITNOTE_SSH_PW 读取，没有则回退到
-D:\\家政系统\\.deploy_credentials.json（与家政系统共用同一台服务器凭据）。
+服务器 SSH 凭据只属于 FitNote 自己的服务器（47.106.64.79），独立存放在项目根目录
+D:\\FitNote\\.deploy_credentials.json（已被 .gitignore 忽略，不入库），不再读取家政系统的凭据；
+也可以用环境变量 FITNOTE_SSH_PW（root 密码）或 FITNOTE_SSH_KEY（部署私钥路径）覆盖。
+
+凭据文件格式（二选一）：
+  {"host": "47.106.64.79", "port": 22, "username": "root", "password": "..."}
+  {"host": "47.106.64.79", "port": 22, "username": "root", "key_path": "D:/FitNote/.deploy_key"}
 """
 import argparse
 import base64
@@ -36,7 +41,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APK = os.path.join(REPO, "app", "build", "outputs", "apk", "debug", "app-debug.apk")
 PERF_APK = os.path.join(REPO, "app", "build", "outputs", "apk", "perf", "app-perf.apk")
 GRADLE_FILE = os.path.join(REPO, "app", "build.gradle.kts")
-CRED_FILE = r"D:\家政系统\.deploy_credentials.json"
+# FitNote 自己的服务器凭据（仅本机使用，已 gitignore），不要与家政系统共用
+CRED_FILE = os.path.join(REPO, ".deploy_credentials.json")
 ADB = r"D:\SDK\platform-tools\adb.exe"
 PHONE = "46edb721"
 DEBUG_PKG = "com.fitnote.app.debug"
@@ -48,6 +54,8 @@ DEFAULT_NOTES = "调试包在线更新：1. 悬浮窗玻璃更通透，基础样
 
 def load_cred():
     pw = os.environ.get("FITNOTE_SSH_PW", "")
+    key_path = os.environ.get("FITNOTE_SSH_KEY", "")
+    key_pass = os.environ.get("FITNOTE_SSH_KEY_PW", "")
     host, port, user = "47.106.64.79", 22, "root"
     if os.path.exists(CRED_FILE):
         c = json.load(open(CRED_FILE, "r", encoding="utf-8"))
@@ -55,16 +63,37 @@ def load_cred():
         port = int(c.get("port", port))
         user = c.get("username", user)
         pw = pw or c.get("password", "")
-    if not pw:
-        sys.exit("缺少服务器密码（FITNOTE_SSH_PW 或 .deploy_credentials.json）")
-    return host, port, user, pw
+        key_path = key_path or c.get("key_path", "")
+        key_pass = key_pass or c.get("key_passphrase", "")
+    if not pw and not key_path:
+        sys.exit(
+            "缺少 FitNote 服务器凭据：请在 %s 写入 {\"host\": \"%s\", \"port\": %d, \"username\": \"%s\", \"password\": \"...\"}"
+            "（或 key_path 指向部署私钥），也可用环境变量 FITNOTE_SSH_PW / FITNOTE_SSH_KEY 提供。"
+            % (CRED_FILE, host, port, user)
+        )
+    return host, port, user, pw or None, key_path or None, key_pass or None
+
+
+def _load_private_key(path, password=None):
+    last = None
+    for cls in (paramiko.Ed25519Key, paramiko.RSAKey, paramiko.ECDSAKey):
+        try:
+            return cls.from_private_key_file(path, password=password)
+        except Exception as ex:
+            last = ex
+    raise last
 
 
 def ssh_connect(cred):
+    host, port, user, pw, key_path, key_pass = cred
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(*cred[:3], password=cred[3], timeout=25, banner_timeout=25,
-              auth_timeout=25, allow_agent=False, look_for_keys=False)
+    if key_path:
+        c.connect(host, port=port, username=user, pkey=_load_private_key(key_path, key_pass),
+                  timeout=25, banner_timeout=25, auth_timeout=25, allow_agent=False, look_for_keys=False)
+    else:
+        c.connect(host, port=port, username=user, password=pw,
+                  timeout=25, banner_timeout=25, auth_timeout=25, allow_agent=False, look_for_keys=False)
     return c
 
 

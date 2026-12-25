@@ -3,6 +3,9 @@
 .idea/
 **/build/
 local.properties
+# FitNote 服务器（47.106.64.79）部署凭据，仅本机使用，绝不入库
+.deploy_credentials.json
+.deploy_key*
 *.iml
 .DS_Store
 captures/

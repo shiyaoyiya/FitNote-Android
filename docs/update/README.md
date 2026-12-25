@@ -127,7 +127,18 @@ http://47.106.64.79:814/fitnote/update.json
 
 常用参数：`--bump`（先自动把 `versionCode` +1、`versionName` 末段 +1，再构建上传，**改完代码发布时默认带这个**）、`--skip-build`（只重新上传当前 APK）、`--no-adb`、`--force`、`--min-version-code N`、`--notes "更新说明"`。带 `--bump` 后手机「检查更新」会明确显示“发现新版本 v1.1.x”，安装后版本号也对得上。
 
-服务器侧布局（已配置好）：nginx 814 站点新增 `location /fitnote/ { alias /opt/fitnote/update/; add_header Cache-Control "no-cache" always; }`，文件放在 `/opt/fitnote/update/`，公网地址 `http://47.106.64.79:814/fitnote/...`。SSH 凭据沿用 `D:\家政系统\.deploy_credentials.json`（或用环境变量 `FITNOTE_SSH_PW` 覆盖）。
+服务器侧布局（已配置好）：nginx 814 站点新增 `location /fitnote/ { alias /opt/fitnote/update/; add_header Cache-Control "no-cache" always; }`，文件放在 `/opt/fitnote/update/`，公网地址 `http://47.106.64.79:814/fitnote/...`。
+
+**SSH 凭据只给 FitNote 自己的服务器用，独立存放在项目根目录 `D:\FitNote\.deploy_credentials.json`**（已加入 `.gitignore`，不入库，也不与家政系统共用——家政系统已迁移到公司服务器）。文件格式二选一：
+
+```json
+{"host": "47.106.64.79", "port": 22, "username": "root", "password": "服务器 root 密码"}
+```
+```json
+{"host": "47.106.64.79", "port": 22, "username": "root", "key_path": "D:/FitNote/.deploy_key"}
+```
+
+也可以用环境变量 `FITNOTE_SSH_PW`（密码）或 `FITNOTE_SSH_KEY`（私钥路径，可加 `FITNOTE_SSH_KEY_PW` 传私钥口令）临时覆盖。脚本只认这份 FitNote 凭据文件，缺失时会直接报错退出，不会回退到其他项目的凭据。
 
 注意：debug 包与正式包共用同一份 `update.json`。发正式版前必须用正式 release APK 覆盖 `update.json`，否则正式版用户会拉到 `.debug` 包（下载后会被包名校验拦下，报“安装包包名不匹配”）。
 

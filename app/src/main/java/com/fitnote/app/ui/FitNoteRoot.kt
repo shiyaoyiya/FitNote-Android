@@ -1209,13 +1209,15 @@ fun FitNoteRoot(
     // 返回顶部页时底栏等沉浸页向右滑出（PagePopOut）后再登场，避免底栏叠在正在滑出的页面上淡入。
     // 占位窗口内“立即返回”是自绘滑出、滑完才出栈（skipNextReturnDelay），此时滑出已播完，底栏直接登场。
     var returningFromImmersive by remember { mutableStateOf(false) }
-    var previousRoute by remember { mutableStateOf(route) }
+    var previousRoute by remember { mutableStateOf("") }
     LaunchedEffect(route) {
         val from = previousRoute
         previousRoute = route
         val skipDelay = skipNextReturnDelay
         skipNextReturnDelay = false
-        if (route in topLevelRoutes && from !in topLevelRoutes && transitionMotion && !skipDelay &&
+        // 冷启动首帧 NavHost 还没建立返回栈，route 为 ""，随后才变成 "calendar"：
+        // 空路由不是沉浸页，不能当成“从沉浸页返回”，否则底栏会先显示、再被隐藏约 PagePopOut 毫秒、最后重新淡入。
+        if (from.isNotEmpty() && route in topLevelRoutes && from !in topLevelRoutes && transitionMotion && !skipDelay &&
             workoutShare.session?.let { it.reverseHold || it.reversedDone } != true) {
             returningFromImmersive = true
             try {
