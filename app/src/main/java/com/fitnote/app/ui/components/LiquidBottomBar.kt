@@ -17,8 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -415,20 +414,15 @@ private fun BottomBarGlass(
     val hiddenHighlight: () -> Highlight? = remember(dampedDragAnimation) {
         { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
     }
-    // 静态药丸是横椭圆（宽 72dp × 高 64dp），居中落在当前标签格内；左右端不溢出。
-    // 长按/拖动只把药丸的真实布局宽度拉长（72dp → 98dp），高度和 Capsule 两端圆弧的曲率保持完全不变；
-    // 不能用 graphicsLayer.scaleX 拉宽——那会把两端圆弧也横向拉扁，看起来变尖。
-    val pillGrowPx = with(density) { 26.dp.toPx() }
-    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillWidthPx, pillGrowPx, tabsCount) {
+    // 静态药丸 72dp × 64dp，长按/拖动时宽高按同一比例放大（DampedDragAnimation 的 pressedScale = 78/56），
+    // 药丸本体整体变大、两端仍是等比例放大后的半圆；不能只拉宽或做非等比缩放，否则两端曲率会变尖。
+    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillWidthPx) {
         {
             // 位置在 graphicsLayer 延迟读取，逐帧只重绘不重组；外部进度驱动时由 pillPosition 完成接管重映射
             val position = pillPosition()
-            val extra = pillGrowPx * dampedDragAnimation.pressProgress.coerceIn(0f, 1f)
-            val raw = if (isLtr) position * tabWidth + panelOffsetState.value + (tabWidth - pillWidthPx) / 2f - extra / 2f
-            else size.width - (position + 1f) * tabWidth + panelOffsetState.value + (tabWidth - pillWidthPx) / 2f
-            // 药丸拉宽后仍限制在底栏内部，靠边标签不超出底栏左右边缘。
-            val maxTranslation = (tabWidth * tabsCount - (pillWidthPx + extra)).coerceAtLeast(0f)
-            translationX = raw.coerceIn(0f, maxTranslation)
+            translationX =
+                if (isLtr) position * tabWidth + panelOffsetState.value + (tabWidth - pillWidthPx) / 2f
+                else size.width - (position + 1f) * tabWidth + panelOffsetState.value + (tabWidth - pillWidthPx) / 2f
         }
     }
     val pillEffects: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation) {
@@ -456,8 +450,16 @@ private fun BottomBarGlass(
             )
         }
     }
-    // 宽度改由布局测量真实变化，图层不再做非等比缩放，避免两端圆弧被拉成尖椭圆。
-    val pillLayerBlock: GraphicsLayerScope.() -> Unit = remember { {} }
+    // 按压/拖动时宽高等比放大（78/56），两端圆弧保持正圆、曲率不变；再叠加拖动速度的轻微拉伸反馈。
+    val pillLayerBlock: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation) {
+        {
+            scaleX = dampedDragAnimation.scaleX
+            scaleY = dampedDragAnimation.scaleY
+            val velocity = dampedDragAnimation.velocity / 10f
+            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+        }
+    }
     val pillSurface: DrawScope.() -> Unit = remember(dampedDragAnimation, isLightTheme) {
         {
             val progress = dampedDragAnimation.pressProgress
@@ -526,15 +528,8 @@ private fun BottomBarGlass(
                 layerBlock = pillLayerBlock,
                 onDrawSurface = pillSurface
             )
-            // 高度固定 64dp，宽度随按压/拖动进度从 72dp 实数增长到 98dp；Capsule 两端始终是半径 32dp 的半圆。
-            .layout { measurable, constraints ->
-                val progress = dampedDragAnimation.pressProgress.coerceIn(0f, 1f)
-                val w = (pillWidthPx + pillGrowPx * progress).fastRoundToInt()
-                    .coerceIn(constraints.minWidth, constraints.maxWidth)
-                val h = 64.dp.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
-                val placeable = measurable.measure(Constraints.fixed(w, h))
-                layout(w, h) { placeable.place(0, 0) }
-            }
+            .height(64.dp)
+            .width(72.dp)
     )
 }
 

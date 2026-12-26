@@ -234,6 +234,8 @@ internal class PagePushSlideHost {
     var active: PagePushSlide? = null
     /** 每次成功领取自增的序号（纯字段）：供保活的顶部页判断“新沉浸页是否已开始滑入”。 */
     var claimSeq: Long = 0L
+    /** 当前仍处于 NavHost 组合里的沉浸页数量：预测性返回要等旧子页真正被移除后再恢复实时层。 */
+    var immersiveComposed by mutableIntStateOf(0)
 
     fun syncStack(ids: List<String>, topRoute: String?, motion: Boolean, suppressSlide: Boolean = false): Boolean {
         if (ids == lastIds) return false
@@ -679,6 +681,14 @@ private fun ImmersivePage(
 ) {
     // 由 FitNoteRoot 在重组体里按返回栈登记（push 时）；只有新组合出来的这个页面会领取到滑入。
     val pushHost = LocalPagePushSlide.current
+    androidx.compose.runtime.DisposableEffect(pushHost) {
+        if (pushHost != null) pushHost.immersiveComposed += 1
+        onDispose {
+            if (pushHost != null) {
+                pushHost.immersiveComposed = (pushHost.immersiveComposed - 1).coerceAtLeast(0)
+            }
+        }
+    }
     val pushSlide = remember { pushHost?.claim() }
     if (pushSlide != null) {
         LaunchedEffect(pushSlide) {
@@ -1472,6 +1482,7 @@ fun FitNoteRoot(
         // 系统预测性返回来自哪一侧边缘：左边触发 → 卡片往右挪（左侧露更多）；右边触发 → 卡片往左挪（右侧露更多）。
         var swipeFromRight by remember { mutableStateOf(false) }
         var suppressPredictiveExitRoute by remember { mutableStateOf<String?>(null) }
+        var suppressPredictiveExitEntryId by remember { mutableStateOf<String?>(null) }
         if (swipeBackEnabled) {
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
@@ -1496,6 +1507,7 @@ fun FitNoteRoot(
                         else -> null
                     }
                     suppressPredictiveExitRoute = exitingRoute
+                    suppressPredictiveExitEntryId = exitingEntry?.id
                     predictiveTarget = origin
                     predictiveClosing = true
                     val releaseP = swipeBack.value.coerceIn(0f, 1f)
@@ -1542,21 +1554,26 @@ fun FitNoteRoot(
                         withTimeoutOrNull(1200) {
                             snapshotFlow { nav.currentBackStackEntry?.destination?.route }.first { it != exitingRoute }
                         }
-                        // 等旧页的退出过渡彻底走完再恢复实时子页；这段时间静态卡片已在落点淡出、实时子页保持隐藏，
-                        // 不会出现「底栏已经出来、旧子页又整屏闪一帧」。
-                        delay(Motion.PagePopOut + 140L)
+                        // 不能靠固定 delay 猜退出过渡时长：必须等旧子页真正从 NavHost 组合里 dispose 掉
+                        // （退出过渡彻底结束）再恢复实时层，否则底栏已经出来时旧子页会再露出来闪一帧甚至停几帧。
+                        withTimeoutOrNull(1500) {
+                            snapshotFlow { pushSlideHost.immersiveComposed }.first { it == 0 }
+                        }
+                        withFrameNanos { }
+                        withFrameNanos { }
                         if (exitingRoute == "workout/{date}") {
                             val s = workoutShare.session
                             if (s != null) workoutShare.clear(s)
                         }
-                        // 旧页已经被 NavHost 移除，再复位变换与静态卡片；不会出现子页重新弹回整屏的一帧。
-                        swipeBack.snapTo(0f)
-                        predictiveReturn.snapTo(0f)
-                        predictiveTarget = null
-                        withFrameNanos { }
+                        // 旧页已经从组合中移除：同一帧里撤掉静态卡片并恢复实时层。
+                        // 不能先 snapTo(0) 再清 snapshot——那样卡片会以 t=0、alpha=1 回弹到松手位置闪一帧（慢时停几帧）。
                         predictiveSnapshot = null
                         predictiveClosing = false
+                        predictiveTarget = null
+                        swipeBack.snapTo(0f)
+                        predictiveReturn.snapTo(0f)
                         if (suppressPredictiveExitRoute == exitingRoute) suppressPredictiveExitRoute = null
+                        if (suppressPredictiveExitEntryId == exitingEntry?.id) suppressPredictiveExitEntryId = null
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     if (!predictiveClosing) {
@@ -1738,7 +1755,9 @@ fun FitNoteRoot(
                         exitTransition = { ExitTransition.None },
                         popEnterTransition = { EnterTransition.None },
                         popExitTransition = {
-                            if (initialState.destination.route == suppressPredictiveExitRoute) {
+                            if (initialState.id == suppressPredictiveExitEntryId ||
+                                initialState.destination.route == suppressPredictiveExitRoute
+                            ) {
                                 ExitTransition.None
                             } else {
                             val shareReverse = initialState.destination.route == "workout/{date}" &&
