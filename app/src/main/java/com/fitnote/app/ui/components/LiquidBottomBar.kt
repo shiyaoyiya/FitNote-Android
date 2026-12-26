@@ -377,7 +377,7 @@ private fun BottomBarGlass(
 ) {
     val capsuleShape: () -> Shape = remember { { Capsule() } }
     val density = LocalDensity.current
-    val pillDiameterPx = with(density) { 64.dp.toPx() }
+    val pillWidthPx = with(density) { 72.dp.toPx() }
     val panelTranslation: GraphicsLayerScope.() -> Unit = remember(panelOffsetState) {
         { translationX = panelOffsetState.value }
     }
@@ -414,14 +414,14 @@ private fun BottomBarGlass(
     val hiddenHighlight: () -> Highlight? = remember(dampedDragAnimation) {
         { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
     }
-    // 静态药丸固定为圆形（宽 = 高 = 64dp），居中落在当前标签格内，左右端也不会溢出。
-    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillDiameterPx) {
+    // 静态药丸是横椭圆（宽 72dp × 高 64dp），居中落在当前标签格内；左右端不溢出。
+    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillWidthPx) {
         {
             // 位置在 graphicsLayer 延迟读取，逐帧只重绘不重组；外部进度驱动时由 pillPosition 完成接管重映射
             val position = pillPosition()
             translationX =
-                if (isLtr) position * tabWidth + panelOffsetState.value + (tabWidth - pillDiameterPx) / 2f
-                else size.width - (position + 1f) * tabWidth + panelOffsetState.value + (tabWidth - pillDiameterPx) / 2f
+                if (isLtr) position * tabWidth + panelOffsetState.value + (tabWidth - pillWidthPx) / 2f
+                else size.width - (position + 1f) * tabWidth + panelOffsetState.value + (tabWidth - pillWidthPx) / 2f
         }
     }
     val pillEffects: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation) {
@@ -451,8 +451,10 @@ private fun BottomBarGlass(
     }
     val pillLayerBlock: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation) {
         {
-            scaleX = dampedDragAnimation.scaleX
-            scaleY = dampedDragAnimation.scaleY
+            val progress = dampedDragAnimation.pressProgress
+            // 静态 72dp×64dp 横椭圆；长按拖动时高度几乎不变，宽度拉得更宽，形成明显的横椭圆。
+            scaleX = lerp(1f, 1.36f, progress)
+            scaleY = lerp(1f, 1.04f, progress)
             val velocity = dampedDragAnimation.velocity / 10f
             scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
             scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
@@ -527,7 +529,7 @@ private fun BottomBarGlass(
                 onDrawSurface = pillSurface
             )
             .height(64.dp)
-            .width(64.dp)
+            .width(72.dp)
     )
 }
 

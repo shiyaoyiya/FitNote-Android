@@ -1384,11 +1384,14 @@ fun FitNoteRoot(
         // 返回过程中当前子页缩成圆角卡片（mochi 同款 86%），底层顶部页铺满露出。
         val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes
         val swipeBack = remember { Animatable(0f) }
+        // 系统预测性返回来自哪一侧边缘：左边触发 → 卡片往右挪（左侧露更多）；右边触发 → 卡片往左挪（右侧露更多）。
+        var swipeFromRight by remember { mutableStateOf(false) }
         var suppressPredictiveExitRoute by remember { mutableStateOf<String?>(null) }
         if (swipeBackEnabled) {
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
                     backEvents.collect { event ->
+                        swipeFromRight = event.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
                         swipeBack.snapTo(event.progress.coerceIn(0f, 1f))
                     }
                     val exitingRoute = route
@@ -1463,6 +1466,15 @@ fun FitNoteRoot(
                     if (containerSession != null && containerSession.containerVisible) {
                         WorkoutShareContainer(containerSession, dark, colors.primary, Modifier.fillMaxSize())
                     }
+                    // 预测性返回时背景压暗一层，缩小的子页卡片和底层页面之间形成层级/空间感；卡片本身在暗层之上不受影响。
+                    Box(
+                        Modifier.fillMaxSize().drawBehind {
+                            val p = swipeBack.value.coerceIn(0f, 1f)
+                            if (p > 0.001f) {
+                                drawRect(Color.Black.copy(alpha = 0.22f * p))
+                            }
+                        }
+                    )
                     NavHost(
                         navController = nav,
                         startDestination = "calendar",
@@ -1472,7 +1484,7 @@ fun FitNoteRoot(
                                 val s = 1f - 0.14f * p
                                 scaleX = s
                                 scaleY = s
-                                translationX = size.width * 0.03f * p
+                                translationX = size.width * 0.03f * p * (if (swipeFromRight) -1f else 1f)
                                 shape = androidx.compose.foundation.shape.RoundedCornerShape((36f * p).dp)
                                 clip = true
                             }

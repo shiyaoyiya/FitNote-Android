@@ -1249,7 +1249,32 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     // 一旦触发了拖动短震（向上拉），松手不管距离够不够都直接展开到最高档。
     var nestedExpandArmed by remember { mutableStateOf(false) }
     var dragExpandArmed by remember { mutableStateOf(false) }
+    // 嵌套滚动没有 onDragEnd 回调：慢速松手/不产生 fling 时系统不会调 onPreFling，
+    // 所以在 Initial 阶段旁观全局抬手，统一由 settleNested 收尾，保证触发短震后一定弹到最高档。
+    val settleNestedHolder = remember { arrayOfNulls<((Float?) -> Unit)>(1) }
     val sheetNested = remember(tallSheet, detentRange) {
+        fun settle(velocityY: Float?) {
+            if (!nestedMoving) return
+            nestedMoving = false
+            val expandArmed = nestedExpandArmed
+            nestedExpandArmed = false
+            if (!tallSheet) return
+            val current = nestedRaw.coerceIn(0f, 1f)
+            if (current >= 0.999f) return
+            val movingUp = current >= dragStartDetent
+            val strongFling = velocityY != null && kotlin.math.abs(velocityY) > 350f
+            val target = when {
+                expandArmed -> 1f
+                current <= 0.001f -> 0f
+                strongFling && movingUp -> 1f
+                strongFling && !movingUp -> 0f
+                current > 0.45f -> 1f
+                else -> 0f
+            }
+            nestedRaw = target
+            scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
+        }
+        settleNestedHolder[0] = ::settle
         fun move(dy: Float, expanding: Boolean): Float {
             if (!nestedMoving) {
                 nestedMoving = true
@@ -1274,6 +1299,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                         return Offset(0f, move(dy, expanding = true))
                     }
                     nestedMoving = false
+                    nestedExpandArmed = false
                 }
                 return Offset.Zero
             }
@@ -1286,25 +1312,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 return Offset.Zero
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (!nestedMoving) return Velocity.Zero
-                nestedMoving = false
-                if (!tallSheet) return Velocity.Zero
-                val current = nestedRaw.coerceIn(0f, 1f)
-                if (current >= 0.999f) return Velocity.Zero
-                val expandArmed = nestedExpandArmed
-                nestedExpandArmed = false
-                val movingUp = current >= dragStartDetent
-                val strongFling = kotlin.math.abs(available.y) > 350f
-                val target = when {
-                    expandArmed -> 1f
-                    current <= 0.001f -> 0f
-                    strongFling && movingUp -> 1f
-                    strongFling && !movingUp -> 0f
-                    current > 0.45f -> 1f
-                    else -> 0f
-                }
-                detent.animateTo(target, Motion.spec(Motion.Control))
-                nestedRaw = target
+                settle(available.y)
                 return Velocity.Zero
             }
         }
@@ -1324,6 +1332,18 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
             )
             .onSizeChanged { if (!tallSheet) naturalHeightPx = it.height.toFloat() }
             .nestedScroll(sheetNested)
+            .pointerInput(tallSheet, sheetNested) {
+                if (!tallSheet) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    var pressed = true
+                    while (pressed) {
+                        pressed = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            .changes.any { it.pressed }
+                    }
+                    settleNestedHolder[0]?.invoke(null)
+                }
+            }
             .pointerInput(state, tallSheet, screenHeightPx, naturalHeightPx) {
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
