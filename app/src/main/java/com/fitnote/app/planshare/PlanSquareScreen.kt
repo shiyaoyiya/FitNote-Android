@@ -1,4 +1,6 @@
 package com.fitnote.app.planshare
+import androidx.compose.ui.graphics.graphicsLayer
+import com.fitnote.app.ui.components.CompactPullRefreshIndicator
 import com.fitnote.app.ui.components.UnderlineTextTabs
 
 import androidx.activity.compose.BackHandler
@@ -209,24 +211,23 @@ fun PlanSquareScreen(
                 onRefresh = onRefresh,
                 state = planPullState,
                 indicator = {
-                    androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                    CompactPullRefreshIndicator(
                         state = planPullState,
                         isRefreshing = state.loading && state.plans.isNotEmpty(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight + 4.dp).testTag("plan-refresh-indicator")
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight + 8.dp)
                     )
                 },
                 modifier = Modifier.fillMaxSize(),
             ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().testTag("plan-square-list"),
+                modifier = Modifier.fillMaxSize().graphicsLayer { val f = if (state.loading && state.plans.isNotEmpty()) 1f else planPullState.distanceFraction.coerceIn(0f, 1f); translationY = f * 54.dp.toPx() }.testTag("plan-square-list"),
                 contentPadding = PaddingValues(
                     start = 14.dp, end = 14.dp,
                     top = headerHeight + 8.dp,
                     bottom = bottomInset + 86.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                overscrollEffect = overscrollEffect
             ) {
                 when {
                     state.loading && state.plans.isEmpty() -> item("plan-loading") {
@@ -541,5 +542,6 @@ fun PlanStrip(strip: List<PlanStripDay>, highlightDays: Set<Int> = emptySet()) {
         }
     }
 }
+
 
 

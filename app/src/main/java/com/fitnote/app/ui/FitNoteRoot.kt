@@ -602,14 +602,11 @@ private fun ImmersivePage(
     val pushHost = LocalPagePushSlide.current
     val pushSlide = remember { pushHost?.claim() }
     if (pushSlide != null) {
-        val animatorScale = LocalPageAnimatorScale.current
         LaunchedEffect(pushSlide) {
-            // 第 0 帧先把新页摆到右侧略缩的卡片态（这一帧同时承担页面首次组合/绘制的耗时），
-            // 下一帧画面就绪后才开始计时：新页作为一张圆角卡片从右侧轻推放大到满屏。
+            // 第 0 帧先把新页整宽摆到右侧外（这一帧承担页面首次组合/绘制），下一帧再开始计时；
+            // 用与 mochi IosPush 同类的弹簧整宽推入，只动 translationX，不做整页缩放/裁剪，避免掉帧。
             withFrameNanos { }
-            kotlinx.coroutines.coroutineScope {
-                launch { pushSlide.offset.animateTo(0f, Motion.tweenPagePushIn(animatorScale)) }
-            }
+            pushSlide.offset.animateTo(0f, Motion.spec(Motion.Present))
         }
     }
     Box(
@@ -619,13 +616,7 @@ private fun ImmersivePage(
                 if (pushSlide == null) Modifier
                 else Modifier.graphicsLayer {
                     val t = pushSlide.offset.value.coerceIn(0f, 1f)
-                    translationX = t * size.width * 0.16f
-                    val s = 0.92f + 0.08f * (1f - t)
-                    scaleX = s
-                    scaleY = s
-                    alpha = 0.55f + 0.45f * (1f - t)
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape((24f * t).dp)
-                    clip = t > 0.002f
+                    translationX = t * size.width
                 }
             )
     ) {
@@ -1378,10 +1369,11 @@ fun FitNoteRoot(
         // backdrop, so the floating glass tab bar above it refracts live page content.
         // 全屏右滑返回（#85/#86）：任意位置向右拖动时当前页跟手缩小、右移并透出底层；
         // 松手超过 28% 屏宽或甩动速度足够则完成返回，否则回弹。仅二级页且开启动效时启用。
-        val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
+        // 暂时关闭全屏自绘右滑返回与预测性返回（先避免与滑杆/按钮冲突，系统返回走普通返回）。
+        val swipeBackEnabled = false && transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
         val swipeBack = remember { Animatable(0f) }
         // 系统预测性返回（edge-to-edge 手势导航）：跟手进度与自绘全屏右滑共用同一进度。
-        if (swipeBackEnabled) {
+        if (false && swipeBackEnabled) {
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
                     backEvents.collect { event ->
@@ -1401,15 +1393,26 @@ fun FitNoteRoot(
         Box(Modifier.fillMaxSize().graphicsLayer {
             val p = swipeBack.value.coerceIn(0f, 1f)
             val shrink = sheetHost.pageShrink.coerceIn(0f, 1f)
-            if (p > 0f || shrink > 0f) {
+            if (shrink > 0.001f) {
+                // mochi 底部面板同款：底页以顶边为原点缩到 0.93 倍、整体下移露出状态栏空间，顶部收成大圆角。
+                val s = 1f - 0.07f * shrink
+                scaleX = s
+                scaleY = s
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+                translationY = shrink * 22.dp.toPx()
+                val corner = 32.dp * shrink
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                    topStart = corner, topEnd = corner, bottomStart = 0.dp, bottomEnd = 0.dp
+                )
+                clip = true
+            } else if (p > 0f) {
                 translationX = p * size.width * 0.28f
-                translationY = shrink * size.height * 0.02f
-                val s = (1f - 0.08f * p) * (1f - 0.055f * shrink)
+                val s = 1f - 0.08f * p
                 scaleX = s
                 scaleY = s
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-                clip = p > 0f
-                if (p > 0f) shape = androidx.compose.foundation.shape.RoundedCornerShape((20f * p).dp)
+                clip = true
+                shape = androidx.compose.foundation.shape.RoundedCornerShape((20f * p).dp)
             }
         }.pointerInput(swipeBackEnabled) {
             if (!swipeBackEnabled) return@pointerInput
@@ -1957,6 +1960,9 @@ private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
         }
     }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
+
+
+
 
 
 

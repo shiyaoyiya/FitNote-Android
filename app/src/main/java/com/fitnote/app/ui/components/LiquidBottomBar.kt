@@ -202,7 +202,7 @@ fun LiquidBottomBar(
                     val hoverIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                     if (hoverIndex != lastHapticIndex) {
                         lastHapticIndex = hoverIndex
-                        fitHaptics.selection()
+                        fitHaptics.tick()
                     }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
@@ -303,7 +303,7 @@ fun LiquidBottomBar(
         val selectTab: (Int) -> Unit = remember(dampedDragAnimation, externallyDriven) {
             { index ->
                 if (index != currentIndex) {
-                    fitHaptics.selection()
+                    fitHaptics.tick()
                     lastHapticIndex = index
                     currentIndex = index
                     if (externallyDriven) {
@@ -667,3 +667,4 @@ private fun OpaqueBottomBar(
         }
     }
 }
+

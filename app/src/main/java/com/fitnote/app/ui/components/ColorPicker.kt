@@ -13,6 +13,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -100,8 +106,11 @@ fun TemplateColorPicker(
     val preview = Color.hsv(hue.coerceIn(0f, 360f), sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f))
     val previewHex = colorToHex(preview)
     val motionEnabled = LocalMotionEnabled.current
+    var hexEditing by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf(selectedHex.uppercase()) }
-    LaunchedEffect(previewHex) { hexInput = previewHex }
+    val hexFocus = remember { FocusRequester() }
+    LaunchedEffect(previewHex, hexEditing) { if (!hexEditing) hexInput = previewHex }
+    LaunchedEffect(hexEditing) { if (hexEditing) runCatching { hexFocus.requestFocus() } }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -116,23 +125,46 @@ fun TemplateColorPicker(
             )
             Column {
                 Text("实时预览", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                Text(previewHex, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (hexEditing) {
+                    BasicTextField(
+                        value = hexInput,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() || it in "abcdefABCDEFabcdef" }.take(6).uppercase()
+                            hexInput = "#" + digits
+                            if (digits.length == 6) {
+                                val hsv = hexToHsv("#" + digits)
+                                hue = hsv.first; sat = hsv.second; value = hsv.third
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.Bold),
+                        modifier = Modifier
+                            .width(118.dp)
+                            .focusRequester(hexFocus)
+                            .onFocusChanged { state -> if (!state.isFocused && hexEditing) { hexEditing = false } }
+                            .testTag("template-color-hex-input"),
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            previewHex,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { hexInput = previewHex; hexEditing = true }
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
+                                .testTag("template-color-hex-value"),
+                        )
+                        Text(
+                            "点击色码可自定义修改",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                        )
+                    }
+                }
             }
         }
-        androidx.compose.material3.OutlinedTextField(
-            value = hexInput,
-            onValueChange = { raw ->
-                val digits = raw.filter { it.isDigit() || it in "abcdefABCDEFabcdef" }.take(6).uppercase()
-                hexInput = "#" + digits
-                if (digits.length == 6) {
-                    val hsv = hexToHsv("#" + digits)
-                    hue = hsv.first; sat = hsv.second; value = hsv.third
-                }
-            },
-            label = { Text("自定义色码（#RRGGBB）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("template-color-hex-input"),
-        )
         // 色相条（0..360）
         Canvas(
             Modifier
@@ -275,3 +307,5 @@ private fun ColorSwatchSection(
         }
     }
 }
+
+

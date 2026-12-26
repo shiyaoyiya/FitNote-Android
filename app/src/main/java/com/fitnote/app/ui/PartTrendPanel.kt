@@ -114,8 +114,8 @@ fun PartTrendBarChart(
                         haptics.tick()
                     }
                 },
-                onDragEnd = { },
-                onDragCancel = { }
+                onDragEnd = { selectedBar = null },
+                onDragCancel = { selectedBar = null }
             )
         }
     ) {
@@ -171,10 +171,13 @@ fun PartTrendBarChart(
                     CornerRadius(4f, 4f),
                     style = Stroke(width = 1.5.dp.toPx())
                 )
-                val label = "${value.toInt()}组"
-                val textLayout = measurer.measure(label, tooltipStyle)
-                val boxW = textLayout.size.width + 14.dp.toPx()
-                val boxH = textLayout.size.height + 6.dp.toPx()
+                val bucket = values.getOrNull(index)
+                val line1 = bucket?.label ?: ""
+                val line2 = "${value.toInt()}组 · ${bucket?.trainingDays ?: 0}天 · ${String.format("%.0f", bucket?.volumeKg ?: 0.0)}kg"
+                val layout1 = measurer.measure(line1, tooltipStyle)
+                val layout2 = measurer.measure(line2, tooltipStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal))
+                val boxW = maxOf(layout1.size.width, layout2.size.width) + 16.dp.toPx()
+                val boxH = layout1.size.height + layout2.size.height + 10.dp.toPx()
                 val centerX = left + barWidth / 2f
                 val boxLeft = (centerX - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
                 val boxTop = (top - boxH - 4.dp.toPx()).coerceAtLeast(0f)
@@ -182,13 +185,18 @@ fun PartTrendBarChart(
                     colors.onSurface,
                     Offset(boxLeft, boxTop),
                     Size(boxW, boxH),
-                    CornerRadius(boxH / 2f, boxH / 2f)
+                    CornerRadius(10.dp.toPx(), 10.dp.toPx())
                 )
                 drawText(
-                    textLayout,
-                    topLeft = Offset(boxLeft + (boxW - textLayout.size.width) / 2f, boxTop + (boxH - textLayout.size.height) / 2f)
+                    layout1,
+                    topLeft = Offset(boxLeft + (boxW - layout1.size.width) / 2f, boxTop + 4.dp.toPx())
+                )
+                drawText(
+                    layout2,
+                    topLeft = Offset(boxLeft + (boxW - layout2.size.width) / 2f, boxTop + 4.dp.toPx() + layout1.size.height)
                 )
             }
         }
     }
 }
+

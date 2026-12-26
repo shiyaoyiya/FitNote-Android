@@ -92,7 +92,7 @@ fun UnderlineTextTabs(
                             role = Role.Tab,
                         ) {
                             if (index != selectedIndex) {
-                                fitHaptics.selection()
+                                fitHaptics.tick()
                                 latestOnSelect(index)
                             }
                         }

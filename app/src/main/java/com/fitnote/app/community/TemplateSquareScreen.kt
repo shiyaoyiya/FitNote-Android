@@ -1,4 +1,6 @@
 package com.fitnote.app.community
+import androidx.compose.ui.graphics.graphicsLayer
+import com.fitnote.app.ui.components.CompactPullRefreshIndicator
 import com.fitnote.app.ui.components.UnderlineTextTabs
 
 import androidx.activity.compose.BackHandler
@@ -269,20 +271,19 @@ fun TemplateSquareScreen(
                         onRefresh = onRefresh,
                         state = squarePullState,
                         indicator = {
-                            androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
-                                state = squarePullState,
-                                isRefreshing = state.loading && state.templates.isNotEmpty(),
-                                modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight + 4.dp).testTag("square-refresh-indicator")
-                            )
+                            CompactPullRefreshIndicator(
+                            state = squarePullState,
+                            isRefreshing = state.loading && state.templates.isNotEmpty(),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight + 8.dp)
+                        )
                         },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize().testTag("square-list"),
+                        modifier = Modifier.fillMaxSize().graphicsLayer { val f = if (state.loading && state.templates.isNotEmpty()) 1f else squarePullState.distanceFraction.coerceIn(0f, 1f); translationY = f * 54.dp.toPx() }.testTag("square-list"),
                         state = squareListState,
                         contentPadding = listPadding,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        overscrollEffect = squareOverscrollEffect
                     ) {
                         if (state.loading) {
                             item("square-loading-item") {
@@ -997,6 +998,7 @@ private fun SquareMessagePanel(
         )
     }
 }
+
 
 
 

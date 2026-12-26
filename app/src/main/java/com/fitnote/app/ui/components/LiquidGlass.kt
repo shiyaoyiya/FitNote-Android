@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -41,7 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,7 +82,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -133,6 +137,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.lerp as utilLerp
 import com.kyant.backdrop.backdrops.rememberBackdrop
 import com.kyant.shapes.Capsule
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
@@ -965,7 +970,7 @@ fun LiquidGlassSlider(
                         val stepInt = snapped.roundToInt()
                         if (stepInt != lastHapticStep) {
                             lastHapticStep = stepInt
-                            fitHaptics.selection()
+                            fitHaptics.tick()
                         }
                     }
                     latestOnValueChange(snapped)
@@ -997,7 +1002,7 @@ fun LiquidGlassSlider(
                             val targetValue = snapSliderValue(raw, valueRange, stepSize)
                             dampedDragAnimation.animateToValue(targetValue)
                             latestOnValueChange(targetValue)
-                            fitHaptics.selection()
+                            fitHaptics.tick()
                         }
                     }
                     .height(6.dp)
@@ -1202,9 +1207,9 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     // 自然内容高度（无界测量得到）；内容足够高（> 屏幕 60%）才启用半屏 / 全屏两档（#70）。
     var naturalHeightPx by remember { mutableStateOf(0f) }
     val detent = remember { Animatable(0f) } // 0 = 半屏（默认），1 = 全屏
-    val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.40f
+    val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.30f
     val halfHeightPx = screenHeightPx * 0.56f
-    val fullHeightPx = (screenHeightPx * 0.94f).coerceAtMost(naturalHeightPx)
+    val fullHeightPx = screenHeightPx * 0.94f
     val detentRange = (fullHeightPx - halfHeightPx).coerceAtLeast(1f)
     val displayHeightPx = if (tallSheet) {
         halfHeightPx + (fullHeightPx - halfHeightPx) * detent.value.coerceIn(0f, 1f)
@@ -1221,6 +1226,67 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
         }
     }
     val dragVelocity = remember { VelocityTracker() }
+    var dragStartDetent by remember { mutableStateOf(0f) }
+    var dragRaw by remember { mutableFloatStateOf(0f) }
+    // 内容区滚到手感边界时把竖直拖动交给抽屉抬升/收回到另一档（和 mochi 底部面板同一套嵌套滚动思路）：
+    // 还没到全屏前向上滑先拉高面板，到顶后再滚内部列表；列表已经滚到顶还继续下滑时再把面板收回半屏。
+    var nestedMoving by remember { mutableStateOf(false) }
+    var nestedRaw by remember { mutableFloatStateOf(0f) }
+    val sheetNested = remember(tallSheet, detentRange) {
+        fun move(dy: Float): Float {
+            if (!nestedMoving) {
+                nestedMoving = true
+                nestedRaw = detent.value
+                dragStartDetent = detent.value
+            }
+            nestedRaw = (nestedRaw - dy / detentRange).coerceIn(0f, 1f)
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { detent.snapTo(nestedRaw) }
+            return dy
+        }
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
+                val dy = available.y
+                // 往上滑（dy < 0）：面板还没到全屏，先把自己拉到全屏；到顶后放手给列表滚。
+                if (dy < 0f) {
+                    val topDetent = if (nestedMoving) nestedRaw else detent.value
+                    if (topDetent < 0.999f) {
+                        return Offset(0f, move(dy))
+                    }
+                    nestedMoving = false
+                }
+                return Offset.Zero
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
+                // 列表滚到顶后还继续往下拖（available.y > 0）：开始收面板。
+                if (available.y > 0f && detent.value > 0.001f) {
+                    return Offset(0f, move(available.y))
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!nestedMoving) return Velocity.Zero
+                nestedMoving = false
+                if (!tallSheet) return Velocity.Zero
+                val current = nestedRaw.coerceIn(0f, 1f)
+                if (current >= 0.999f) return Velocity.Zero
+                val movingUp = current >= dragStartDetent
+                val strongFling = kotlin.math.abs(available.y) > 350f
+                val target = when {
+                    current <= 0.001f -> 0f
+                    strongFling && movingUp -> 1f
+                    strongFling && !movingUp -> 0f
+                    current > 0.45f -> 1f
+                    else -> 0f
+                }
+                if ((dragStartDetent >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
+                detent.animateTo(target, Motion.spec(Motion.Control))
+                nestedRaw = target
+                return Velocity.Zero
+            }
+        }
+    }
     // 外层包裹块拿来做整块上滑 / 下滑：按显示高度平移，整个面板（含内边距与系统栏留白）
     // 一起移出屏幕底边，不会留下半截露在底边。
     Box(
@@ -1235,27 +1301,29 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 }
             )
             .onSizeChanged { if (!tallSheet) naturalHeightPx = it.height.toFloat() }
+            .nestedScroll(sheetNested)
             .pointerInput(state, tallSheet, screenHeightPx, naturalHeightPx) {
                 detectVerticalDragGestures(
-                    onDragStart = { offset -> dragVelocity.resetTracking(); dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset) },
+                    onDragStart = { offset ->
+                        nestedMoving = false
+                        dragStartDetent = detent.value
+                        dragRaw = detent.value
+                        dragVelocity.resetTracking()
+                        dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset)
+                    },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
                         dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), change.position)
                         if (tallSheet) {
-                            if (detent.value <= 0.001f && dragAmount > 0f) {
+                            if (dragRaw <= 0.001f && dragAmount > 0f) {
                                 // 半屏继续往下拖 → 累积关闭位移
                                 scope.launch { dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f)) }
-                            } else if (detent.value >= 0.999f && dragAmount < 0f) {
+                            } else if (dragRaw >= 0.999f && dragAmount < 0f) {
                                 // 已全屏继续上拖 → 吸收，不再放大
                             } else {
-                                scope.launch {
-                                    val prev = detent.value
-                                    val next = (prev - dragAmount / detentRange).coerceIn(0f, 1f)
-                                    if ((prev < 0.5f && next >= 0.5f) || (prev >= 0.5f && next < 0.5f) || (prev < 0.98f && next >= 0.98f) || (prev > 0.02f && next <= 0.02f)) {
-                                        sheetHaptics.tick()
-                                    }
-                                    detent.snapTo(next)
-                                }
+                                dragRaw = (dragRaw - dragAmount / detentRange).coerceIn(0f, 1f)
+                                val next = dragRaw
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) { detent.snapTo(next) }
                             }
                         } else {
                             scope.launch {
@@ -1276,15 +1344,15 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                             } else {
                                 scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
                             }
-                        } else if (tallSheet && detent.value > 0.0001f) {
+                        } else if (tallSheet && dragRaw > 0.0001f) {
                             // 松手吸到最近档位：上甩/过半 → 全屏，下甩/未过半 → 半屏。
                             val target = when {
                                 vy < -500f -> 1f
                                 vy > 650f -> 0f
-                                detent.value > 0.45f -> 1f
+                                dragRaw > 0.45f -> 1f
                                 else -> 0f
                             }
-                            if ((detent.value >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
+                            if ((dragStartDetent >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
                             scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
                         } else if (!tallSheet) {
                             val tallThreshold = naturalHeightPx * 0.22f
@@ -1303,8 +1371,8 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                             dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f))
                         }
                         if (tallSheet) {
-                            val target = if (detent.value > 0.45f) 1f else 0f
-                            if ((detent.value >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
+                            val target = if (dragRaw > 0.45f) 1f else 0f
+                            if ((dragStartDetent >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
                             scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
                         }
                     }
@@ -1322,7 +1390,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 .padding(horizontal = 8.dp, vertical = 6.dp)
                 .semantics { dialog() }
                 .then(
-                    if (tallSheet) Modifier.wrapContentHeight(unbounded = true, align = Alignment.Top) else Modifier
+                    if (tallSheet) Modifier.fillMaxHeight() else Modifier
                 )
                 .then(
                     when {
@@ -1369,7 +1437,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 LocalGlassOnGlass provides useGlass,
                 LocalStaticGlassStyle provides imeDegraded
             ) {
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().then(if (tallSheet) Modifier.fillMaxHeight() else Modifier)) {
                     if (tallSheet) {
                         Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                             Box(
@@ -1741,6 +1809,11 @@ half4 main(float2 coord) {
         )
     }
 }
+
+
+
+
+
 
 
 

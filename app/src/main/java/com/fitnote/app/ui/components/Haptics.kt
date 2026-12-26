@@ -1,89 +1,66 @@
 package com.fitnote.app.ui.components
 
-import android.content.Context
 import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 
 /**
- * 全 App 统一的轻震入口（#57）。
- *
- * 原先直接走系统 HapticFeedbackConstants，实际时长完全由厂商/系统决定（不少机型 CLOCK_TICK / CONTEXT_CLICK 会拖到 25–50ms）。
- * 现在改为直接控制振动器时长（单位毫秒），做到短促干净；没有振幅控制 / 无振动器时退回系统轻震。
+ * 触觉反馈入口：和 mochi-compose 的 MochiHaptics 完全同款做法 ——
+ * 不走 Vibrator 自定义毫秒（那种会发闷、发散），而是调用 View.performHapticFeedback 的系统调校触感常量，
+ * 由厂商马达驱动给出短促、扎实的波形。tick 额外加 24ms 节流，避免一次拖动连发。
  */
 @Stable
-class FitHaptics internal constructor(
-    private val view: View?,
-    private val vibrator: Vibrator?,
-) {
-    private fun vibrateMs(ms: Long, fallbackConstant: Int) {
-        val v = vibrator
-        if (v != null && v.hasVibrator()) {
-            try {
-                val effect = if (Build.VERSION.SDK_INT >= 26) {
-                    VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
-                }
-                v.vibrate(effect)
-                return
-            } catch (_: Throwable) {
-                // 某些 ROM 限制后台振动时静默回落。
-            }
-        }
+class FitHaptics internal constructor(private val view: View?) {
+    private var lastTickAt = 0L
+
+    private fun perform(constant: Int) {
         try {
-            view?.performHapticFeedback(fallbackConstant)
+            view?.performHapticFeedback(constant)
         } catch (_: Throwable) {
-            // 测试环境没有真实 View 时静默跳过。
+            // 测试环境或宿主不支持时静默跳过。
         }
     }
 
-    /** 轻刻度（滑杆过档、开关过中点、底栏切换、抽屉过档）：8ms。 */
-    fun tick() = vibrateMs(TICK_MS, HapticFeedbackConstants.CLOCK_TICK)
+    /** 轻刻度（底栏切换、滑杆过档、分段切换、抽屉换档）：CLOCK_TICK，短促扎实。 */
+    fun tick() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastTickAt < TICK_GAP_MS) return
+        lastTickAt = now
+        perform(HapticFeedbackConstants.CLOCK_TICK)
+    }
 
-    /** 选中（筛选芯片、列表项）：10ms。 */
-    fun selection() = vibrateMs(SELECTION_MS, HapticFeedbackConstants.CONTEXT_CLICK)
+    /** 列表选中：CONTEXT_CLICK。 */
+    fun selection() = perform(HapticFeedbackConstants.CONTEXT_CLICK)
 
-    /** 完成（完成一组训练、长按确认按满）：16ms。 */
-    fun confirm() = vibrateMs(CONFIRM_MS, HapticFeedbackConstants.CONFIRM)
+    /** 完成/确认：CONFIRM（低版本退 CONTEXT_CLICK）。 */
+    fun confirm() = perform(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+        else HapticFeedbackConstants.CONTEXT_CLICK
+    )
 
-    /** 长按起手：12ms。 */
-    fun longPress() = vibrateMs(LONG_PRESS_MS, HapticFeedbackConstants.LONG_PRESS)
+    /** 长按成立：LONG_PRESS。 */
+    fun longPress() = perform(HapticFeedbackConstants.LONG_PRESS)
+
+    /** 越过会改变松手结果的手势阈值：GESTURE_THRESHOLD_ACTIVATE（低版本退 CONFIRM）。 */
+    fun threshold() = perform(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+        else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+        else HapticFeedbackConstants.CONTEXT_CLICK
+    )
 
     companion object {
-        /** 以下为各档位振动时长（毫秒），想更短/更长直接改这里即可。 */
-        const val TICK_MS = 8L
-        const val SELECTION_MS = 10L
-        const val CONFIRM_MS = 16L
-        const val LONG_PRESS_MS = 12L
+        /** 与 mochi 一致：同一实例两次 tick 至少间隔 24ms。 */
+        const val TICK_GAP_MS = 24L
     }
 }
 
 @Composable
 fun rememberFitHaptics(): FitHaptics {
     val view = LocalView.current
-    val context = LocalContext.current
-    return remember(view, context) {
-        val vibrator = try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                manager?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-        } catch (_: Throwable) {
-            null
-        }
-        FitHaptics(view, vibrator)
-    }
+    return remember(view) { FitHaptics(view) }
 }

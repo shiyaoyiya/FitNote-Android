@@ -697,7 +697,7 @@ private fun DayActionEditorSheet(
     Column(
         Modifier
             .fillMaxWidth()
-            .heightIn(max = 636.dp)
+            .fillMaxHeight()
             .onGloballyPositioned { viewport = it }
             .verticalScroll(scroll)
             .padding(horizontal = 20.dp)
@@ -2294,4 +2294,5 @@ private fun nextLabelAfterFinishing(
         name
     }
 }
+
 

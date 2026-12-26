@@ -586,7 +586,7 @@ fun TemplatePickerSheetContent(
             Text("还没有可用模板，先到模板中心新建一个。", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
         } else {
             Column(
-                Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 templates.forEach { tpl ->
@@ -763,7 +763,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     val originRect = remember(id) { TemplateShareOrigin.rect }
     val detailEnter = remember(id) { Animatable(if (detailMotionOn) 0f else 1f) }
     LaunchedEffect(id, detailMotionOn) {
-        if (detailMotionOn) detailEnter.animateTo(1f, com.fitnote.app.ui.components.Motion.spec(com.fitnote.app.ui.components.Motion.Bounce)) else detailEnter.snapTo(1f)
+        if (detailMotionOn) detailEnter.animateTo(1f, com.fitnote.app.ui.components.Motion.spec(com.fitnote.app.ui.components.Motion.Page)) else detailEnter.snapTo(1f)
     }
     Box(
         Modifier.fillMaxSize().testTag("template-detail").graphicsLayer {
@@ -776,7 +776,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                 scaleY = startSy + (1f - startSy) * p
                 translationX = (1f - p) * (o.left + o.width / 2f - size.width / 2f)
                 translationY = (1f - p) * (o.top + o.height / 2f - size.height / 2f)
-                alpha = 0.55f + 0.45f * p
+                alpha = 1f
                 shape = RoundedCornerShape(((1f - p) * 20f).dp)
                 clip = p < 0.995f
             } else {
@@ -908,12 +908,24 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                                     plusTag = "template-target-plus-$actionId",
                                     valueTag = "template-target-value-$actionId",
                                     content = {
-                                        RollingNumberText(
-                                            value = "$it 组",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            textAlign = TextAlign.Center,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            RollingNumberText(
+                                                value = it.toString(),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                "组",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
                                     },
                                 )
                             }
@@ -1136,7 +1148,7 @@ private fun AddActionSheetContent(
         }
     }
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 22.dp, bottom = 16.dp)
+        Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 20.dp).padding(top = 22.dp, bottom = 16.dp)
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -1159,7 +1171,7 @@ private fun AddActionSheetContent(
             Text("没有匹配的动作", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
         } else {
             Column(
-                Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 filtered.forEach { action ->
@@ -1189,6 +1201,9 @@ private fun AddActionSheetContent(
         }
     }
 }
+
+
+
 
 
 
