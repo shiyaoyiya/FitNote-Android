@@ -172,7 +172,7 @@ fun LiquidBottomBar(
                     animationScope.launch {
                         offsetAnimation.animateTo(
                             0f,
-                            spring(1f, 300f, 0.5f)
+                            Motion.spec(Motion.Settle, 0.5f)
                         )
                     }
                     if (switched) {

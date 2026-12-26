@@ -422,7 +422,7 @@ fun BackupLiquidBall(
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.955f else 1f,
-        animationSpec = spring(dampingRatio = 0.52f, stiffness = 520f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "backupBallPress"
     )
 

@@ -58,6 +58,7 @@ import com.fitnote.app.domain.StatBaselineRules
 import com.fitnote.app.domain.StatPartDisplayRules
 import com.fitnote.app.domain.StatRangeMode
 import com.fitnote.app.domain.StatTrainingStatus
+import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
@@ -175,19 +176,12 @@ fun StatBaselineStatusPanel(
                         val targetTopPx = topsPx.getOrElse(index) { 0f }
                         val animatedTopPx by animateFloatAsState(
                             targetValue = targetTopPx,
-                            animationSpec = spring(
-                                dampingRatio = 0.82f,
-                                stiffness = 520f,
-                                visibilityThreshold = 0.5f
-                            ),
+                            animationSpec = Motion.spec(Motion.Control, 0.5f),
                             label = "stat-row-top-$partId"
                         )
                         val lifted by animateFloatAsState(
                             targetValue = if (isDragging) 1f else 0f,
-                            animationSpec = spring(
-                                dampingRatio = 0.72f,
-                                stiffness = Spring.StiffnessMediumLow
-                            ),
+                            animationSpec = Motion.spec(Motion.Control, 0.001f),
                             label = "stat-row-lift-$partId"
                         )
                         val rowShape = RoundedCornerShape(16.dp)

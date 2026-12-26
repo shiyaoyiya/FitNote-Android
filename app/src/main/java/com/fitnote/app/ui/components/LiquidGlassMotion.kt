@@ -125,10 +125,13 @@ internal class InteractiveHighlight(
     val position: (size: Size, offset: Offset) -> Offset = { _, offset -> offset }
 ) {
 
-    private val pressProgressAnimationSpec =
-        spring(0.5f, 300f, 0.001f)
+    // 按下走 PressDown（更快起），松手走 PressRelease（约 8% 过冲），都来自统一档位表。
+    private val pressDownAnimationSpec =
+        Motion.spec(Motion.PressDown, 0.001f)
+    private val pressReleaseAnimationSpec =
+        Motion.spec(Motion.PressRelease, 0.001f)
     private val positionAnimationSpec =
-        spring(0.5f, 300f, Offset.VisibilityThreshold)
+        Motion.spec(Motion.PressRelease, Offset.VisibilityThreshold)
 
     private val pressProgressAnimation =
         Animatable(0f, 0.001f)
@@ -199,19 +202,19 @@ half4 main(float2 coord) {
                 onDragStart = { down ->
                     startPosition = down.position
                     animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
+                        launch { pressProgressAnimation.animateTo(1f, pressDownAnimationSpec) }
                         launch { positionAnimation.snapTo(startPosition) }
                     }
                 },
                 onDragEnd = {
                     animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
+                        launch { pressProgressAnimation.animateTo(0f, pressReleaseAnimationSpec) }
                         launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
                     }
                 },
                 onDragCancel = {
                     animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
+                        launch { pressProgressAnimation.animateTo(0f, pressReleaseAnimationSpec) }
                         launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
                     }
                 }
@@ -234,16 +237,17 @@ internal class DampedDragAnimation(
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
 ) {
 
+    // 统一走 Motion 档位：值落位 Control（有重量感）、速度/按压/缩放 PressRelease、按压进度 QuickSettle。
     private val valueAnimationSpec =
-        spring(1f, 1000f, visibilityThreshold)
+        Motion.spec(Motion.Control, visibilityThreshold)
     private val velocityAnimationSpec =
-        spring(0.5f, 300f, visibilityThreshold * 10f)
+        Motion.spec(Motion.PressRelease, visibilityThreshold * 10f)
     private val pressProgressAnimationSpec =
-        spring(1f, 1000f, 0.001f)
+        Motion.spec(Motion.QuickSettle, 0.001f)
     private val scaleXAnimationSpec =
-        spring(0.6f, 250f, 0.001f)
+        Motion.spec(Motion.PressRelease, 0.001f)
     private val scaleYAnimationSpec =
-        spring(0.7f, 250f, 0.001f)
+        Motion.spec(Motion.PressRelease, 0.001f)
 
     private val valueAnimation =
         Animatable(initialValue, visibilityThreshold)

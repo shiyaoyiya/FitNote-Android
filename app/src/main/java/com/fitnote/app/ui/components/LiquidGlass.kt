@@ -441,15 +441,16 @@ fun LiquidGlassFilterChip(
     val accent = tint ?: if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val fitHaptics = rememberFitHaptics()
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     val selection by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.Control, 0.001f),
         label = "filterChipSelection"
     )
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.93f else if (selected) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = 550f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "filterChipScale"
     )
     val restSurface = if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color(0xFFFAFAFA).copy(alpha = 0.52f)
@@ -520,7 +521,10 @@ fun LiquidGlassFilterChip(
                 indication = null,
                 enabled = enabled,
                 role = role,
-                onClick = onClick
+                onClick = {
+                    if (enabled) fitHaptics.selection()
+                    onClick()
+                }
             )
             .then(glass)
             .padding(horizontal = 14.dp, vertical = 8.dp),

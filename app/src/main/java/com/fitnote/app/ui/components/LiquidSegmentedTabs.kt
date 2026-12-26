@@ -165,7 +165,7 @@ internal fun GlassSegmentedTabs(
                     animationScope.launch {
                         offsetAnimation.animateTo(
                             0f,
-                            spring(1f, 300f, 0.5f)
+                            Motion.spec(Motion.Settle, 0.5f)
                         )
                     }
                 },
@@ -488,7 +488,7 @@ private fun OpaqueSegmentedTabs(
     LaunchedEffect(selectedIndex) {
         pos.animateTo(
             selectedIndex.toFloat(),
-            spring(dampingRatio = 0.72f, stiffness = 360f, visibilityThreshold = 0.001f)
+            Motion.spec(Motion.Control, 0.001f)
         )
     }
     BoxWithConstraints(

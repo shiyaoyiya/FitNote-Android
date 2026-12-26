@@ -24,6 +24,7 @@ import com.fitnote.app.ui.components.StaggerRevealItem
 import com.fitnote.app.ui.components.rememberDragReorderState
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.components.rememberFinishEmphasis
+import com.fitnote.app.ui.components.rememberFitHaptics
 import com.fitnote.app.ui.components.rememberStaggerReveal
 import com.fitnote.app.ui.components.rememberTickPulse
 import com.fitnote.app.ui.components.TopChrome
@@ -1330,9 +1331,11 @@ private fun ActionEntryCard(
         BodyweightMode.ASSISTED -> "辅助"
         BodyweightMode.EXTERNAL -> "负重"
     }
+    val fitHaptics = rememberFitHaptics()
     val submitSet = {
         val saved = onAdd(if (isBodyweight) "" else weight, reps, activeMode, currentSide)
         if (saved) {
+            fitHaptics.confirm()
             touched = false
             if (sideFlow) {
                 sideManualRaw = null

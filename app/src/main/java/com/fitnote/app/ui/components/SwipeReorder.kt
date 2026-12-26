@@ -262,7 +262,7 @@ fun SwipeDragReorderColumn(
                     }
                     slotY.animateTo(
                         top.toFloat(),
-                        spring(dampingRatio = 0.82f, stiffness = 520f, visibilityThreshold = 0.5f)
+                        Motion.spec(Motion.Control, 0.5f)
                     )
                 }
                 val displayTop = when {
@@ -272,7 +272,7 @@ fun SwipeDragReorderColumn(
                 }
                 val lifted by animateFloatAsState(
                     targetValue = if (isDragging) 1f else 0f,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f, visibilityThreshold = 0.001f),
+                    animationSpec = Motion.spec(Motion.Control, 0.001f),
                     label = "reorderLift"
                 )
                 val liftScale = 1f + 0.018f * lifted
@@ -375,7 +375,7 @@ private fun ReorderItem(
     val actionWidthPx = with(density) { actionWidth.toPx() }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val swipeSpring = remember { spring(dampingRatio = 0.78f, stiffness = 420f, visibilityThreshold = 0.5f) }
+    val swipeSpring = remember { Motion.spec(Motion.Control, 0.5f) }
     var swiping by remember(id) { mutableStateOf(false) }
     var dragX by remember(id) { mutableFloatStateOf(0f) }
     val restX = remember(id) { Animatable(if (revealed) -actionWidthPx else 0f) }

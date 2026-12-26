@@ -78,6 +78,7 @@ import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
 import com.fitnote.app.platform.createBackupShareIntent
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.BackupLiquidBall
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.components.GlassSegmentedTabs
@@ -748,7 +749,7 @@ private fun LocalHistoryRow(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 520f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "localHistoryRowScale"
     )
     // 静止时 scale=1 不需要图层：不挂 graphicsLayer，列表滚动时每个备份条目少一个 RenderNode 合成层；
@@ -1190,7 +1191,7 @@ private fun CloudHistoryRow(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 520f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "cloudHistoryRowScale"
     )
     BackupCard(
@@ -1682,7 +1683,7 @@ private fun BackupSheetOption(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "backupSheetOptionScale"
     )
     val shape = RoundedCornerShape(18.dp)
@@ -2136,7 +2137,7 @@ private fun BackupGlassActionButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = 550f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "backupGlassButtonScale"
     )
     val shape = RoundedCornerShape(23.dp)

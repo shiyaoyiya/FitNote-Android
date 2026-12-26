@@ -3,6 +3,7 @@ package com.fitnote.app.ui
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.LocalBottomContentInset
@@ -727,7 +728,7 @@ private fun TodayTrainingButton(
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
         targetValue = if (pressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f, visibilityThreshold = 0.001f),
+        animationSpec = Motion.spec(Motion.PressRelease, 0.001f),
         label = "todayTrainingPressScale"
     )
     val shape = RoundedCornerShape(29.dp)

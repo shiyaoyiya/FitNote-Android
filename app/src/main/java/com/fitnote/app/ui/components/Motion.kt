@@ -5,6 +5,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -31,18 +32,76 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.roundToInt
+
+/**
+ * 弹簧档位（口径与 mochi-compose 一致）：响应周期 [responseSeconds]（秒）+ 阻尼比 [dampingRatio]。
+ * 刚度由 `(2π / response)²` 换算，阈值是绝对像素（mochi 约定 0.0005）。
+ */
+data class MotionSpringLevel(
+    val name: String,
+    val responseSeconds: Float,
+    val dampingRatio: Float,
+    val visibilityThreshold: Float = 0.0005f,
+) {
+    val stiffness: Float get() = motionSpringStiffness(responseSeconds)
+}
+
+/** response（秒）→ stiffness：`(2π / response)²`。 */
+internal fun motionSpringStiffness(responseSeconds: Float): Float {
+    val omega = (2.0 * PI / responseSeconds).toFloat()
+    return omega * omega
+}
 
 /**
  * FitNote 动效 token。
  *
- * - 弹簧沿用 Kyant0/AndroidLiquidGlass 参考库的两档参数：`spring(0.5f, 300f)` 带轻微回弹、
- *   `spring(1f, 1000f)` 不回弹且更利落；
+ * - 弹簧统一为 8 档（口径与 mochi-compose 一致：response 周期秒数 + damping 阻尼比）：
+ *   [Page] / [Present] / [Control] / [Settle] / [QuickSettle] / [Bounce] / [PressDown] / [PressRelease]；
  * - 时长固定三档 tween（120 / 220 / 320ms），另有一档专用于休息倒计时圆环每秒补间的
  *   线性 1000ms；
- * - 新动效只引用这里的 token，不再就地写时间数字。
+ * - 新动效只引用这里的 token，不再就地写时间数字或弹簧参数。
  */
 object Motion {
+    // —— 弹簧 8 档（stiffness = (2π / response)²，单位与 Compose spring(stiffness) 一致） ——
+
+    /** 翻页 / 大块位移落位：临界阻尼，约 0.42s 收尾。 */
+    val Page = MotionSpringLevel("Page", responseSeconds = 0.42f, dampingRatio = 1f)
+
+    /** 弹窗、面板、卡片的展开与入场：约 0.42s，轻微回弹（5%）。 */
+    val Present = MotionSpringLevel("Present", responseSeconds = 0.42f, dampingRatio = 0.86f)
+
+    /** 选中 / 落位 / 滑杆值：约 0.34s，过冲 0.5%，落位有重量感。 */
+    val Control = MotionSpringLevel("Control", responseSeconds = 0.34f, dampingRatio = 0.86f)
+
+    /** 共享元素标题、一般位移落位：临界阻尼，约 0.28s。 */
+    val Settle = MotionSpringLevel("Settle", responseSeconds = 0.28f, dampingRatio = 1f)
+
+    /** 快速透明度 / 指示器变化：临界阻尼，约 0.16s。 */
+    val QuickSettle = MotionSpringLevel("QuickSettle", responseSeconds = 0.16f, dampingRatio = 1f)
+
+    /** 「弹一下」：卡片入场、节拍脉冲，约 0.34s，过冲 12.6%。 */
+    val Bounce = MotionSpringLevel("Bounce", responseSeconds = 0.34f, dampingRatio = 0.55f)
+
+    /** 按下：约 0.22s 起手，过冲 8.4%（按下的快速跟手）。 */
+    val PressDown = MotionSpringLevel("PressDown", responseSeconds = 0.22f, dampingRatio = 0.62f)
+
+    /** 松手回弹 / 按压缩放：约 0.38s，过冲 8.4%。 */
+    val PressRelease = MotionSpringLevel("PressRelease", responseSeconds = 0.38f, dampingRatio = 0.62f)
+
+    /** 全部 8 档，供单测与「全部常量都有对应换算」检查使用。 */
+    val levels: List<MotionSpringLevel> = listOf(
+        Page, Present, Control, Settle, QuickSettle, Bounce, PressDown, PressRelease
+    )
+
+    /** Float 弹簧：使用档位自带的绝对阈值（默认 0.0005）。 */
+    fun spec(level: MotionSpringLevel): SpringSpec<Float> = spec(level, level.visibilityThreshold)
+
+    /** 任意类型的弹簧：可传入该类型自己的可见性阈值（如 Offset.VisibilityThreshold）。 */
+    fun <T> spec(level: MotionSpringLevel, visibilityThreshold: T): SpringSpec<T> =
+        spring(dampingRatio = level.dampingRatio, stiffness = level.stiffness, visibilityThreshold = visibilityThreshold)
+
     const val Fast = 120
     const val Base = 220
     const val Slow = 320
@@ -55,11 +114,11 @@ object Motion {
     /** 逐项铺开的总时长：第一项先走 [StaggerItem]，此后每隔 [StaggerStep] 多铺开一项。 */
     fun staggerTotalMs(count: Int): Int = StaggerItem + (count - 1).coerceAtLeast(0) * StaggerStep
 
-    /** 阻尼弹簧（轻微回弹）：参考库 spring(0.5f, 300f)，用于卡片 / 浮层入场。 */
-    fun <T> springBouncy(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.5f, stiffness = 300f)
+    /** 阻尼弹簧（轻微回弹）：对应 [Bounce] 档（约 0.34s，过冲 12.6%），用于卡片 / 浮层入场。 */
+    fun springBouncy(): SpringSpec<Float> = spec(Bounce)
 
-    /** 阻尼弹簧（不回弹、更利落）：参考库 spring(1f, 1000f)，用于位移与展开。 */
-    fun <T> springSnappy(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 1000f)
+    /** 阻尼弹簧（不回弹、更利落）：对应 [QuickSettle] 档（约 0.16s），用于位移与展开。 */
+    fun springSnappy(): SpringSpec<Float> = spec(QuickSettle)
 
     // —— 生长 / 错峰入场（统计柱状图、动作历史页、日历→训练页共享元素转场） ——
 
@@ -78,8 +137,8 @@ object Motion {
     const val SharedItemEnter = 220
     const val SharedContentExit = 140
 
-    /** 共享元素变形：阻尼比 1、刚度 300 的过阻尼弹簧，约 380~420ms 收尾，无过冲、无弹跳。 */
-    fun <T> springSharedElement(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 300f)
+    /** 共享元素变形：对应 [Settle] 档（临界阻尼、约 0.28s 收尾），无过冲、无弹跳。 */
+    fun springSharedElement(): SpringSpec<Float> = spec(Settle)
 
     // —— 日历→训练页容器变换（Container Transform：源日期格/今日胶囊的表面展开到全屏） ——
 
