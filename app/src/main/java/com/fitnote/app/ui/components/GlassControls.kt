@@ -242,7 +242,7 @@ fun Modifier.fitLiquidGlassSurface(
  */
 @Composable
 fun Modifier.fitGlassCardSurface(
-    shape: Shape = G2RoundedCornerShape(24.dp),
+    shape: Shape = RoundedCornerShape(24.dp),
     solidSurface: Boolean = false
 ): Modifier {
     val effects = LocalVisualEffects.current
@@ -400,7 +400,7 @@ fun GlassInputField(
     supportingText: (@Composable () -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape: Shape = G2RoundedCornerShape(16.dp)
+    val shape: Shape = RoundedCornerShape(16.dp)
     var focused by remember { mutableStateOf(false) }
     val focusGlow by animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
@@ -497,7 +497,7 @@ fun GlassInputField(
 fun GlassPanel(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    shape: Shape = G2RoundedCornerShape(24.dp),
+    shape: Shape = RoundedCornerShape(24.dp),
     contentPadding: PaddingValues = PaddingValues(18.dp),
     verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(6.dp),
     solidSurface: Boolean = false,

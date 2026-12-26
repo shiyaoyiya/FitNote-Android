@@ -4,6 +4,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.offset
+import kotlinx.coroutines.delay
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
@@ -89,6 +94,7 @@ fun GlassDropdown(
     var triggerWidthPx by remember { mutableIntStateOf(0) }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
+        animationSpec = Motion.spec(Motion.Control),
         label = "glassDropdownArrow"
     )
     val shape = RoundedCornerShape(percent = 50)
@@ -147,7 +153,17 @@ fun GlassDropdown(
                 modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
             )
         }
-        if (expanded) {
+        // 托盘式展开 / 收回（#71）：展开从触发胶囊下方长出，收回缩回出发方向；减弱动态直接切。
+        var rendered by remember { mutableStateOf(expanded) }
+        val motionEnabled = LocalMotionEnabled.current
+        LaunchedEffect(expanded) {
+            if (expanded) rendered = true
+            else {
+                delay(if (motionEnabled) 160 else 0)
+                rendered = false
+            }
+        }
+        if (rendered || expanded) {
             Popup(
                 popupPositionProvider = remember(gapPx, marginPx) {
                     AnchoredDropdownPositionProvider(gapPx, marginPx)
@@ -155,53 +171,74 @@ fun GlassDropdown(
                 onDismissRequest = { expanded = false },
                 properties = PopupProperties(focusable = true)
             ) {
-                // 托盘式展开（#71）：从触发胶囊下方展开，先展开高度再淡入上滑，减弱动态直接显示。
-                var shown by remember { mutableStateOf(false) }
-                val motionEnabled = LocalMotionEnabled.current
-                LaunchedEffect(Unit) { shown = true }
                 AnimatedVisibility(
-                    visible = shown || !motionEnabled,
+                    visible = expanded || !motionEnabled,
                     enter = if (motionEnabled) {
-                        expandVertically(tween(180), expandFrom = Alignment.Top) +
-                            fadeIn(tween(140)) +
-                            slideInVertically(tween(180)) { it / 5 }
+                        expandVertically(tween(300), expandFrom = Alignment.Top) +
+                            fadeIn(tween(180)) +
+                            slideInVertically(tween(300)) { it / 6 }
                     } else {
                         androidx.compose.animation.EnterTransition.None
+                    },
+                    exit = if (motionEnabled) {
+                        shrinkVertically(tween(150), shrinkTowards = Alignment.Top) +
+                            fadeOut(tween(120))
+                    } else {
+                        androidx.compose.animation.ExitTransition.None
                     }
                 ) {
                 GlassPanel(
                     modifier = Modifier
                         .width(menuWidth)
                         .then(if (menuTestTag != null) Modifier.testTag(menuTestTag) else Modifier),
-                    shape = G2RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     solidSurface = true
                 ) {
-                    Column(
-                        Modifier
-                            .heightIn(max = maxMenuHeight)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        options.forEach { option ->
-                            GlassDropdownMenuItem(
-                                label = option.label,
-                                selected = option.value == selectedValue,
-                                testTag = option.testTag,
-                                onClick = {
-                                    fitHaptics.selection()
-                                    expanded = false
-                                    onSelect(option.value)
-                                }
+                    val selectedIndex = options.indexOfFirst { it.value == selectedValue }
+                    val highlightY by animateDpAsState(
+                        targetValue = ((selectedIndex.coerceAtLeast(0)) * 42).dp,
+                        animationSpec = tween(220),
+                        label = "dropdownHighlightY"
+                    )
+                    Box {
+                        // 选中高亮块滑动到新选项位置（#71）。
+                        if (selectedIndex >= 0) {
+                            Box(
+                                Modifier
+                                    .offset(y = highlightY)
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.primary.copy(alpha = 0.13f))
                             )
                         }
-                        if (options.isEmpty() && loadingText != null) {
-                            Text(
-                                loadingText,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant
-                            )
+                        Column(
+                            Modifier
+                                .heightIn(max = maxMenuHeight)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            options.forEach { option ->
+                                GlassDropdownMenuItem(
+                                    label = option.label,
+                                    selected = option.value == selectedValue,
+                                    testTag = option.testTag,
+                                    onClick = {
+                                        fitHaptics.selection()
+                                        expanded = false
+                                        onSelect(option.value)
+                                    }
+                                )
+                            }
+                            if (options.isEmpty() && loadingText != null) {
+                                Text(
+                                    loadingText,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                     if (footer != null) {
@@ -231,7 +268,7 @@ private fun GlassDropdownMenuItem(
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.primary.copy(alpha = 0.13f) else Color.Transparent)
+            .background(Color.Transparent)
             .semantics { this.selected = selected }
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -277,3 +314,5 @@ private class AnchoredDropdownPositionProvider(
         return IntOffset(x, y)
     }
 }
+
+

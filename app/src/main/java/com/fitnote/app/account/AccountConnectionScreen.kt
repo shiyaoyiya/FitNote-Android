@@ -2,6 +2,7 @@ package com.fitnote.app.account
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -234,17 +235,27 @@ fun AccountConnectionScreen(
                             singleLine = true
                         )
                     }
-                    Button(
-                        onClick = {
-                            if (registerMode) {
-                                vm.register(username, password, confirmPassword, registerEmail)
-                            } else {
-                                vm.login(username, password)
-                            }
-                        },
-                        enabled = !state.busy,
-                        modifier = Modifier.fillMaxWidth().testTag("account-submit")
-                    ) { Text(if (registerMode) "注册并登录" else "登录") }
+                    // 加载中按钮（#77）：宽度保持不变，文字隐藏改为居中转圈并禁止重复点击。
+                    Box(Modifier.fillMaxWidth().testTag("account-submit"), contentAlignment = Alignment.Center) {
+                        Button(
+                            onClick = {
+                                if (registerMode) {
+                                    vm.register(username, password, confirmPassword, registerEmail)
+                                } else {
+                                    vm.login(username, password)
+                                }
+                            },
+                            enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (registerMode) "注册并登录" else "登录", color = androidx.compose.ui.graphics.Color.Transparent.takeIf { state.busy } ?: androidx.compose.material3.LocalContentColor.current) }
+                        if (state.busy) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
                     state.message?.let {
                         Text(
                             it,

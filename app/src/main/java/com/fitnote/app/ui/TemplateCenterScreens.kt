@@ -33,6 +33,7 @@ import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -747,7 +748,23 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     val chromeHeight = chromeState.chromeHeight()
     val canSave = name.isNotBlank() && links.isNotEmpty()
 
-    Box(Modifier.fillMaxSize().testTag("template-detail")) {
+    // 容器变换开场（#83）：详情页从卡片略小比例、圆角与 0.94 态放大到整页，内容随后 0.96→1 错峰入场。
+    val detailMotionOn = com.fitnote.app.ui.components.LocalMotionEnabled.current
+    val detailEnter = remember(id) { Animatable(if (detailMotionOn) 0f else 1f) }
+    LaunchedEffect(id, detailMotionOn) {
+        if (detailMotionOn) detailEnter.animateTo(1f, com.fitnote.app.ui.components.Motion.spec(com.fitnote.app.ui.components.Motion.Bounce)) else detailEnter.snapTo(1f)
+    }
+    Box(
+        Modifier.fillMaxSize().testTag("template-detail").graphicsLayer {
+            val p = detailEnter.value.coerceIn(0f, 1f)
+            val s = 0.94f + 0.06f * p
+            scaleX = s
+            scaleY = s
+            alpha = 0.35f + 0.65f * p
+            shape = RoundedCornerShape(((1f - p) * 26f).dp)
+            clip = p < 0.995f
+        }
+    ) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
         Column(
             Modifier
@@ -1147,4 +1164,7 @@ private fun AddActionSheetContent(
         }
     }
 }
+
+
+
 

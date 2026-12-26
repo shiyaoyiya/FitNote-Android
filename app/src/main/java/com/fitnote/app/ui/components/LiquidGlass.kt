@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -1167,7 +1168,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val sheetBackdrop = rememberLayerBackdrop()
-    val shape: Shape = G2RoundedCornerShape(44.dp)
+    val shape: Shape = RoundedCornerShape(44.dp)
     val imeVisible = rememberImeVisible()
     val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
     val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
@@ -1195,6 +1196,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val dragOffset = remember { Animatable(0f) }
     var sheetHeightPx by remember { mutableStateOf(0f) }
+    val dragVelocity = remember { VelocityTracker() }
     // 外层包裹块拿来做整块上滑 / 下滑：按包裹块自身高度平移，整个面板（含内边距与系统栏留白）
     // 一起移出屏幕底边，不会留下半截露在底边。
     Box(
@@ -1204,16 +1206,19 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
             .onSizeChanged { sheetHeightPx = it.height.toFloat() }
             .pointerInput(state) {
                 detectVerticalDragGestures(
-                    onDragStart = {},
+                    onDragStart = { offset -> dragVelocity.resetTracking(); dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset) },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
+                        dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), change.position)
                         scope.launch {
                             dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
                         }
                     },
                     onDragEnd = {
                         val threshold = sheetHeightPx * 0.22f
-                        if (dragOffset.value > threshold || dragOffset.value > 160.dp.toPx()) {
+                        val vy = dragVelocity.calculateVelocity().y
+                        // 快速下滑直接关闭（#70）；慢拖仍按 22% 高度或 160dp 阈值判定。
+                        if (dragOffset.value > threshold || dragOffset.value > 160.dp.toPx() || vy > 1100f) {
                             scope.launch {
                                 dragOffset.snapTo(0f)
                                 dismiss()
@@ -1394,7 +1399,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardBackdrop = rememberLayerBackdrop()
-    val shape: Shape = G2RoundedCornerShape(30.dp)
+    val shape: Shape = RoundedCornerShape(30.dp)
     val imeVisible = rememberImeVisible()
     val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
     val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
@@ -1639,3 +1644,6 @@ half4 main(float2 coord) {
         )
     }
 }
+
+
+

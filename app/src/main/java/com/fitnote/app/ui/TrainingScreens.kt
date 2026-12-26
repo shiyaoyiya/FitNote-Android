@@ -1400,7 +1400,7 @@ private fun ActionEntryCard(
                     if (!next && isLastCard) onLastCardCollapsed()
                 },
                 modifier = Modifier.testTag("workout-action-toggle-$actionId")
-            ) { Text(if (expanded) "收起" else "展开") }
+            ) { com.fitnote.app.ui.components.BlurReplacement(target = expanded) { isExpanded -> Text(if (isExpanded) "收起" else "展开") } }
         }
         // 气泡填充只控制这条“上次第 N 组”快捷气泡；自动带入开启时两者互斥，不显示气泡。
         val bubbleSet = if (sideFlow && currentSide != null) {
@@ -2294,3 +2294,4 @@ private fun nextLabelAfterFinishing(
         name
     }
 }
+
