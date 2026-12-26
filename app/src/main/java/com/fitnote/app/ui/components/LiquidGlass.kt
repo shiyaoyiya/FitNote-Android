@@ -15,7 +15,11 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -1179,7 +1183,8 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     }
     BackHandler(enabled = true) { dismiss() }
 
-    Box(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val screenHeightPx = constraints.maxHeight.toFloat()
         Box(
             Modifier
                 .fillMaxSize()
@@ -1194,41 +1199,107 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
         )
         // 底部抽屉拖拽（#70）：拖拽位移叠加在进出场位移上，松手吸回或超过阈值关闭。
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val dragOffset = remember { Animatable(0f) }
-    var sheetHeightPx by remember { mutableStateOf(0f) }
+    // 自然内容高度（无界测量得到）；内容足够高（> 屏幕 60%）才启用半屏 / 全屏两档（#70）。
+    var naturalHeightPx by remember { mutableStateOf(0f) }
+    val detent = remember { Animatable(0f) } // 0 = 半屏（默认），1 = 全屏
+    val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.50f
+    val halfHeightPx = screenHeightPx * 0.56f
+    val fullHeightPx = (screenHeightPx * 0.94f).coerceAtMost(naturalHeightPx)
+    val detentRange = (fullHeightPx - halfHeightPx).coerceAtLeast(1f)
+    val displayHeightPx = if (tallSheet) {
+        halfHeightPx + (fullHeightPx - halfHeightPx) * detent.value.coerceIn(0f, 1f)
+    } else {
+        naturalHeightPx
+    }
+    LaunchedEffect(state, visible) {
+        if (visible) {
+            detent.snapTo(0f)
+            dragOffset.snapTo(0f)
+        }
+    }
     val dragVelocity = remember { VelocityTracker() }
-    // 外层包裹块拿来做整块上滑 / 下滑：按包裹块自身高度平移，整个面板（含内边距与系统栏留白）
+    // 外层包裹块拿来做整块上滑 / 下滑：按显示高度平移，整个面板（含内边距与系统栏留白）
     // 一起移出屏幕底边，不会留下半截露在底边。
     Box(
         Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .onSizeChanged { sheetHeightPx = it.height.toFloat() }
-            .pointerInput(state) {
+            .then(
+                if (tallSheet) {
+                    Modifier.height(with(density) { displayHeightPx.toDp() }).clipToBounds()
+                } else {
+                    Modifier
+                }
+            )
+            .onSizeChanged { if (!tallSheet) naturalHeightPx = it.height.toFloat() }
+            .pointerInput(state, tallSheet, screenHeightPx, naturalHeightPx) {
                 detectVerticalDragGestures(
                     onDragStart = { offset -> dragVelocity.resetTracking(); dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset) },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
                         dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), change.position)
-                        scope.launch {
-                            dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                        if (tallSheet) {
+                            if (detent.value <= 0.001f && dragAmount > 0f) {
+                                // 半屏继续往下拖 → 累积关闭位移
+                                scope.launch { dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f)) }
+                            } else if (detent.value >= 0.999f && dragAmount < 0f) {
+                                // 已全屏继续上拖 → 吸收，不再放大
+                            } else {
+                                scope.launch {
+                                    val next = (detent.value - dragAmount / detentRange).coerceIn(0f, 1f)
+                                    detent.snapTo(next)
+                                }
+                            }
+                        } else {
+                            scope.launch {
+                                dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                            }
                         }
                     },
                     onDragEnd = {
-                        val threshold = sheetHeightPx * 0.22f
+                        val threshold = if (tallSheet) halfHeightPx * 0.24f else naturalHeightPx * 0.22f
                         val vy = dragVelocity.calculateVelocity().y
-                        // 快速下滑直接关闭（#70）；慢拖仍按 22% 高度或 160dp 阈值判定。
-                        if (dragOffset.value > threshold || dragOffset.value > 160.dp.toPx() || vy > 1100f) {
-                            scope.launch {
-                                dragOffset.snapTo(0f)
-                                dismiss()
+                        if (dragOffset.value > 0f) {
+                            // 半屏向下拖：超过阈值 / 快速下滑关闭，否则弹回半屏。
+                            if (dragOffset.value > threshold || dragOffset.value > 160.dp.toPx() || vy > 1100f) {
+                                scope.launch {
+                                    dragOffset.snapTo(0f)
+                                    dismiss()
+                                }
+                            } else {
+                                scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
                             }
-                        } else {
-                            scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                        } else if (tallSheet && detent.value > 0.0001f) {
+                            // 松手吸到最近档位：上甩/过半 → 全屏，下甩/未过半 → 半屏。
+                            val target = when {
+                                vy < -500f -> 1f
+                                vy > 650f -> 0f
+                                detent.value > 0.45f -> 1f
+                                else -> 0f
+                            }
+                            scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
+                        } else if (!tallSheet) {
+                            val tallThreshold = naturalHeightPx * 0.22f
+                            if (dragOffset.value > tallThreshold || dragOffset.value > 160.dp.toPx() || vy > 1100f) {
+                                scope.launch {
+                                    dragOffset.snapTo(0f)
+                                    dismiss()
+                                }
+                            } else {
+                                scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                            }
                         }
                     },
                     onDragCancel = {
-                        scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                        scope.launch {
+                            dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f))
+                        }
+                        if (tallSheet) {
+                            val target = if (detent.value > 0.45f) 1f else 0f
+                            scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
+                        }
                     }
                 )
             }
@@ -1243,6 +1314,9 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 .imePadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
                 .semantics { dialog() }
+                .then(
+                    if (tallSheet) Modifier.wrapContentHeight(unbounded = true, align = Alignment.Top) else Modifier
+                )
                 .then(
                     when {
                         useGlass && backdrop != null -> {
@@ -1275,6 +1349,11 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                         )
                         else -> Modifier.background(MaterialTheme.colorScheme.surface, shape)
                     }
+                )
+                // 半屏 → 全屏：玻璃表面平滑淡入不透明底色（#70），只叠加底色，不改玻璃配方本身。
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.92f * detent.value.coerceIn(0f, 1f)),
+                    shape
                 )
         ) {
             CompositionLocalProvider(
@@ -1644,6 +1723,8 @@ half4 main(float2 coord) {
         )
     }
 }
+
+
 
 
 
