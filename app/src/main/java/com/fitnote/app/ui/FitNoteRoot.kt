@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -1363,7 +1365,66 @@ fun FitNoteRoot(
     Box(Modifier.fillMaxSize()) {
         // The whole page layer (ambient background + header + current screen) is recorded as the
         // backdrop, so the floating glass tab bar above it refracts live page content.
-        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+        // 全屏右滑返回（#85/#86）：任意位置向右拖动时当前页跟手缩小、右移并透出底层；
+        // 松手超过 28% 屏宽或甩动速度足够则完成返回，否则回弹。仅二级页且开启动效时启用。
+        val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
+        val swipeBack = remember { Animatable(0f) }
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val p = swipeBack.value.coerceIn(0f, 1f)
+            if (p > 0f) {
+                translationX = p * size.width * 0.28f
+                val s = 1f - 0.08f * p
+                scaleX = s
+                scaleY = s
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                clip = true
+                shape = androidx.compose.foundation.shape.RoundedCornerShape((20f * p).dp)
+            }
+        }.pointerInput(swipeBackEnabled) {
+            if (!swipeBackEnabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var locked = false
+                var startX = down.position.x
+                var startY = down.position.y
+                var lastX = startX
+                var lastT = down.uptimeMillis
+                var velocity = 0f
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!ch.pressed) break
+                    val dx = ch.position.x - startX
+                    val dy = ch.position.y - startY
+                    if (!locked) {
+                        if (kotlin.math.abs(dx) > viewConfiguration.touchSlop || kotlin.math.abs(dy) > viewConfiguration.touchSlop) {
+                            if (dx > 0f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) locked = true else break
+                        }
+                    }
+                    if (locked) {
+                        ch.consume()
+                        val dt = (ch.uptimeMillis - lastT).coerceAtLeast(1)
+                        velocity = (ch.position.x - lastX) / dt * 1000f
+                        lastX = ch.position.x
+                        lastT = ch.uptimeMillis
+                        val p = (dx / size.width).coerceIn(0f, 1f)
+                        pageScope.launch { swipeBack.snapTo(p) }
+                    }
+                }
+                if (locked) {
+                    val p = swipeBack.value
+                    if (p > 0.28f || velocity > 900f) {
+                        pageScope.launch {
+                            swipeBack.animateTo(1f, tween(150))
+                            nav.popBackStack()
+                            swipeBack.snapTo(0f)
+                        }
+                    } else {
+                        pageScope.launch { swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease)) }
+                    }
+                }
+            }
+        }.layerBackdrop(backdrop)) {
             AmbientBackground(dark, Modifier.fillMaxSize().layerBackdrop(ambientBackdrop))
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -1897,3 +1958,4 @@ private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
         }
     }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
+

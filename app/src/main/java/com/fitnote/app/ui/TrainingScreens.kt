@@ -1719,18 +1719,18 @@ private fun ActionEntryCard(
             }
             StaggerRevealItem(stagger, itemIndex++, bodyItemCount, Modifier.fillMaxWidth(), bottomGap = 10.dp) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    progressText,
+                com.fitnote.app.ui.components.RollingNumberText(
+                    value = progressText,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("workout-action-progress-$actionId")
                 )
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    volumeText,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                com.fitnote.app.ui.components.RollingNumberText(
+                    value = volumeText,
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("workout-action-volume-$actionId")
                 )
                 Spacer(Modifier.weight(1f))

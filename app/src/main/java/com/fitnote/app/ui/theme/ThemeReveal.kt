@@ -218,8 +218,8 @@ class ThemeRevealController(
     private data class RevealRequest(val targetDark: Boolean, val origin: Offset)
 
     companion object {
-        const val REVEAL_DURATION_MS = 1000
-        val REVEAL_EASING = CubicBezierEasing(0.25f, 0f, 0.15f, 1f)
+        const val REVEAL_DURATION_MS = 420
+        val REVEAL_EASING = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     }
 }
 
