@@ -112,7 +112,17 @@ private fun uniqueNewTemplateName(templates: List<TemplateEntity>): String {
 
 /** Top-level "模板" tab: local templates (drag to reorder) and the community square. */
 internal object TemplateShareOrigin {
+    var templateId: String? = null
     var rect: androidx.compose.ui.geometry.Rect? = null
+
+    fun record(id: String, bounds: androidx.compose.ui.geometry.Rect?) {
+        templateId = id
+        rect = bounds
+    }
+
+    /** 只有当前详情页的模板和最后点击的模板一致才返回来源矩形，避免从其它入口进入时飞错位置。 */
+    fun rectFor(id: String): androidx.compose.ui.geometry.Rect? =
+        rect.takeIf { templateId == id || templateId == android.net.Uri.decode(id) }
 }
 
 @Composable
@@ -465,7 +475,7 @@ private fun LocalTemplateList(
             },
             actionModifier = { templateId -> Modifier.testTag("template-card-delete-$templateId") },
             onClick = { templateId ->
-                TemplateShareOrigin.rect = templateCardBounds[templateId]
+                TemplateShareOrigin.record(templateId, templateCardBounds[templateId])
                 nav.navigate("template/${android.net.Uri.encode(templateId)}")
             }
         ) { templateId ->
@@ -760,7 +770,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
 
     // 容器变换开场：从被点击的那张模板卡片矩形放大到整页（真实位置+尺寸），再回到满屏。
     val detailMotionOn = com.fitnote.app.ui.components.LocalMotionEnabled.current
-    val originRect = remember(id) { TemplateShareOrigin.rect }
+    val originRect = remember(id) { TemplateShareOrigin.rectFor(id) }
     val detailEnter = remember(id) { Animatable(if (detailMotionOn) 0f else 1f) }
     LaunchedEffect(id, detailMotionOn) {
         if (detailMotionOn) detailEnter.animateTo(1f, com.fitnote.app.ui.components.Motion.spec(com.fitnote.app.ui.components.Motion.Page)) else detailEnter.snapTo(1f)

@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
@@ -164,8 +165,16 @@ class MainActivity : ComponentActivity() {
                     val forceGuidePrompt = remember {
                         intent?.getBooleanExtra("fitnote.debug.first_workout_guide", false) == true
                     }
-                    CompositionLocalProvider(LocalThemeModeSwitcher provides switcher) {
-                        FitNoteRoot(
+                    // 对齐 mochi 主题揭开：新主题画面从 0.97 倍微微放大到 1，旧主题快照满屏不动，
+                    // 圆洞扫过时能明确看到新内容从手指处铺开；只在揭开动画期间缩放。
+                    Box(Modifier.fillMaxSize().graphicsLayer {
+                        val active = reveal.snapshot != null
+                        val s = if (active) 0.97f + 0.03f * reveal.progress.coerceIn(0f, 1f) else 1f
+                        scaleX = s
+                        scaleY = s
+                    }) {
+                        CompositionLocalProvider(LocalThemeModeSwitcher provides switcher) {
+                            FitNoteRoot(
                             vm,
                             dark,
                             systemVisualState.reduceMotion,
@@ -180,6 +189,7 @@ class MainActivity : ComponentActivity() {
                             },
                             forceFirstWorkoutGuide = forceGuidePrompt
                         )
+                        }
                     }
                     ThemeRevealOverlay(reveal, Modifier.fillMaxSize())
                 }

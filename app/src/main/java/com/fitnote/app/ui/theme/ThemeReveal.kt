@@ -218,8 +218,9 @@ class ThemeRevealController(
     private data class RevealRequest(val targetDark: Boolean, val origin: Offset)
 
     companion object {
-        const val REVEAL_DURATION_MS = 420
-        val REVEAL_EASING = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+        /** 对齐 mochi 主题揭开时长（640ms）与缓动：之前 420ms + 前快后慢曲线，圆还没看清就扫完了。 */
+        const val REVEAL_DURATION_MS = 640
+        val REVEAL_EASING = CubicBezierEasing(0.3f, 0f, 0.12f, 1f)
     }
 }
 

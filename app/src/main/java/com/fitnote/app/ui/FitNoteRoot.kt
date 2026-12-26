@@ -35,10 +35,18 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.coroutines.resume
+import kotlin.math.roundToInt
+import kotlinx.coroutines.suspendCancellableCoroutine
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -132,6 +140,73 @@ private val tabIcons = mapOf(
 /** Stable instance so FitNoteRoot's per-navigation recomposition doesn't hand LiquidBottomBar a new list. */
 private val liquidTabs = tabs.map { (target, label) -> LiquidTab(target, label, tabIcons[target]) }
 private val topLevelRoutes = tabs.mapTo(mutableSetOf()) { it.first }
+
+/** 预测性返回松手后缩卡要飞回的来源位置（根坐标矩形 + 视觉圆角像素）。 */
+private data class PredictiveReturnOrigin(val bounds: Rect, val cornerPx: Float)
+
+/**
+ * 抓一帧整个窗口画面（含当前预测性返回的缩小预览卡），裁剪后当作静态卡片图飞回来源位置。
+ * 用静态图做缩卡动画，避免每帧重新绘制/重度缩放整张训练页或模板详情页导致掉帧。
+ */
+private suspend fun captureWindowBitmapForPredictive(context: android.content.Context): android.graphics.Bitmap? {
+    val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+        .filterIsInstance<android.app.Activity>().firstOrNull() ?: return null
+    val window = activity.window ?: return null
+    val decor = window.decorView
+    val w = decor.width
+    val h = decor.height
+    if (w <= 0 || h <= 0) return null
+    val bitmap = try {
+        android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    } catch (_: Throwable) {
+        return null
+    }
+    return suspendCancellableCoroutine { cont ->
+        try {
+            android.view.PixelCopy.request(
+                window,
+                bitmap,
+                { result ->
+                    if (result == android.view.PixelCopy.SUCCESS) {
+                        if (cont.isActive) cont.resume(bitmap) else bitmap.recycle()
+                    } else {
+                        bitmap.recycle()
+                        if (cont.isActive) cont.resume(null)
+                    }
+                },
+                android.os.Handler(android.os.Looper.getMainLooper())
+            )
+        } catch (_: Throwable) {
+            bitmap.recycle()
+            if (cont.isActive) cont.resume(null)
+        }
+    }
+}
+
+/**
+ * 非等比缩放图层专用的圆角形状：图层局部坐标用 (rx, ry) 椭圆角，
+ * 经 scaleX/scaleY 变换后视觉上是均匀的圆角，不会因为卡片被压扁而把角拉尖或拉扁。
+ */
+private class PredictiveCloseShape(private val rx: Float, private val ry: Float) : androidx.compose.ui.graphics.Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        density: androidx.compose.ui.unit.Density
+    ): androidx.compose.ui.graphics.Outline {
+        val x = rx.coerceIn(0f, size.width / 2f)
+        val y = ry.coerceIn(0f, size.height / 2f)
+        val corner = CornerRadius(x, y)
+        return androidx.compose.ui.graphics.Outline.Rounded(
+            RoundRect(
+                rect = Rect(0f, 0f, size.width, size.height),
+                topLeft = corner,
+                topRight = corner,
+                bottomRight = corner,
+                bottomLeft = corner
+            )
+        )
+    }
+}
 
 private fun NavDestination.isTopLevelRoute(): Boolean = route in topLevelRoutes
 
@@ -539,11 +614,11 @@ internal class FitNoteNavHostController(context: android.content.Context) : NavH
         (popLockedUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L)
 
     /** 自绘滑出播完后，真正执行出栈（绕开闸门）。 */
-    fun completeEarlyPop() {
+    fun completeEarlyPop(): Boolean {
         mainHandler.removeCallbacks(unlockRunnable)
         pendingPop = false
         popLocked = false
-        super.popBackStack()
+        return super.popBackStack()
     }
 
     private fun gatedPop(action: () -> Boolean): Boolean {
@@ -1384,6 +1459,16 @@ fun FitNoteRoot(
         // 返回过程中当前子页缩成圆角卡片（mochi 同款 86%），底层顶部页铺满露出。
         val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes
         val swipeBack = remember { Animatable(0f) }
+        // 松手后沿预测性返回卡片继续收回到“进入来源”的位置（日历日期格 / 模板卡片）。
+        val predictiveReturn = remember { Animatable(0f) }
+        var predictiveClosing by remember { mutableStateOf(false) }
+        var predictiveTarget by remember { mutableStateOf<PredictiveReturnOrigin?>(null) }
+        // 松手瞬间抓下的静态卡片图：之后只移动这张图回来源位置，不再逐帧重绘整张子页。
+        var predictiveSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
+        var predictiveSnapFrom by remember { mutableStateOf(Rect.Zero) }
+        var predictiveSnapCorner by remember { mutableFloatStateOf(0f) }
+        val rootDensity = androidx.compose.ui.platform.LocalDensity.current
+        val predictiveContext = LocalContext.current
         // 系统预测性返回来自哪一侧边缘：左边触发 → 卡片往右挪（左侧露更多）；右边触发 → 卡片往左挪（右侧露更多）。
         var swipeFromRight by remember { mutableStateOf(false) }
         var suppressPredictiveExitRoute by remember { mutableStateOf<String?>(null) }
@@ -1391,28 +1476,92 @@ fun FitNoteRoot(
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
                     backEvents.collect { event ->
-                        swipeFromRight = event.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
-                        swipeBack.snapTo(event.progress.coerceIn(0f, 1f))
-                    }
-                    val exitingRoute = route
-                    suppressPredictiveExitRoute = exitingRoute
-                    if (exitingRoute == "workout/{date}") {
-                        val s = workoutShare.session
-                        if (s != null) {
-                            pageScope.launch(start = CoroutineStart.UNDISPATCHED) { workoutShare.clear(s) }
+                        if (!predictiveClosing) {
+                            swipeFromRight = event.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
+                            swipeBack.snapTo(event.progress.coerceIn(0f, 1f))
                         }
                     }
+                    val exitingRoute = route
+                    val exitingEntry = nav.currentBackStackEntry
+                    val origin: PredictiveReturnOrigin? = when (exitingRoute) {
+                        "template/{id}" -> {
+                            val id = exitingEntry?.arguments?.getString("id")
+                            id?.let { TemplateShareOrigin.rectFor(it) }
+                                ?.takeIf { it.width > 1f && it.height > 1f }
+                                ?.let { PredictiveReturnOrigin(it, with(rootDensity) { 18.dp.toPx() }) }
+                        }
+                        "workout/{date}" -> workoutShare.session?.source?.container
+                            ?.takeIf { it.bounds.width > 1f && it.bounds.height > 1f }
+                            ?.let { PredictiveReturnOrigin(it.bounds, it.cornerPx) }
+                        else -> null
+                    }
+                    suppressPredictiveExitRoute = exitingRoute
+                    predictiveTarget = origin
+                    predictiveClosing = true
+                    val releaseP = swipeBack.value.coerceIn(0f, 1f)
+                    val releaseFromRight = swipeFromRight
                     pageScope.launch {
-                        // 继续沿着预测性返回的卡片缩小，不再弹回整屏后侧滑。
-                        swipeBack.animateTo(1f, tween(110))
-                        nav.popBackStack()
+                        // 第二段：从松手时的缩小预览卡直接收拢/飞回来源位置（若没有来源则原地淡出），
+                        // 全程保持缩小态，绝不弹回整屏；收完再真正出栈，避免子页残留在底栏上。
+                        // 先抓下当前这一帧预览卡：抓到了就用静态图做飞行（帧率稳），抓失败才退回实时图层缩放。
+                        val full = captureWindowBitmapForPredictive(predictiveContext)
+                        if (full != null) {
+                            val w = full.width.toFloat()
+                            val h = full.height.toFloat()
+                            val s0 = 1f - 0.14f * releaseP
+                            val dir = if (releaseFromRight) -1f else 1f
+                            val leftPx = w * (1f - s0) / 2f + w * 0.03f * releaseP * dir
+                            val topPx = h * (1f - s0) / 2f
+                            val rightPx = w * (1f + s0) / 2f + w * 0.03f * releaseP * dir
+                            val bottomPx = h * (1f + s0) / 2f
+                            val l = kotlin.math.floor(leftPx.toDouble()).toInt().coerceIn(0, (full.width - 1).coerceAtLeast(0))
+                            val tpx = kotlin.math.floor(topPx.toDouble()).toInt().coerceIn(0, (full.height - 1).coerceAtLeast(0))
+                            val r = kotlin.math.ceil(rightPx.toDouble()).toInt().coerceIn(l + 1, full.width.coerceAtLeast(l + 1))
+                            val b = kotlin.math.ceil(bottomPx.toDouble()).toInt().coerceIn(tpx + 1, full.height.coerceAtLeast(tpx + 1))
+                            if (r > l && b > tpx) {
+                                val cropped = android.graphics.Bitmap.createBitmap(full, l, tpx, r - l, b - tpx).asImageBitmap()
+                                predictiveSnapFrom = Rect(leftPx, topPx, rightPx, bottomPx)
+                                predictiveSnapCorner = with(rootDensity) { 36.dp.toPx() } * releaseP * s0
+                                predictiveSnapshot = cropped
+                            }
+                            full.recycle()
+                        }
+                        if (predictiveSnapshot != null) {
+                            // 等静态卡片图真正上屏并替换掉实时子页，再开始计时飞行。
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
+                        predictiveReturn.snapTo(0f)
+                        val duration = if (origin != null) 300 else 160
+                        predictiveReturn.animateTo(
+                            1f,
+                            tween(duration, easing = androidx.compose.animation.core.CubicBezierEasing(0.35f, 0f, 0.2f, 1f))
+                        )
+                        skipNextReturnDelay = true
+                        nav.completeEarlyPop()
+                        withTimeoutOrNull(1200) {
+                            snapshotFlow { nav.currentBackStackEntry?.destination?.route }.first { it != exitingRoute }
+                        }
+                        // 等旧页的退出过渡彻底走完再恢复实时子页；这段时间静态卡片已在落点淡出、实时子页保持隐藏，
+                        // 不会出现「底栏已经出来、旧子页又整屏闪一帧」。
+                        delay(Motion.PagePopOut + 140L)
+                        if (exitingRoute == "workout/{date}") {
+                            val s = workoutShare.session
+                            if (s != null) workoutShare.clear(s)
+                        }
+                        // 旧页已经被 NavHost 移除，再复位变换与静态卡片；不会出现子页重新弹回整屏的一帧。
                         swipeBack.snapTo(0f)
+                        predictiveReturn.snapTo(0f)
+                        predictiveTarget = null
                         withFrameNanos { }
-                        withFrameNanos { }
+                        predictiveSnapshot = null
+                        predictiveClosing = false
                         if (suppressPredictiveExitRoute == exitingRoute) suppressPredictiveExitRoute = null
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease))
+                    if (!predictiveClosing) {
+                        swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease))
+                    }
                     throw e
                 }
             }
@@ -1470,8 +1619,10 @@ fun FitNoteRoot(
                     Box(
                         Modifier.fillMaxSize().drawBehind {
                             val p = swipeBack.value.coerceIn(0f, 1f)
-                            if (p > 0.001f) {
-                                drawRect(Color.Black.copy(alpha = 0.22f * p))
+                            val close = if (predictiveClosing) predictiveReturn.value.coerceIn(0f, 1f) else 0f
+                            val dim = 0.22f * p * (1f - close)
+                            if (dim > 0.001f) {
+                                drawRect(Color.Black.copy(alpha = dim))
                             }
                         }
                     )
@@ -1479,14 +1630,75 @@ fun FitNoteRoot(
                         navController = nav,
                         startDestination = "calendar",
                         modifier = Modifier.fillMaxSize().graphicsLayer {
+                            if (predictiveClosing && predictiveSnapshot != null) {
+                                // 松手后的飞行阶段由静态卡片图接管，实时子页隐藏，只把它当已被移除处理。
+                                alpha = 0f
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                                translationY = 0f
+                                clip = false
+                                return@graphicsLayer
+                            }
+                            scaleX = 1f
+                            scaleY = 1f
+                            translationX = 0f
+                            translationY = 0f
+                            alpha = 1f
+                            clip = false
                             val p = swipeBack.value.coerceIn(0f, 1f)
-                            if (p > 0.001f) {
-                                val s = 1f - 0.14f * p
-                                scaleX = s
-                                scaleY = s
-                                translationX = size.width * 0.03f * p * (if (swipeFromRight) -1f else 1f)
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape((36f * p).dp)
-                                clip = true
+                            val closing = predictiveClosing
+                            if (p > 0.001f || closing) {
+                                val w = size.width
+                                val h = size.height
+                                if (w > 1f && h > 1f) {
+                                    val dir = if (swipeFromRight) -1f else 1f
+                                    val s0 = 1f - 0.14f * p
+                                    var left = w * (1f - s0) / 2f + w * 0.03f * p * dir
+                                    var top = h * (1f - s0) / 2f
+                                    var right = w * (1f + s0) / 2f + w * 0.03f * p * dir
+                                    var bottom = h * (1f + s0) / 2f
+                                    var visualCorner = 36.dp.toPx() * p
+                                    var layerAlpha = 1f
+                                    val t = if (closing) predictiveReturn.value.coerceIn(0f, 1f) else 0f
+                                    if (closing && t > 0f) {
+                                        val target = predictiveTarget
+                                        if (target != null) {
+                                            // 收回到点击进入的来源（日历日期格/今日胶囊 或 模板卡片）：位置、尺寸、圆角一起对齐。
+                                            left += (target.bounds.left - left) * t
+                                            top += (target.bounds.top - top) * t
+                                            right += (target.bounds.right - right) * t
+                                            bottom += (target.bounds.bottom - bottom) * t
+                                            visualCorner += (target.cornerPx - visualCorner) * t
+                                        } else {
+                                            // 没有记录的来源页：原地再缩一点并淡出，不弹回整屏。
+                                            val cx = (left + right) / 2f
+                                            val cy = (top + bottom) / 2f
+                                            val k = 1f - 0.18f * t
+                                            val hw = (right - left) / 2f * k
+                                            val hh = (bottom - top) / 2f * k
+                                            left = cx - hw
+                                            right = cx + hw
+                                            top = cy - hh
+                                            bottom = cy + hh
+                                            layerAlpha = 1f - t
+                                        }
+                                    }
+                                    val sx = (right - left) / w
+                                    val sy = (bottom - top) / h
+                                    if (sx > 0.001f && sy > 0.001f) {
+                                        scaleX = sx
+                                        scaleY = sy
+                                        translationX = (left + right) / 2f - w / 2f
+                                        translationY = (top + bottom) / 2f - h / 2f
+                                        // 先换算成缩放后的视觉圆角，再除以各轴缩放得到图层局部圆角，避免非等比缩小时圆角被拉变形。
+                                        val localRx = (visualCorner / sx).coerceAtMost(w / 2f)
+                                        val localRy = (visualCorner / sy).coerceAtMost(h / 2f)
+                                        shape = PredictiveCloseShape(localRx, localRy)
+                                        clip = true
+                                        alpha = layerAlpha
+                                    }
+                                }
                             }
                         },
                         // 页面切换过渡（无回弹减速；时长与曲线见 Motion 的 Page* token）：
@@ -1788,6 +2000,69 @@ fun FitNoteRoot(
                     }
                 }
             )
+        }
+        // 预测性返回松手后的静态卡片图：从松手位置平滑收回到来源卡片/日历格（或淡出），避免重绘整张子页卡顿。
+        val predictiveSnapNow = predictiveSnapshot
+        if (predictiveSnapNow != null) {
+            Canvas(Modifier.fillMaxSize()) {
+                val t = predictiveReturn.value.coerceIn(0f, 1f)
+                val from = predictiveSnapFrom
+                val target = predictiveTarget
+                var left = from.left
+                var top = from.top
+                var right = from.right
+                var bottom = from.bottom
+                var corner = predictiveSnapCorner
+                var cardAlpha = 1f
+                if (target != null) {
+                    left += (target.bounds.left - left) * t
+                    top += (target.bounds.top - top) * t
+                    right += (target.bounds.right - right) * t
+                    bottom += (target.bounds.bottom - bottom) * t
+                    corner += (target.cornerPx - corner) * t
+                    // 落点前 18% 淡出静态图，无缝交还给底下已经在原位的那张真实卡片/日历格。
+                    cardAlpha = ((1f - t) / 0.18f).coerceIn(0f, 1f)
+                } else {
+                    val cx = (left + right) / 2f
+                    val cy = (top + bottom) / 2f
+                    val k = 1f - 0.18f * t
+                    val hw = (right - left) / 2f * k
+                    val hh = (bottom - top) / 2f * k
+                    left = cx - hw
+                    right = cx + hw
+                    top = cy - hh
+                    bottom = cy + hh
+                    corner *= 1f - 0.2f * t
+                    cardAlpha = 1f - t
+                }
+                if (cardAlpha > 0.001f && right - left > 1f && bottom - top > 1f) {
+                    val rr = CornerRadius(corner.coerceAtLeast(0f), corner.coerceAtLeast(0f))
+                    val path = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                rect = Rect(left, top, right, bottom),
+                                topLeft = rr,
+                                topRight = rr,
+                                bottomRight = rr,
+                                bottomLeft = rr
+                            )
+                        )
+                    }
+                    clipPath(path) {
+                        drawImage(
+                            image = predictiveSnapNow,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(predictiveSnapNow.width, predictiveSnapNow.height),
+                            dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                            dstSize = IntSize(
+                                (right - left).roundToInt().coerceAtLeast(1),
+                                (bottom - top).roundToInt().coerceAtLeast(1)
+                            ),
+                            alpha = cardAlpha
+                        )
+                    }
+                }
+            }
         }
         GlassDialogHost(dialogHost)
         GlassSheetHost(sheetHost)

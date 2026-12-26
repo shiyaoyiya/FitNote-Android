@@ -1249,10 +1249,20 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     // 一旦触发了拖动短震（向上拉），松手不管距离够不够都直接展开到最高档。
     var nestedExpandArmed by remember { mutableStateOf(false) }
     var dragExpandArmed by remember { mutableStateOf(false) }
+    // 松手后的自动落位进行中：此时列表残余 fling 仍会回调 onPreScroll，若不屏蔽会被当成一次新的
+    // “向上拖抽屉”而改写 nestedRaw、重新挂起，导致抽屉停在半途永远不到顶。
+    var nestedSettling by remember { mutableStateOf(false) }
+    val nestedSettleJob: Array<kotlinx.coroutines.Job?> = remember { arrayOfNulls(1) }
+    var pointerPressed by remember { mutableStateOf(false) }
     // 嵌套滚动没有 onDragEnd 回调：慢速松手/不产生 fling 时系统不会调 onPreFling，
     // 所以在 Initial 阶段旁观全局抬手，统一由 settleNested 收尾，保证触发短震后一定弹到最高档。
     val settleNestedHolder = remember { arrayOfNulls<((Float?) -> Unit)>(1) }
     val sheetNested = remember(tallSheet, detentRange) {
+        fun cancelNestedSettling() {
+            nestedSettleJob[0]?.cancel()
+            nestedSettleJob[0] = null
+            nestedSettling = false
+        }
         fun settle(velocityY: Float?) {
             if (!nestedMoving) return
             nestedMoving = false
@@ -1272,10 +1282,29 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 else -> 0f
             }
             nestedRaw = target
-            scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
+            // 自动落位期间屏蔽残余 fling 的嵌套滚动回调，避免被误当成新的拖拽再次改写进度。
+            cancelNestedSettling()
+            nestedSettling = true
+            var job: kotlinx.coroutines.Job? = null
+            job = scope.launch {
+                try {
+                    detent.animateTo(target, Motion.spec(Motion.Control))
+                } finally {
+                    if (nestedSettleJob[0] === job) {
+                        nestedSettleJob[0] = null
+                        nestedSettling = false
+                    }
+                }
+            }
+            nestedSettleJob[0] = job
         }
         settleNestedHolder[0] = ::settle
         fun move(dy: Float, expanding: Boolean): Float {
+            if (nestedSettling) {
+                // 只有手指还按着（用户中途接住继续拖）才打断自动落位；松手后的残余 fling 一律忽略。
+                if (!pointerPressed) return 0f
+                cancelNestedSettling()
+            }
             if (!nestedMoving) {
                 nestedMoving = true
                 // 拖动触发瞬间给一次短震，不再等松手才震。
@@ -1291,6 +1320,11 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
+                if (nestedSettling) {
+                    // 自动落位到最高档期间，残余 fling 的向上滚动直接放给列表；只有新手势按下才接回拖拽。
+                    if (!pointerPressed) return Offset.Zero
+                    cancelNestedSettling()
+                }
                 val dy = available.y
                 // 往上滑（dy < 0）：面板还没到全屏，先把自己拉到全屏；到顶后放手给列表滚。
                 if (dy < 0f) {
@@ -1305,6 +1339,10 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
             }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
+                if (nestedSettling) {
+                    if (!pointerPressed) return Offset.Zero
+                    cancelNestedSettling()
+                }
                 // 列表滚到顶后还继续往下拖（available.y > 0）：开始收面板。
                 if (available.y > 0f && detent.value > 0.001f) {
                     return Offset(0f, move(available.y, expanding = false))
@@ -1336,11 +1374,13 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 if (!tallSheet) return@pointerInput
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    pointerPressed = true
                     var pressed = true
                     while (pressed) {
                         pressed = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                             .changes.any { it.pressed }
                     }
+                    pointerPressed = false
                     settleNestedHolder[0]?.invoke(null)
                 }
             }
