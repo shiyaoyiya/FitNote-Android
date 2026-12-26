@@ -232,14 +232,15 @@ internal class DampedDragAnimation(
     val visibilityThreshold: Float,
     val initialScale: Float,
     val pressedScale: Float,
+    val valueSpringLevel: MotionSpringLevel = Motion.Control,
     val onDragStarted: DampedDragAnimation.(position: Offset) -> Unit,
     val onDragStopped: DampedDragAnimation.() -> Unit,
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
 ) {
 
-    // 统一走 Motion 档位：值落位 Control（有重量感）、速度/按压/缩放 PressRelease、按压进度 QuickSettle。
+    // 统一走 Motion 档位：值落位默认 Control（有重量感）、速度/按压/缩放 PressRelease、按压进度 QuickSettle。
     private val valueAnimationSpec =
-        Motion.spec(Motion.Control, visibilityThreshold)
+        Motion.spec(valueSpringLevel, visibilityThreshold)
     private val velocityAnimationSpec =
         Motion.spec(Motion.PressRelease, visibilityThreshold * 10f)
     private val pressProgressAnimationSpec =

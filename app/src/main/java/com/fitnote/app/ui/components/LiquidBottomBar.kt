@@ -49,6 +49,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -115,6 +118,7 @@ fun LiquidBottomBar(
         return
     }
 
+    val fitHaptics = rememberFitHaptics()
     val isLightTheme = !dark
     val accentColor = MaterialTheme.colorScheme.primary
     val containerColor =
@@ -149,6 +153,7 @@ fun LiquidBottomBar(
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         var currentIndex by remember { mutableIntStateOf(selectedIndex) }
+        var lastHapticIndex by remember { mutableIntStateOf(selectedIndex) }
         val latestOnSelect by rememberUpdatedState(onSelect)
         // 宿主传入覆写 State 时：药丸位置完全由页面轻推进度驱动（Tap 立刻触发换页，不再等药丸先落位），
         // 避免“药丸先到、页面后到”的脱节。
@@ -166,6 +171,7 @@ fun LiquidBottomBar(
                 onDragStopped = {
                     val animation = this
                     val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    lastHapticIndex = targetIndex
                     val switched = targetIndex != currentIndex
                     if (switched) currentIndex = targetIndex
                     animateToValue(targetIndex.toFloat())
@@ -193,6 +199,11 @@ fun LiquidBottomBar(
                         (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
                             .fastCoerceIn(0f, (tabsCount - 1).toFloat())
                     )
+                    val hoverIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    if (hoverIndex != lastHapticIndex) {
+                        lastHapticIndex = hoverIndex
+                        fitHaptics.selection()
+                    }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
                     }
@@ -286,12 +297,14 @@ fun LiquidBottomBar(
         }
 
         val scaleProvider: () -> Float = remember(dampedDragAnimation) {
-            { lerp(1f, 1.2f, dampedDragAnimation.pressProgress) }
+            { lerp(1f, 1.16f, dampedDragAnimation.pressProgress) }
         }
 
         val selectTab: (Int) -> Unit = remember(dampedDragAnimation, externallyDriven) {
             { index ->
                 if (index != currentIndex) {
+                    fitHaptics.selection()
+                    lastHapticIndex = index
                     currentIndex = index
                     if (externallyDriven) {
                         // 立刻触发换页：药丸与页面画面共用同一进度条，同时起步、同时到达；
@@ -309,12 +322,13 @@ fun LiquidBottomBar(
             }
         }
 
-        val tabContent: @Composable RowScope.() -> Unit = remember(tabs, contentColor, scaleProvider, selectTab) {
+        val tabContent: @Composable RowScope.() -> Unit = remember(tabs, contentColor, scaleProvider, selectTab, currentIndex) {
             {
                 tabs.forEachIndexed { index, tab ->
                     BottomBarTabItem(
                         tab = tab,
                         color = contentColor,
+                        selected = index == currentIndex,
                         scale = scaleProvider,
                         onClick = { selectTab(index) }
                     )
@@ -332,6 +346,7 @@ fun LiquidBottomBar(
             tabsCount = tabsCount,
             tabWidth = tabWidth,
             isLtr = isLtr,
+            selectedIndex = currentIndex,
             panelOffsetState = panelOffsetState,
             dampedDragAnimation = dampedDragAnimation,
             interactiveHighlight = interactiveHighlight,
@@ -369,6 +384,7 @@ private fun BottomBarGlass(
     tabsCount: Int,
     tabWidth: Float,
     isLtr: Boolean,
+    selectedIndex: Int,
     panelOffsetState: State<Float>,
     dampedDragAnimation: DampedDragAnimation,
     interactiveHighlight: InteractiveHighlight,
@@ -392,7 +408,8 @@ private fun BottomBarGlass(
     val mainLayerBlock: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation) {
         {
             val progress = dampedDragAnimation.pressProgress
-            val scale = lerp(1f, 1f + 16.dp.toPx() / size.width, progress)
+            // 整条点击形变减半（原来 16dp/宽）。
+            val scale = lerp(1f, 1f + 8.dp.toPx() / size.width, progress)
             scaleX = scale
             scaleY = scale
         }
@@ -411,13 +428,20 @@ private fun BottomBarGlass(
     val hiddenHighlight: () -> Highlight? = remember(dampedDragAnimation) {
         { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
     }
-    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition) {
+    // 选中药丸随选中项内容（图标 + 中文名）略微变宽。
+    val pillWidthScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (selectedIndex >= 0) 1.18f else 1f,
+        animationSpec = Motion.spec(Motion.Control, 0.001f),
+        label = "bottomBarPillWidth"
+    )
+    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillWidthScale) {
         {
             // 位置在 graphicsLayer 延迟读取，逐帧只重绘不重组；外部进度驱动时由 pillPosition 完成接管重映射
             val position = pillPosition()
+            val extra = (pillWidthScale - 1f) * tabWidth
             translationX =
-                if (isLtr) position * tabWidth + panelOffsetState.value
-                else size.width - (position + 1f) * tabWidth + panelOffsetState.value
+                if (isLtr) position * tabWidth + panelOffsetState.value - extra / 2f
+                else size.width - (position + 1f) * tabWidth + panelOffsetState.value + extra / 2f
         }
     }
     val pillEffects: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation) {
@@ -523,7 +547,7 @@ private fun BottomBarGlass(
                 onDrawSurface = pillSurface
             )
             .height(64.dp)
-            .fillMaxWidth(1f / tabsCount)
+            .fillMaxWidth((1f / tabsCount) * pillWidthScale)
     )
 }
 
@@ -531,6 +555,7 @@ private fun BottomBarGlass(
 private fun RowScope.BottomBarTabItem(
     tab: LiquidTab,
     color: Color,
+    selected: Boolean,
     scale: () -> Float,
     onClick: () -> Unit
 ) {
@@ -550,6 +575,10 @@ private fun RowScope.BottomBarTabItem(
                 role = Role.Tab,
                 onClick = onClick
             )
+            .semantics {
+                this.selected = selected
+                contentDescription = tab.label
+            }
             .fillMaxHeight()
             .weight(1f)
             .graphicsLayer(scaleBlock),
@@ -567,12 +596,15 @@ private fun RowScope.BottomBarTabItem(
                     )
             )
         }
-        BasicText(
-            text = tab.label,
-            style = TextStyle(color = color, fontSize = 12.sp),
-            maxLines = 1,
-            softWrap = false
-        )
+        // 默认只显示图标；只有选中的入口才显示中文名（同时保留无障碍 contentDescription）。
+        if (selected) {
+            BasicText(
+                text = tab.label,
+                style = TextStyle(color = color, fontSize = 12.sp),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
@@ -606,7 +638,11 @@ private fun OpaqueBottomBar(
                         .fillMaxHeight()
                         .clip(Capsule())
                         .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
-                        .clickable(role = Role.Tab) { onSelect(index) },
+                        .clickable(role = Role.Tab) { onSelect(index) }
+                        .semantics {
+                            this.selected = selected
+                            contentDescription = tab.label
+                        },
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -618,12 +654,14 @@ private fun OpaqueBottomBar(
                             modifier = Modifier.size(28.dp)
                         )
                     }
-                    BasicText(
-                        text = tab.label,
-                        style = TextStyle(color = color, fontSize = 12.sp),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    if (selected) {
+                        BasicText(
+                            text = tab.label,
+                            style = TextStyle(color = color, fontSize = 12.sp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }

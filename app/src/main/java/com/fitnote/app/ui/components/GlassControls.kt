@@ -444,7 +444,10 @@ fun GlassPanel(
             .fitGlassCardSurface(shape, solidSurface = solidSurface)
             .then(
                 if (onClick != null) {
-                    Modifier.clip(shape).clickable(onClick = onClick)
+                    Modifier
+                        .clip(shape)
+                        .clickable(onClick = onClick)
+                        .fitPressFeedback(pressDelayMs = 90)
                 } else Modifier
             )
             .padding(contentPadding),

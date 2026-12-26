@@ -125,6 +125,7 @@ import androidx.compose.ui.util.lerp as utilLerp
 import com.kyant.backdrop.backdrops.rememberBackdrop
 import com.kyant.shapes.Capsule
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -572,6 +573,7 @@ fun LiquidGlassToggle(
 
     val latestChecked by rememberUpdatedState(checked)
     val latestOnChange by rememberUpdatedState(onCheckedChange)
+    val fitHaptics = rememberFitHaptics()
 
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
@@ -614,6 +616,16 @@ fun LiquidGlassToggle(
             .collectLatest { value ->
                 dampedDragAnimation.updateValue(value)
             }
+    }
+    var lastHapticSide by remember { mutableIntStateOf(if (fraction >= 0.5f) 1 else 0) }
+    LaunchedEffect(dampedDragAnimation) {
+        snapshotFlow { fraction >= 0.5f }.collectLatest { side ->
+            val next = if (side) 1 else 0
+            if (next != lastHapticSide) {
+                lastHapticSide = next
+                if (enabled) fitHaptics.selection()
+            }
+        }
     }
     LaunchedEffect(checked) {
         val target = if (checked) 1f else 0f
@@ -746,9 +758,10 @@ fun LiquidGlassToggle(
                                 val animation = dampedDragAnimation
                                 scaleX = animation.scaleX
                                 scaleY = animation.scaleY
-                                val velocity = animation.velocity / 50f
-                                scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.2f, 0.2f)
-                                scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f)
+                                // 果冻拉伸（约 0.6 增益）：按移动速度沿方向拉长、垂直方向压扁。
+                                val velocity = animation.velocity * 0.6f / 10f
+                                scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.24f, 0.24f)
+                                scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.24f, 0.24f)
                             },
                             onDrawSurface = {
                                 val progress = dampedDragAnimation.pressProgress
@@ -834,13 +847,36 @@ private fun Modifier.toggleDragGesture(
  * - 颜色：强调色 = MaterialTheme.colorScheme.primary，轨道沿用 Catalog 的中性灰。
  * 玻璃不可用时回落到白色不透明滑块；保留 progressBarRangeInfo / setProgress 无障碍语义。
  */
+/** 滑杆吸附：有 [stepSize] 时把任意值吸到最近的档位（从区间起点开始数）并夹在范围内。 */
+internal fun snapSliderValue(
+    raw: Float,
+    range: ClosedFloatingPointRange<Float>,
+    stepSize: Float
+): Float {
+    if (stepSize <= 0f) return raw.coerceIn(range.start, range.endInclusive)
+    val steps = ((raw - range.start) / stepSize).roundToInt()
+    return (range.start + steps * stepSize).coerceIn(range.start, range.endInclusive)
+}
+
+/** 滑杆拖过端点时的橡皮筋位移：指数饱和，最大不超过 [maxPx]（默认 10dp）。 */
+internal fun sliderEdgeStretchPx(
+    rawExcessPx: Float,
+    maxPx: Float,
+    rubberBand: Float = 0.55f
+): Float {
+    if (maxPx <= 0f || rawExcessPx == 0f) return 0f
+    val sign = if (rawExcessPx > 0f) 1f else -1f
+    return sign * maxPx * (1f - kotlin.math.exp(-rubberBand * abs(rawExcessPx) / maxPx))
+}
+
 @Composable
 fun LiquidGlassSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     valueRange: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
-    visibilityThreshold: Float = 0.01f
+    visibilityThreshold: Float = 0.01f,
+    stepSize: Float = 0f
 ) {
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
@@ -852,6 +888,12 @@ fun LiquidGlassSlider(
         else Color(0xFF787878).copy(0.2f)
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val fitHaptics = rememberFitHaptics()
+    val density = LocalDensity.current
+    val maxEdgeStretchPx = with(density) { 10.dp.toPx() }
+    val edgeStretch = remember { Animatable(0f) }
+    var rawEdgePx by remember { mutableFloatStateOf(0f) }
+    var lastHapticStep by remember { mutableIntStateOf(snapSliderValue(value, valueRange, stepSize).roundToInt()) }
 
     val trackBackdrop = rememberLayerBackdrop()
 
@@ -860,11 +902,11 @@ fun LiquidGlassSlider(
             .fillMaxWidth()
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(
-                    value.coerceIn(valueRange.start, valueRange.endInclusive),
+                    snapSliderValue(value, valueRange, stepSize),
                     valueRange
                 )
                 setProgress { target ->
-                    latestOnValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
+                    latestOnValueChange(snapSliderValue(target, valueRange, stepSize))
                     true
                 }
             },
@@ -877,34 +919,61 @@ fun LiquidGlassSlider(
         val dampedDragAnimation = remember(animationScope) {
             DampedDragAnimation(
                 animationScope = animationScope,
-                initialValue = latestValue,
+                initialValue = snapSliderValue(latestValue, valueRange, stepSize),
                 valueRange = valueRange,
                 visibilityThreshold = visibilityThreshold,
                 initialScale = 1f,
                 pressedScale = 1.5f,
-                onDragStarted = {},
+                valueSpringLevel = Motion.Bounce,
+                onDragStarted = {
+                    rawEdgePx = 0f
+                    animationScope.launch { edgeStretch.snapTo(0f) }
+                },
                 onDragStopped = {
                     if (didDrag) {
-                        latestOnValueChange(targetValue)
+                        latestOnValueChange(snapSliderValue(targetValue, valueRange, stepSize))
+                    }
+                    rawEdgePx = 0f
+                    animationScope.launch {
+                        edgeStretch.animateTo(0f, Motion.spec(Motion.Bounce, 0.001f))
                     }
                 },
                 onDrag = { _, dragAmount ->
                     if (!didDrag) {
                         didDrag = dragAmount.x != 0f
                     }
+                    val direction = if (isLtr) 1f else -1f
                     val delta = (valueRange.endInclusive - valueRange.start) * (dragAmount.x / trackWidth)
-                    latestOnValueChange(
-                        if (isLtr) (targetValue + delta).coerceIn(valueRange)
-                        else (targetValue - delta).coerceIn(valueRange)
-                    )
+                    val raw = targetValue + delta * direction
+                    val clamped = raw.coerceIn(valueRange.start, valueRange.endInclusive)
+                    val excessValue = raw - clamped
+                    if (excessValue != 0f) {
+                        rawEdgePx = rawEdgePx + dragAmount.x * direction
+                        animationScope.launch {
+                            edgeStretch.snapTo(sliderEdgeStretchPx(rawEdgePx, maxEdgeStretchPx))
+                        }
+                    } else {
+                        rawEdgePx = 0f
+                        animationScope.launch { edgeStretch.snapTo(0f) }
+                    }
+                    val snapped = snapSliderValue(raw, valueRange, stepSize)
+                    if (stepSize > 0f) {
+                        val stepInt = snapped.roundToInt()
+                        if (stepInt != lastHapticStep) {
+                            lastHapticStep = stepInt
+                            fitHaptics.selection()
+                        }
+                    }
+                    latestOnValueChange(snapped)
                 }
             )
         }
         LaunchedEffect(dampedDragAnimation) {
             snapshotFlow { latestValue }
                 .collectLatest { current ->
-                    if (dampedDragAnimation.targetValue != current) {
-                        dampedDragAnimation.updateValue(current)
+                    val snapped = snapSliderValue(current, valueRange, stepSize)
+                    if (dampedDragAnimation.targetValue != snapped) {
+                        dampedDragAnimation.updateValue(snapped)
                     }
                 }
         }
@@ -917,12 +986,14 @@ fun LiquidGlassSlider(
                     .pointerInput(animationScope) {
                         detectTapGestures { position ->
                             val delta = (valueRange.endInclusive - valueRange.start) * (position.x / trackWidth)
-                            val targetValue =
+                            val raw =
                                 (if (isLtr) valueRange.start + delta
                                 else valueRange.endInclusive - delta)
                                     .coerceIn(valueRange)
+                            val targetValue = snapSliderValue(raw, valueRange, stepSize)
                             dampedDragAnimation.animateToValue(targetValue)
                             latestOnValueChange(targetValue)
+                            fitHaptics.selection()
                         }
                     }
                     .height(6.dp)
@@ -992,9 +1063,10 @@ fun LiquidGlassSlider(
                     val animation = dampedDragAnimation
                     scaleX = animation.scaleX
                     scaleY = animation.scaleY
-                    val velocity = animation.velocity / 10f
-                    scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.2f, 0.2f)
-                    scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f)
+                    // 果冻拉伸约 0.6：沿拖动速度方向拉长、垂直方向收窄。
+                    val velocity = animation.velocity * 0.6f / 4f
+                    scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.24f, 0.24f)
+                    scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.24f, 0.24f)
                 },
                 onDrawSurface = {
                     val progress = dampedDragAnimation.pressProgress
@@ -1009,8 +1081,9 @@ fun LiquidGlassSlider(
             Modifier
                 .graphicsLayer {
                     translationX =
-                        (-size.width / 2f + trackWidth * dampedDragAnimation.progress)
-                            .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f) * if (isLtr) 1f else -1f
+                        ((-size.width / 2f + trackWidth * dampedDragAnimation.progress)
+                            .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f) +
+                            edgeStretch.value) * if (isLtr) 1f else -1f
                 }
                 .then(dampedDragAnimation.modifier)
                 .then(knobModifier)

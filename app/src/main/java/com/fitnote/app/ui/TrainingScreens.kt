@@ -851,7 +851,10 @@ private fun RestTimerPanel(
     }
     val running = timer?.running == true
     val remaining = if (running) (((timer?.endAt ?: 0) - now).coerceAtLeast(0) / 1000).toInt() else 0
-    var restDraft by remember(settings.defaultRestSeconds) { mutableStateOf(settings.defaultRestSeconds.toFloat()) }
+    var restDraft by remember(settings.defaultRestSeconds) {
+        // 加载旧的非 5 倍数时先归到最近档位显示。
+        mutableStateOf(((settings.defaultRestSeconds + 2) / 5 * 5).coerceIn(15, 300).toFloat())
+    }
     var wasRunning by remember { mutableStateOf(false) }
     var restFinished by rememberSaveable { mutableStateOf(false) }
     var lastDuration by remember { mutableIntStateOf(settings.defaultRestSeconds) }
@@ -951,7 +954,8 @@ private fun RestTimerPanel(
                 value = restDraft,
                 onValueChange = { restDraft = it },
                 valueRange = 15f..300f,
-                modifier = Modifier.fillMaxWidth().testTag("rest-duration-slider")
+                modifier = Modifier.fillMaxWidth().testTag("rest-duration-slider"),
+                stepSize = 5f
             )
             LaunchedEffect(restDraft) {
                 delay(400)
