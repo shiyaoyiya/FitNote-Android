@@ -81,6 +81,30 @@ object Motion {
     /** 共享元素变形：阻尼比 1、刚度 300 的过阻尼弹簧，约 380~420ms 收尾，无过冲、无弹跳。 */
     fun <T> springSharedElement(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 300f)
 
+    // —— 日历→训练页容器变换（Container Transform：源日期格/今日胶囊的表面展开到全屏） ——
+
+    /**
+     * 容器表面展开到全屏的时长（毫秒）；反向收回源容器的时长（毫秒）。
+     * 表面画的是与根环境底逐像素一致的底图（不是源格填充色），所以不需要颜色交叉淡化，也不会闪色块。
+     * 时长给足并配对称缓动（而不是前段就几乎跑完的减速曲线），保证「从源格矩形逐渐长大 / 收回」肉眼看得出来。
+     */
+    const val SharedContainer = 500
+    const val SharedContainerPop = 450
+
+    /** 容器铺满前的内容起步阈值：接近铺满（0..1）才触发内容错峰入场，避免卡片跑到尚未盖住的日历上。 */
+    const val SharedContentStartAt = 0.96f
+
+    /** 容器展开/收回的缓动：FastOutSlowIn（起步慢、中段加速、收尾减速），全程都看得到矩形在变。 */
+    private val ContainerEase = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)
+
+    /** 容器表面变形：对称缓动、无过冲（全屏容器不能回弹，区别于标题的弹簧）。 */
+    fun <T> tweenSharedContainer(): TweenSpec<T> =
+        tween(SharedContainer, easing = ContainerEase)
+
+    /** 容器反向收缩：同样用对称缓动收回源容器，返回过程中能清楚看到圆角面缩回日历格/胶囊。 */
+    fun <T> tweenSharedContainerPop(): TweenSpec<T> =
+        tween(SharedContainerPop, easing = ContainerEase)
+
     /** 减速缓动（M3 emphasized decelerate），用于生长类动效：起步快、收尾稳，无回弹。 */
     fun decelerate(fraction: Float): Float = EmphasizedDecelerate.transform(fraction.coerceIn(0f, 1f))
 

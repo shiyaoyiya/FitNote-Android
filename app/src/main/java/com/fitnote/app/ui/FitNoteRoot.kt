@@ -26,10 +26,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,7 +81,7 @@ import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.GlassDialogHost
 import com.fitnote.app.ui.components.GlassSheetHost
 import com.fitnote.app.ui.components.LocalWorkoutShare
-import com.fitnote.app.ui.components.WorkoutShareContainer
+import com.fitnote.app.ui.components.ShareSession
 import com.fitnote.app.ui.components.WorkoutShareOverlay
 import com.fitnote.app.ui.components.WorkoutShareState
 import com.fitnote.app.ui.components.GlassTabBarInset
@@ -818,20 +824,17 @@ fun FitNoteRoot(
         s.forwardStarted = true
         s.forwardJob = launch {
             // —— 三段并行：面（容器展开）/ 点（标题飞行）/ 体（内容错峰） ——
-            // 面：容器表面从源日期格/今日胶囊展开到全屏（无回弹减速），不再整页硬切：
-            // 日历在底下随容器长大淡出（不再一帧 snapTo 0），环境底在容器接近铺满前淡入
-            //（两页环境光底完全一致，直接交叉淡化无缝）。
-            launch { workoutShare.calendarAlpha.animateTo(0f, tween(Motion.SharedCalendarFade)) }
-            launch {
-                delay((Motion.SharedContainer * 0.45f).toLong())
-                s.backdropAlpha.animateTo(1f, tween(Motion.SharedBackdropFade))
-            }
+            // 面：容器表面画的是与根环境底逐像素一致的底图（不带源格颜色，所以不会出现不同颜色的色块闪烁），
+            // 从源日期格/今日胶囊展开到全屏（无回弹减速）。日历不做整页淡出：留在底下被容器逐步盖住，
+            // 避免整屏一起淡造成的“闪一下”。
             launch { s.containerProgress.animateTo(1f, Motion.tweenSharedContainer()) }
-            // 体：容器进度到阈值后才触发首批内容错峰入场，避免卡片跑到尚未铺满的容器外面；
-            // 之前页面与飞行文字同帧展开的做法保留在「标题先飞、内容略晚一点接上」。
+            // 体：容器接近铺满时同帧交接（隐藏日历、训练页环境底接管 —— 底图同源，视觉无变化），
+            // 再触发首批内容错峰入场，避免卡片跑到尚未盖住的日历上。
             launch {
                 snapshotFlow { s.containerProgress.value }.first { it >= Motion.SharedContentStartAt }
                 if (s.reversing || s.reversedDone || workoutShare.session !== s) return@launch
+                workoutShare.calendarAlpha.snapTo(0f)
+                s.backdropAlpha.snapTo(1f)
                 s.contentStarted = true
                 // 首批元素组合完成后关闭错峰窗口：之后训练中途新增的动作卡等元素直接终态，不再参与入场。
                 withTimeoutOrNull(900) { snapshotFlow { s.anchorReady }.first { it } }
@@ -841,9 +844,14 @@ fun FitNoteRoot(
             // 点：标题同帧起飞，飞行文字画在根布局最上层。
             s.progress.animateTo(1f, Motion.springSharedElement())
             if (!s.reversing && !s.reversedDone) {
-                s.titleLanded = true
-                s.forwardCompleted = true
-                s.entryOpen = false
+                // 标题先停在顶栏落点等待内容入场（容器 600ms 可能比标题弹簧晚铺满）：
+                // 顶栏真实标题要等 contentStarted 才显示，等它可见同帧再交接，避免中间几帧标题消失。
+                withTimeoutOrNull(2000) { snapshotFlow { s.contentStarted }.first { it } }
+                if (!s.reversing && !s.reversedDone) {
+                    s.titleLanded = true
+                    s.forwardCompleted = true
+                    s.entryOpen = false
+                }
             }
         }
     }
@@ -861,7 +869,8 @@ fun FitNoteRoot(
         // 避免清理早于退场占位结束、旧页重新露出闪一帧。
             withTimeoutOrNull(1600) { snapshotFlow { s.reversedDone }.first { it } }
             withTimeoutOrNull(2600) { snapshotFlow { s.screenDisposed }.first { it } }
-            delay(60)
+            // 视觉收回结束时训练页已随 pop 被移除（共享元素反向走 ExitTransition.None），
+            // 这里不再额外延迟，尽快清掉会话，方便用户立刻点日历重新进场看动画。
             if (workoutShare.session === s) workoutShare.clear(s)
         } else {
             // 非反向离开训练页（例如又从训练页跳去别的页面）：留一点时间让旧页动画结束后清理
@@ -928,7 +937,7 @@ fun FitNoteRoot(
                 // 反向期间路由已回到顶部页，不走这里。普通入口（无会话）仍走下面的通用滑入逻辑。
                 if (!s.reversedDone) {
                     withTimeoutOrNull(1600) {
-                        snapshotFlow { s.containerProgress.value }.first { it >= 0.995f }
+                        snapshotFlow { s.containerProgress.value }.first { it >= Motion.SharedContentStartAt }
                     }
                 }
                 topPagesCovered = true
@@ -1377,7 +1386,7 @@ fun FitNoteRoot(
                     // 进度只在绘制 lambda 里读取，逐帧不触发重组。
                     val containerSession = workoutShare.session
                     if (containerSession != null && containerSession.containerVisible) {
-                        WorkoutShareContainer(containerSession, Modifier.fillMaxSize())
+                        WorkoutShareContainer(containerSession, dark, colors.primary, Modifier.fillMaxSize())
                     }
                     NavHost(
                         navController = nav,
@@ -1625,11 +1634,12 @@ fun FitNoteRoot(
             enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 6 },
             exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 6 },
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().graphicsLayer {
-                // 容器变换前进期间底栏与日历同步淡出（读 calendarAlpha，和日历整页同一个 180ms 节奏）；
-                // 反向返回照旧随日历淡入。
+                // 底栏跟着容器表面交接：前进时等容器铺到 75% 后再在最后 25% 淡出，返回时随容器收缩回到 75% 重新淡入；
+                // 都不再在起飞当帧突然消失。
                 val s = workoutShare.session
-                alpha = if (s != null && s.forwardStarted && !s.reversing && !s.reversedDone) {
-                    workoutShare.calendarAlpha.value.coerceIn(0f, 1f)
+                alpha = if (s != null && (s.forwardStarted || s.reversing) && !s.reversedDone) {
+                    val p = s.containerProgress.value.coerceIn(0f, 1f)
+                    ((1f - p) / 0.25f).coerceIn(0f, 1f)
                 } else 1f
             }
         ) {
@@ -1662,6 +1672,26 @@ fun FitNoteRoot(
                     pillPositionOverride = if (transitionMotion) tabPillOverride else null
                 )
             }
+        }
+        // 转场期间（标题飞行/容器展开未完成、返回收回动画未结束）屏蔽全屏触摸：
+        // 此时训练页可能正透明或正被移出，仍在组合树里的可点击元素会截获落在日历上的点击
+        // （表现为「明明点的是日历格，却触发了训练页同位置的内容」）。等会话真正清理完才放行。
+        val shareInputBlocking = shareSession?.let { s ->
+            // 返回时只拦到收回动画播完（reversedDone）：那之后训练页已随 pop 移除、画面只剩在日历之上
+            // 收尾的容器/标题浮层，触摸可以直接落到日历上，便于立刻再点一次重新进场；
+            // 会话本身稍后由清理 effect 复位，不再连带多拦一段。
+            (s.forwardStarted && !s.forwardCompleted) || (s.reversing && (!s.reversedDone || !s.screenDisposed))
+        } == true
+        if (shareInputBlocking) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            )
         }
         GlassDialogHost(dialogHost)
         GlassSheetHost(sheetHost)
@@ -1724,35 +1754,111 @@ fun FitNoteRoot(
     if (pending != null) ImportDialog(vm, busy)
 }
 
+/** 根环境底的配色快照：AmbientBackground 与容器变换的展开表面共用同一份，保证两处逐像素同底。 */
+private class AmbientPalette(
+    val background: Color,
+    val primary: Color,
+    val secondary: Color,
+    val accent: Color,
+    val accentAlpha: Float,
+    val dotColor: Color
+)
+
+@Composable
+private fun rememberAmbientPalette(dark: Boolean): AmbientPalette {
+    val background = MaterialTheme.colorScheme.background
+    return remember(dark, background) {
+        AmbientPalette(
+            background = background,
+            primary = if (dark) DarkAmbientBlue else LightAmbientBlue,
+            secondary = if (dark) DarkAmbientCyan else LightAmbientCyan,
+            accent = if (dark) Color(0xFF3A2166) else Color(0xFFD9D4FF),
+            accentAlpha = if (dark) .55f else .50f,
+            dotColor = if (dark) Color.White.copy(alpha = .075f) else Color(0xFF1B2A4A).copy(alpha = .065f)
+        )
+    }
+}
+
 @Composable
 private fun AmbientBackground(dark: Boolean, modifier: Modifier = Modifier) {
-    val background = MaterialTheme.colorScheme.background
-    val primary = if (dark) DarkAmbientBlue else LightAmbientBlue
-    val secondary = if (dark) DarkAmbientCyan else LightAmbientCyan
-    val accent = if (dark) Color(0xFF3A2166) else Color(0xFFD9D4FF)
-    Canvas(modifier.background(background)) {
-        val w = size.width
-        val h = size.height
-        drawCircle(Brush.radialGradient(listOf(primary.copy(alpha = .80f), Color.Transparent), center = Offset(w * .12f, h * .16f), radius = w * .72f),
-            radius = w * .72f, center = Offset(w * .12f, h * .16f))
-        drawCircle(Brush.radialGradient(listOf(secondary.copy(alpha = .62f), Color.Transparent), center = Offset(w * .95f, h * .74f), radius = w * .82f),
-            radius = w * .82f, center = Offset(w * .95f, h * .74f))
-        drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = if (dark) .55f else .50f), Color.Transparent), center = Offset(w * .30f, h * .92f), radius = w * .60f),
-            radius = w * .60f, center = Offset(w * .30f, h * .92f))
-        // Subtle dot grid: barely visible on its own, but gives the glass lens high-frequency detail to refract.
-        val dotColor = if (dark) Color.White.copy(alpha = .075f) else Color(0xFF1B2A4A).copy(alpha = .065f)
-        val spacing = 22.dp.toPx()
-        val dotRadius = 1.05.dp.toPx()
-        var y = spacing * .5f
-        var row = 0
-        while (y < h) {
-            var x = spacing * if (row % 2 == 0) .5f else 1f
-            while (x < w) {
-                drawCircle(dotColor, dotRadius, Offset(x, y))
-                x += spacing
+    val palette = rememberAmbientPalette(dark)
+    Canvas(modifier) { drawAmbient(palette) }
+}
+
+/** 根环境底的实际绘制：底色 + 三团径向光 + 点阵（容器表面也复用这一份，保证与目的页底图完全一致）。 */
+private fun DrawScope.drawAmbient(palette: AmbientPalette) {
+    val w = size.width
+    val h = size.height
+    drawRect(palette.background)
+    drawCircle(Brush.radialGradient(listOf(palette.primary.copy(alpha = .80f), Color.Transparent), center = Offset(w * .12f, h * .16f), radius = w * .72f),
+        radius = w * .72f, center = Offset(w * .12f, h * .16f))
+    drawCircle(Brush.radialGradient(listOf(palette.secondary.copy(alpha = .62f), Color.Transparent), center = Offset(w * .95f, h * .74f), radius = w * .82f),
+        radius = w * .82f, center = Offset(w * .95f, h * .74f))
+    drawCircle(Brush.radialGradient(listOf(palette.accent.copy(alpha = palette.accentAlpha), Color.Transparent), center = Offset(w * .30f, h * .92f), radius = w * .60f),
+        radius = w * .60f, center = Offset(w * .30f, h * .92f))
+    // Subtle dot grid: barely visible on its own, but gives the glass lens high-frequency detail to refract.
+    val spacing = 22.dp.toPx()
+    val dotRadius = 1.05.dp.toPx()
+    var y = spacing * .5f
+    var row = 0
+    while (y < h) {
+        var x = spacing * if (row % 2 == 0) .5f else 1f
+        while (x < w) {
+            drawCircle(palette.dotColor, dotRadius, Offset(x, y))
+            x += spacing
+        }
+        y += spacing * .866f
+        row++
+    }
+}
+
+/**
+ * 日历→训练页的容器表面（Container Transform 的「面」）：把与根环境底逐像素一致的底图，
+ * 裁进一个从源日期格/今日胶囊矩形补间到全屏的圆角窗口里（[ShareSession.containerProgress] 驱动）。
+ * 颜色与目的页/根底完全一致，只有形状在变，所以不会出现不同颜色的色块闪烁；
+ * 首尾各 8% 进度淡入/淡出，避免起点叠副本感与反向落位闪烁。进度只在绘制/图层 lambda 里读，不逐帧重组。
+ */
+@Composable
+private fun WorkoutShareContainer(session: ShareSession, dark: Boolean, rimColor: Color, modifier: Modifier = Modifier) {
+    val container = session.source.container ?: return
+    val palette = rememberAmbientPalette(dark)
+    val rimWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { 1.6.dp.toPx() }
+    Box(
+        modifier.graphicsLayer {
+            val p = session.containerProgress.value.coerceIn(0f, 1f)
+            alpha = (p / 0.04f).coerceIn(0f, 1f)
+        }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val p = session.containerProgress.value.coerceIn(0f, 1f)
+            // 正向落定后训练页环境底已在上面接管（底图同源），容器不用再画；反向收回期间保持可画。
+            if (p >= 0.999f && !session.reversing) return@Canvas
+            val src = container.bounds
+            val w = size.width
+            val h = size.height
+            val left = src.left * (1f - p)
+            val top = src.top * (1f - p)
+            val right = src.right + (w - src.right) * p
+            val bottom = src.bottom + (h - src.bottom) * p
+            val rw = (right - left).coerceAtLeast(0f)
+            val rh = (bottom - top).coerceAtLeast(0f)
+            if (rw <= 0.5f || rh <= 0.5f) return@Canvas
+            val radius = (container.cornerPx * (1f - p)).coerceIn(0f, minOf(rw, rh) * 0.5f)
+            val round = RoundRect(Rect(left, top, right, bottom), CornerRadius(radius, radius))
+            val path = Path().apply { addRoundRect(round) }
+            clipPath(path) { drawAmbient(palette) }
+            // 细分边界线：底图纸张感太强时，靠这圈随窗口移动的细描边让「矩形从源格长出来 / 缩回去」看得见；
+            // 随进度淡出，铺满前消失，不留痕迹。
+            val rimAlpha = (1f - p).coerceIn(0f, 1f)
+            if (rimAlpha > 0.01f) {
+                drawRoundRect(
+                    color = rimColor.copy(alpha = 0.55f * rimAlpha),
+                    topLeft = Offset(left, top),
+                    size = androidx.compose.ui.geometry.Size(rw, rh),
+                    cornerRadius = CornerRadius(radius, radius),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = rimWidthPx)
+                )
             }
-            y += spacing * .866f
-            row++
         }
     }
 }

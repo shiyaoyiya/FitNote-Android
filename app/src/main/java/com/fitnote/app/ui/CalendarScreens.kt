@@ -15,7 +15,9 @@ import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalWorkoutShare
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.ShareContainer
 import com.fitnote.app.ui.components.ShareReturnTarget
+import com.fitnote.app.ui.components.ShareOrigin
 import com.fitnote.app.ui.components.ShareSource
 import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
 import com.fitnote.app.ui.components.ResetScrollOnTabEnter
@@ -244,13 +246,15 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
     // —— 日历→训练页共享元素转场：记下来源文字（位置/字号/颜色）后照常导航；没有来源时退回普通进入。 ——
     val workoutShare = LocalWorkoutShare.current
     val motionEnabled = com.fitnote.app.ui.components.LocalMotionEnabled.current
-    val openWorkoutWithFlight: (String, ShareSource, ShareReturnTarget) -> Unit = { date, source, returnTarget ->
+    val openWorkoutWithFlight: (String, ShareSource, ShareReturnTarget, ShareOrigin) -> Unit = { date, source, returnTarget, origin ->
         // 系统关闭动画时直接落终态：不建立会话、不做飞行/错峰，按原路径进入。
-        if (motionEnabled) workoutShare?.beginLaunch(date, source.text, source, returnTarget)
+        if (motionEnabled) workoutShare?.beginLaunch(date, source.text, source, returnTarget, origin)
         nav.navigate("workout/$date")
     }
     // 日历格模板名小字的当前屏幕位置（布局阶段写入，点击时读取；不参与界面观察，不需要快照状态）。
     val dayLabelSources = remember { mutableMapOf<String, ShareSource>() }
+    // 日历格容器外框/圆角/填充（容器变换起点，同样布局阶段写入、点击时读取）。
+    val dayContainerSources = remember { mutableMapOf<String, ShareContainer>() }
 
     LaunchedEffect(pickerDate, sheetHost) {
         val date = pickerDate
@@ -273,7 +277,8 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                         openWorkoutWithFlight(
                             date,
                             source,
-                            if (date == today) ShareReturnTarget.TODAY_PILL else ShareReturnTarget.DATE_LABEL
+                            if (date == today) ShareReturnTarget.TODAY_PILL else ShareReturnTarget.DATE_LABEL,
+                            ShareOrigin.SHEET
                         )
                     },
                     onOpenSquare = {
@@ -347,7 +352,10 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                 templates = templates,
                 dailyVolumeKg = trainingOverview?.dailyVolumeKg.orEmpty(),
                 onPick = { date ->
-                    val daySource = dayLabelSources[date]?.takeIf { it.text.isNotBlank() }
+                    val dayContainer = dayContainerSources[date]
+                    val daySource = dayLabelSources[date]?.takeIf { it.text.isNotBlank() }?.let { src ->
+                        if (src.container == null && dayContainer != null) src.copy(container = dayContainer) else src
+                    }
                     calendarDayEntryAction(
                         date = date,
                         day = days.firstOrNull { it.date == date },
@@ -356,7 +364,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                         onOpenWorkout = {
                             // 只有当天模板名在格子里真的显示出来（非休息日/非仅记录）才做共享元素飞行
                             val hasTemplate = snapshots.any { it.date == date && !it.isAerobic }
-                            if (hasTemplate && daySource != null) openWorkoutWithFlight(date, daySource, ShareReturnTarget.SOURCE)
+                            if (hasTemplate && daySource != null) openWorkoutWithFlight(date, daySource, ShareReturnTarget.SOURCE, ShareOrigin.DATE_CELL)
                             else openWorkout(date)
                         },
                         onChooseTemplate = { openTemplatePicker(date) }
@@ -376,6 +384,10 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                 onLabelBounds = { date, source ->
                     dayLabelSources[date] = source
                     workoutShare?.reportCalendarLabelSource(date, source)
+                },
+                onCellBounds = { date, container ->
+                    dayContainerSources[date] = container
+                    workoutShare?.reportCalendarCellContainer(date, container)
                 }
             )
         }
@@ -399,14 +411,14 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                             if (todayDay?.isRestDay == true) {
                                 // 休息日不进入训练。
                             } else if (todaySnapshot != null || hasRecords) {
-                                if (todaySnapshot != null && source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE)
+                                if (todaySnapshot != null && source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE, ShareOrigin.TODAY_PILL)
                                 else openWorkout(today)
                             } else if (todayPlanTraining != null) {
                                 // 已绑定分化计划：直接按计划模板开练，不再让用户手动选一次。
                                 val planTemplateId = todayPlanTraining.templateId
                                 scope.launch {
                                     vm.applyTemplate(today, planTemplateId).join()
-                                    if (source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE) else openWorkout(today)
+                                    if (source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE, ShareOrigin.TODAY_PILL) else openWorkout(today)
                                 }
                             } else {
                                 openTemplatePicker(today)
@@ -649,6 +661,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
 }
 
 private class TodayTitleSourceHolder { var value: ShareSource? = null }
+private class TodayContainerHolder { var value: ShareContainer? = null }
 
 @Composable
 private fun TodayTrainingButton(
@@ -718,6 +731,8 @@ private fun TodayTrainingButton(
         label = "todayTrainingPressScale"
     )
     val shape = RoundedCornerShape(29.dp)
+    // 容器变换起点只需要胶囊外框与圆角；展开表面画根环境底（与目的页同底图），不携带胶囊/格子的颜色，避免色块闪烁。
+    val containerHolder = remember { TodayContainerHolder() }
     Row(
         modifier
             .height(58.dp)
@@ -740,13 +755,26 @@ private fun TodayTrainingButton(
                 fallbackColor = accent ?: colors.surfaceVariant
             )
             .clip(shape)
+            .onGloballyPositioned { coords ->
+                val container = ShareContainer(
+                    bounds = coords.boundsInRoot(),
+                    cornerPx = with(density) { 29.dp.toPx() }
+                )
+                containerHolder.value = container
+                shareState?.reportCalendarPillContainer(container)
+            }
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
                 onLongClickLabel = "编辑分化计划",
                 onLongClick = onLongClick,
-                onClick = { onClick(titleSourceHolder.value.takeIf { titleSourceText != null }) }
+                onClick = {
+                    val source = titleSourceHolder.value?.takeIf { titleSourceText != null }
+                    // 容器变换起点：附上胶囊外框/圆角/填充；没有标题源时不建立会话（与原逻辑一致）。
+                    val container = containerHolder.value
+                    onClick(if (source != null && container != null && source.container == null) source.copy(container = container) else source)
+                }
             )
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -827,7 +855,8 @@ private fun TodayTrainingButton(
             )
             Text(
                 titleText,
-                color = onTint,
+                // 飞行标题正占用胶囊位置时隐藏原文字（布局占位保留），避免飞行标题和胶囊原文叠成两个名字。
+                color = if (shareState?.session?.hidesTodayPillTitle() == true) Color.Transparent else onTint,
                 fontWeight = FontWeight.Bold,
                 style = titleStyle,
                 maxLines = 1,
@@ -870,9 +899,12 @@ private fun MonthGrid(
     dailyVolumeKg: Map<String, Double>,
     onPick: (String) -> Unit,
     onManage: (String) -> Unit,
-    onLabelBounds: (String, ShareSource) -> Unit = { _, _ -> }
+    onLabelBounds: (String, ShareSource) -> Unit = { _, _ -> },
+    onCellBounds: (String, ShareContainer) -> Unit = { _, _ -> }
 ) {
     val labelFontPx = with(LocalDensity.current) { 9.sp.toPx() }
+    val cellCornerPx = with(LocalDensity.current) { 15.dp.toPx() }
+    val shareState = LocalWorkoutShare.current
     val map = days.associateBy { it.date }
     val snapMap = snapshots.groupBy { it.date }
     val firstOffset = month.atDay(1).dayOfWeek.value % 7 // Sunday-first, like the system calendar
@@ -930,7 +962,18 @@ private fun MonthGrid(
                                 .combinedClickable(
                                     onClick = { onPick(date.toString()) },
                                     onLongClick = { onManage(date.toString()) }
-                                ),
+                                )
+                                .onGloballyPositioned { coords ->
+                                    if (!isRest && templateName.isNotBlank()) {
+                                        onCellBounds(
+                                            date.toString(),
+                                            ShareContainer(
+                                                bounds = coords.boundsInRoot(),
+                                                cornerPx = cellCornerPx
+                                            )
+                                        )
+                                    }
+                                },
                             shape = RoundedCornerShape(15.dp),
                             color = if (hasFacts) color.copy(alpha = .50f) else Color.Transparent,
                             tonalElevation = if (isToday) 4.dp else 0.dp,
@@ -965,6 +1008,9 @@ private fun MonthGrid(
                                 if (label.isNotBlank()) {
                                     val labelColor = if (isRest) MaterialTheme.colorScheme.onSurfaceVariant
                                     else MaterialTheme.colorScheme.onSurface.copy(alpha = .9f)
+                                    // 飞行标题正占用这个日期格的小字位置时隐藏原文（布局占位保留），避免原地还留着一个名字。
+                                    val hideLabel = !isRest && templateName.isNotBlank() &&
+                                        shareState?.session?.hidesDayLabel(date.toString()) == true
                                     Text(
                                         label,
                                         modifier = Modifier.fillMaxWidth().onGloballyPositioned { coords ->
@@ -985,7 +1031,7 @@ private fun MonthGrid(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center,
-                                        color = labelColor
+                                        color = if (hideLabel) Color.Transparent else labelColor
                                     )
                                 }
                                 if (strength != null && aerobic != null) {

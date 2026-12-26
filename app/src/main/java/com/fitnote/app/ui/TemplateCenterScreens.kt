@@ -716,6 +716,15 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     }
 
     val linkKeys = links.map { it.first }
+    // 动作卡片错峰入场闸门：进入详情页时首批卡片依次上浮淡入；之后通过“添加动作”新增或滚动出现的卡片直接终态。
+    val cardsEnterGate = remember(id) { StaggerEnterGate() }
+    LaunchedEffect(cardsEnterGate, loaded, links.size) {
+        if (!loaded || links.isEmpty()) return@LaunchedEffect
+        // 等首批卡片完成组合与布局后关闭闸门（两帧，避开首帧组合/测量本身）。
+        withFrameNanos { }
+        withFrameNanos { }
+        cardsEnterGate.close()
+    }
     val detailScroll = rememberScrollState()
     val detailOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     var detailViewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -790,6 +799,14 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                     val categoryText = action?.let { a ->
                         a.categoryName.ifBlank { a.categories.replace('|', '·') }.takeIf { it.isNotBlank() }
                     }
+                    val actionIndex = linkKeys.indexOf(actionId).coerceAtLeast(0)
+                    val playEnter = remember(cardsEnterGate, actionId) { cardsEnterGate.takeForComposition() }
+                    // 动作卡片错峰入场：进入详情页首批卡片按顺序每 50ms 一项上浮淡入；新增卡片直接终态。
+                    StaggerEnterItem(
+                        play = playEnter,
+                        staggerIndex = actionIndex,
+                        enterGate = cardsEnterGate
+                    ) {
                     Panel(Modifier.fillMaxWidth()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -861,6 +878,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                                 )
                             }
                         }
+                    }
                     }
                 Spacer(Modifier.height(96.dp))
             }

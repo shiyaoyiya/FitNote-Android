@@ -40,10 +40,14 @@ import kotlin.math.sin
  *    字号、颜色，[beginLaunch] 建立会话，然后立刻导航到 workout/{date}；
  * 2. FitNoteRoot 看到会话后抑制训练页的整页右滑，新页首帧把环境底设为透明、内容（顶栏、休息卡、动作卡）
  *    全部隐藏；训练页顶栏标题 Text 布局完成后通过 [ShareSession.reportTarget] 上报最终位置；
- * 3. 根布局的飞行文字从源位置连续变形（位置 / 缩放 / 颜色交叉）到顶栏标题位置，用临界阻尼弹簧收尾；
- *    同时日历整页淡出、训练页环境底淡入，页面框架与内容（顶栏 → 休息卡 → 动作卡 → …，间隔 60ms）
- *    从标题起飞同帧开始错峰上浮淡入——页面不是空白等标题，而是和飞行文字一起展开；
- * 4. 返回时先让详情内容淡出，再反向把标题飞回日历里的源位置（日历在底下淡入），动画结束才真正移除训练页。
+ * 3. 根布局同时做三段并行：面（容器变换 —— 源日期格/今日胶囊的圆角面从源位置展开到全屏、圆角收敛到 0；
+ *    表面画的是与根环境底逐像素一致的底图，不带源格颜色，所以不闪色块。日历不做整页淡出，
+ *    留在底下被容器逐步盖住，铺满阈值处同帧交接给训练页环境底）、
+ *    点（飞行文字从源位置连续变形到顶栏标题位置，用临界阻尼弹簧收尾）、
+ *    体（容器接近铺满后，页面框架与内容 —— 顶栏 → 休息卡 → 动作卡 → …，间隔 50ms —— 错峰上浮淡入）；
+ *    变形期间转场全程屏蔽触摸，避免透明中的训练页截获点击。
+ * 4. 返回时先让详情内容淡出，再反向把标题飞回日历里的源位置、铺满的容器表面收缩回源容器（逐步露出日历），
+ *    动画结束才真正移除训练页。
  */
 /** 反向返回时飞行文字的落点选择。 */
 enum class ShareReturnTarget {
@@ -55,13 +59,35 @@ enum class ShareReturnTarget {
     DATE_LABEL
 }
 
+/**
+ * 容器变换的源容器：被点击的日期格 / 今日胶囊的外框与圆角。
+ * 表面的内容固定画根环境底（与目的页底图逐像素一致），不带源格颜色，避免不同日期/胶囊出现不同颜色的色块闪烁；
+ * 文字共享元素仍走 [ShareSource.bounds]。
+ */
+@Immutable
+data class ShareContainer(
+    /** 源容器在根坐标系的矩形（px）。 */
+    val bounds: Rect,
+    /** 起始圆角（px）：日期格 15dp、今日胶囊 29dp。 */
+    val cornerPx: Float
+)
+
 @Immutable
 data class ShareSource(
     val text: String,
     val bounds: Rect,
     val fontSizePx: Float,
-    val color: Color
+    val color: Color,
+    /** 容器变换的起点（日期格 / 今日胶囊）；模板 Sheet 入口等没有可用源容器时为 null，只做文字飞行。 */
+    val container: ShareContainer? = null
 )
+
+/** 本次共享元素从日历的哪个入口起飞：决定飞行期间要隐藏哪一处日历原文，避免与飞行标题叠成两个名字。 */
+enum class ShareOrigin {
+    TODAY_PILL,
+    DATE_CELL,
+    SHEET
+}
 
 @Stable
 class ShareSession internal constructor(
@@ -69,13 +95,16 @@ class ShareSession internal constructor(
     val titleText: String,
     source: ShareSource,
     /** 从模板选择 Sheet 起飞时，返回不飞回已关闭的 Sheet 旧位置，而是落到日历里当前显示同一模板名的文字上。 */
-    val returnTarget: ShareReturnTarget = ShareReturnTarget.SOURCE
+    val returnTarget: ShareReturnTarget = ShareReturnTarget.SOURCE,
+    val origin: ShareOrigin = ShareOrigin.DATE_CELL
 ) {
     /** 飞行源/落点；反向返回时 Sheet 入口会切换成日历今日胶囊里当前显示的模板名位置。 */
     var source by mutableStateOf(source)
         internal set
     /** 0 = 在源位置（小字），1 = 落位到训练页顶栏标题。 */
     val progress = Animatable(0f)
+    /** 容器变换（面）：0 = 源容器大小，1 = 铺满全屏。与文字飞行同帧启动，走无回弹减速曲线。 */
+    val containerProgress = Animatable(0f)
     /** 训练页自己那份环境底的不透明度：进场 0→1（露出底下正在淡出的日历），返场 1→0。 */
     val backdropAlpha = Animatable(0f)
 
@@ -115,6 +144,27 @@ class ShareSession internal constructor(
     val overlayVisible: Boolean
         get() = forwardStarted && targetRect != null && !reversedDone && (!titleLanded || reversing)
 
+    /** 容器表面：只要会话已起飞且还没反向收完就保留组合；进度在绘制 lambda 里读，不触发重组。 */
+    val containerVisible: Boolean
+        get() = forwardStarted && !reversedDone
+
+    /**
+     * 飞行标题当前是否占据「今日训练胶囊」里的模板名位置（从胶囊起飞，或从 Sheet 选模板后落回胶囊）：
+     * 是的话胶囊里的原文字要隐藏成透明，等标题落位同帧再恢复，避免原地还留着一个名字。
+     */
+    fun hidesTodayPillTitle(): Boolean {
+        if (!overlayVisible) return false
+        return origin == ShareOrigin.TODAY_PILL ||
+            (origin == ShareOrigin.SHEET && returnTarget == ShareReturnTarget.TODAY_PILL)
+    }
+
+    /** 飞行标题当前是否占据某天日期格里的模板名小字（从该格起飞，或从 Sheet 选模板后落回该格）。 */
+    fun hidesDayLabel(dateKey: String): Boolean {
+        if (!overlayVisible || date != dateKey) return false
+        return origin == ShareOrigin.DATE_CELL ||
+            (origin == ShareOrigin.SHEET && returnTarget == ShareReturnTarget.DATE_LABEL)
+    }
+
     fun reportTarget(rect: Rect, fontPx: Float) {
         // 落位后不再更新，保证反向飞行起点就是落位时的位置。
         if (forwardCompleted) return
@@ -140,19 +190,25 @@ class WorkoutShareState {
         private set
     private val calendarLabelSources = mutableMapOf<String, ShareSource>()
 
+    /** 今日胶囊与各日期格的外框/圆角/填充：容器变换（面）的起点，Sheet 入口按日期锚定到这里。 */
+    private var calendarPillContainer: ShareContainer? = null
+    private val calendarCellContainers = mutableMapOf<String, ShareContainer>()
+
     /** 日历侧点击源文字时调用：登记本次共享元素转场，随后调用方直接 nav.navigate("workout/$date")。 */
     fun beginLaunch(
         date: String,
         titleText: String,
         source: ShareSource,
-        returnTarget: ShareReturnTarget = ShareReturnTarget.SOURCE
+        returnTarget: ShareReturnTarget = ShareReturnTarget.SOURCE,
+        origin: ShareOrigin = ShareOrigin.DATE_CELL
     ) {
         if (titleText.isBlank()) return
         // 反向返回还没播完时用户已经点了日历进入下一次训练：取消旧反向动画，避免它稍后把
         // calendarAlpha 又拉回 1f、与新一次前进转场打架。
         reverseJob?.cancel()
         reverseJob = null
-        session = ShareSession(date, titleText, source, returnTarget)
+        // 模板 Sheet 入口的 source 来自已收起的 Sheet 行，没有源容器：按返回落点锚定到日历里的格子/胶囊。
+        session = ShareSession(date, titleText, source.withStoredContainer(returnTarget, date), returnTarget, origin)
     }
 
     /** 今日训练胶囊每次布局时上报自己显示的模板名位置。 */
@@ -161,15 +217,40 @@ class WorkoutShareState {
         if (source != null) applyReverseTarget(source) { it.returnTarget == ShareReturnTarget.TODAY_PILL }
     }
 
+    /** 今日训练胶囊每次布局时上报自己的外框/圆角/填充（容器变换起点）。 */
+    fun reportCalendarPillContainer(container: ShareContainer?) {
+        calendarPillContainer = container
+    }
+
     /** 日历格里的模板名小字每次布局时上报自己的位置。 */
     fun reportCalendarLabelSource(date: String, source: ShareSource) {
         calendarLabelSources[date] = source
         applyReverseTarget(source) { it.returnTarget == ShareReturnTarget.DATE_LABEL && it.date == date }
     }
 
+    /** 日历格每次布局时上报自己的外框/圆角/填充（容器变换起点）。 */
+    fun reportCalendarCellContainer(date: String, container: ShareContainer) {
+        calendarCellContainers[date] = container
+    }
+
+    /** 给缺少源容器的 [source] 按落点补上日历侧最近上报的容器（胶囊或日期格）。 */
+    private fun ShareSource.withStoredContainer(target: ShareReturnTarget, date: String): ShareSource {
+        if (container != null) return this
+        val stored = when (target) {
+            ShareReturnTarget.TODAY_PILL -> calendarPillContainer
+            ShareReturnTarget.DATE_LABEL -> calendarCellContainers[date]
+            ShareReturnTarget.SOURCE -> null
+        }
+        return if (stored != null) copy(container = stored) else this
+    }
+
     private inline fun applyReverseTarget(source: ShareSource, matches: (ShareSession) -> Boolean) {
         val s = session ?: return
-        if (s.reversing && matches(s) && source.text == s.titleText) s.source = source
+        if (s.reversing && matches(s) && source.text == s.titleText) {
+            val merged = source.withStoredContainer(s.returnTarget, s.date)
+            // 新上报的 source 自身没带容器时，保留起飞时记下的源容器，保证反向收缩落回原格。
+            s.source = if (merged.container == null) merged.copy(container = s.source.container) else merged
+        }
     }
 
     /** 训练页首次组合时认领会话（只认领一次）；普通入口返回 null。 */
@@ -218,9 +299,17 @@ class WorkoutShareState {
         s.forwardJob?.cancel()
         when (s.returnTarget) {
             ShareReturnTarget.TODAY_PILL ->
-                calendarPillSource?.takeIf { it.text == s.titleText }?.let { s.source = it }
+                calendarPillSource?.takeIf { it.text == s.titleText }?.let { src ->
+                    s.source = src.withStoredContainer(s.returnTarget, s.date).let { m ->
+                        if (m.container == null) m.copy(container = s.source.container) else m
+                    }
+                }
             ShareReturnTarget.DATE_LABEL ->
-                calendarLabelSources[s.date]?.takeIf { it.text == s.titleText }?.let { s.source = it }
+                calendarLabelSources[s.date]?.takeIf { it.text == s.titleText }?.let { src ->
+                    s.source = src.withStoredContainer(s.returnTarget, s.date).let { m ->
+                        if (m.container == null) m.copy(container = s.source.container) else m
+                    }
+                }
             ShareReturnTarget.SOURCE -> Unit
         }
         reverseJob = (hostScope ?: scope).launch {
@@ -230,11 +319,18 @@ class WorkoutShareState {
             }
             s.titleLanded = false
             pop()
-            // 等日历在底下重新组合出首帧，再一起做返回飞行与淡入。
+            // 等日历在底下重新组合出首帧，再一起做返回飞行、容器收回与环境底交接。
             withFrameNanos { }
-            launch { s.backdropAlpha.animateTo(0f, tween(200)) }
-            launch { calendarAlpha.animateTo(1f, tween(240)) }
+            // 弹出后训练页环境底已随页面移除；容器此时仍铺满全屏（画的是同一张环境底，视觉不变），
+            // 直接把日历置为可见（被容器盖住看不到），随后容器收缩逐步露出日历。
+            calendarAlpha.snapTo(1f)
+            launch { s.backdropAlpha.animateTo(0f, tween(Motion.SharedContentExit)) }
+            val containerJob = launch { s.containerProgress.animateTo(0f, Motion.tweenSharedContainerPop()) }
             s.progress.animateTo(0f, Motion.springSharedElement())
+            // 必须等容器收回真正播完再标记 reversedDone：标题弹簧（约 380ms）比容器收回（450ms）先结束，
+            // 只等弹簧会让容器在半途被移除、日历源文字提前露出来，和仍在落位的标题叠成两个名字；
+            // 等齐后容器消失、飞行标题隐藏、日历原文恢复在同一帧交接。
+            containerJob.join()
             s.reversedDone = true
             s.reverseHold = false
         }
