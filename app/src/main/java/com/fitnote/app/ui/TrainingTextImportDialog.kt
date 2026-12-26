@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.GlassAlert
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -90,7 +91,7 @@ fun TrainingTextImportDialog(
         onDismiss()
     }
 
-    AlertDialog(
+    GlassAlert(
         onDismissRequest = { if (!busy) closeWithoutImport() },
         title = { Text("导入训练文本") },
         text = {

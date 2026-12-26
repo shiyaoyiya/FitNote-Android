@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.GlassAlert
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.domain.ThemeSettings
@@ -594,7 +595,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
         )
     }
     pendingDeleteTrainingDate?.let { date ->
-        AlertDialog(
+        GlassAlert(
             onDismissRequest = { pendingDeleteTrainingDate = null },
             modifier = Modifier.testTag("delete-day-training-dialog"),
             title = { Text("删除 ${date.replace('-', '.')} 的训练记录？") },

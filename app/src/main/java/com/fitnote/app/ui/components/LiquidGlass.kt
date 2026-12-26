@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -409,10 +411,11 @@ fun DialogCloseIcon(
     enabled: Boolean = true,
     size: Dp = 40.dp
 ) {
+    val hostDismiss = LocalGlassDialogDismiss.current
     LiquidGlassIconButton(
         iconRes = com.fitnote.app.R.drawable.ic_close,
         contentDescription = "关闭",
-        onClick = onClick,
+        onClick = { if (hostDismiss != null) hostDismiss(GlassDismissReason.CLOSE_BUTTON) else onClick() },
         modifier = modifier,
         enabled = enabled,
         size = size
@@ -1188,16 +1191,46 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     onClick = dismiss
                 )
         )
-        // 外层包裹块拿来做整块上滑 / 下滑：按包裹块自身高度平移，整个面板（含内边距与系统栏留白）
-        // 一起移出屏幕底边，不会留下半截露在底边。
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .graphicsLayer {
-                    translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height
-                }
-        ) {
+        // 底部抽屉拖拽（#70）：拖拽位移叠加在进出场位移上，松手吸回或超过阈值关闭。
+    val scope = rememberCoroutineScope()
+    val dragOffset = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableStateOf(0f) }
+    // 外层包裹块拿来做整块上滑 / 下滑：按包裹块自身高度平移，整个面板（含内边距与系统栏留白）
+    // 一起移出屏幕底边，不会留下半截露在底边。
+    Box(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .onSizeChanged { sheetHeightPx = it.height.toFloat() }
+            .pointerInput(state) {
+                detectVerticalDragGestures(
+                    onDragStart = {},
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        scope.launch {
+                            dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                        }
+                    },
+                    onDragEnd = {
+                        val threshold = sheetHeightPx * 0.22f
+                        if (dragOffset.value > threshold || dragOffset.value > 160.dp.toPx()) {
+                            scope.launch {
+                                dragOffset.snapTo(0f)
+                                dismiss()
+                            }
+                        } else {
+                            scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                    }
+                )
+            }
+            .graphicsLayer {
+                translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height + dragOffset.value
+            }
+    ) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -1248,10 +1281,6 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        // Swallow drags on the sheet itself so a sheet whose content does not
-                        // scroll can't drag the page behind it or dismiss itself by accident.
-                        // Scrollable sheet content (e.g. category manager) consumes drags first.
-                        .pointerInput(Unit) { detectDragGestures { change, _ -> change.consume() } }
                 ) { content() }
             }
         }
@@ -1264,11 +1293,17 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
  * page, like [GlassSheetHost]) so the glass genuinely samples and refracts the page behind it.
  * Dialogs are declared declaratively with [GlassDialog] from any screen.
  */
+/** 玻璃弹窗关闭原因（#67）：右上角 × / 点遮罩 / 系统返回。 */
+enum class GlassDismissReason { CLOSE_BUTTON, OUTSIDE, SYSTEM_BACK }
+
+val LocalGlassDialogDismiss = compositionLocalOf<((GlassDismissReason) -> Unit)?> { null }
+
 @Stable
 class GlassDialogHostState internal constructor() {
     internal class Entry(
         val token: Any,
         val onDismissRequest: () -> Unit,
+        val onDismissReason: ((GlassDismissReason) -> Unit)?,
         val maxWidth: Dp?,
         val maxHeightReduction: Dp,
         val content: @Composable () -> Unit
@@ -1284,9 +1319,10 @@ class GlassDialogHostState internal constructor() {
         onDismissRequest: () -> Unit,
         maxWidth: Dp? = null,
         maxHeightReduction: Dp = 0.dp,
+        onDismissReason: ((GlassDismissReason) -> Unit)? = null,
         content: @Composable () -> Unit
     ) {
-        entry = Entry(token, onDismissRequest, maxWidth, maxHeightReduction, content)
+        entry = Entry(token, onDismissRequest, onDismissReason, maxWidth, maxHeightReduction, content)
         visible = true
     }
 
@@ -1318,15 +1354,17 @@ fun GlassDialog(
     onDismissRequest: () -> Unit,
     maxWidth: Dp? = null,
     maxHeightReduction: Dp = 0.dp,
+    onDismissReason: ((GlassDismissReason) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val host = LocalGlassDialogHost.current ?: return
     val token = remember { Any() }
     val latestDismiss by rememberUpdatedState(onDismissRequest)
+    val latestReason by rememberUpdatedState(onDismissReason)
     val latestContent by rememberUpdatedState(content)
     androidx.compose.runtime.DisposableEffect(visible, host) {
         if (visible) {
-            host.show(token, { latestDismiss() }, maxWidth, maxHeightReduction) { latestContent() }
+            host.show(token, { latestDismiss() }, maxWidth, maxHeightReduction, { reason -> latestReason?.invoke(reason) }) { latestContent() }
         }
         onDispose { host.hide(token) }
     }
@@ -1345,7 +1383,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
             progress.snapTo(if (visible) 1f else 0f)
             if (!visible) state.clear(entry.token)
         } else if (visible) {
-            progress.animateTo(1f, Motion.springSnappy())
+            progress.animateTo(1f, Motion.spec(Motion.Bounce, 0.001f))
         } else {
             progress.animateTo(0f, Motion.tweenFast())
             state.clear(entry.token)
@@ -1365,7 +1403,15 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
         state.hide()
         callback()
     }
-    BackHandler(enabled = true) { dismiss() }
+    val dismissWithReason: (GlassDismissReason) -> Unit = { reason ->
+        val current = state.entry
+        if (current != null) {
+            current.onDismissReason?.invoke(reason)
+            state.hide()
+            current.onDismissRequest()
+        }
+    }
+    BackHandler(enabled = true) { dismissWithReason(GlassDismissReason.SYSTEM_BACK) }
 
     Box(modifier.fillMaxSize().semantics { dialog() }) {
         Box(
@@ -1377,7 +1423,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClickLabel = "关闭",
-                    onClick = dismiss
+                    onClick = { dismissWithReason(GlassDismissReason.OUTSIDE) }
                 )
         )
         BoxWithConstraints(
@@ -1400,6 +1446,10 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                         val p = progress.value.coerceIn(0f, 1f)
                         alpha = p
                         translationY = (1f - p) * cardRisePx
+                        // 展开 1.12 → 1（带轻微弹性），退场 1 → 0.94 并淡出；减弱动态时由 progress 直接落终态。
+                        val scale = if (visible) utilLerp(1.12f, 1f, p) else utilLerp(1f, 0.94f, p)
+                        scaleX = scale
+                        scaleY = scale
                     }
                     .then(
                         when {
@@ -1439,7 +1489,11 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                     LocalGlassBackdrop provides (if (useGlass) cardBackdrop else null),
                     LocalSurfaceBackdrop provides (if (useGlass) cardBackdrop else null),
                     LocalGlassOnGlass provides useGlass,
-                    LocalStaticGlassStyle provides imeDegraded
+                    LocalStaticGlassStyle provides imeDegraded,
+                    LocalGlassDialogDismiss provides { reason ->
+                        // 点右上角 × 视为 CLOSE_BUTTON；同样走统一关闭流程。
+                        dismissWithReason(reason)
+                    }
                 ) {
                     Column(Modifier.fillMaxWidth()) { entry.content() }
                 }

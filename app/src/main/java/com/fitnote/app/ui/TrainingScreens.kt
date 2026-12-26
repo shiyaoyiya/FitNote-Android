@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.GlassAlert
 import com.fitnote.app.ui.components.AnimatedCardEnter
 import com.fitnote.app.ui.components.AnimatedSetRow
 import com.fitnote.app.ui.components.DialogCloseIcon
@@ -605,7 +606,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     }
     pendingDayActionRemoval?.let { (actionId, validSetCount) ->
         val actionName = actions.firstOrNull { it.id == actionId }?.name ?: "该动作"
-        AlertDialog(
+        GlassAlert(
             onDismissRequest = { pendingDayActionRemoval = null },
             modifier = Modifier.testTag("day-action-remove-dialog"),
             title = { Text("从当天移除“$actionName”？") },
@@ -633,7 +634,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
         )
     }
     if (confirmFinish) {
-        AlertDialog(
+        GlassAlert(
             onDismissRequest = { confirmFinish = false },
             title = { Text("结束今天的训练？") },
             text = { Text("结束后训练状态立即变为“已完成”；再录入、修改或删除有效组会重新进入训练中。") },
@@ -1764,7 +1765,7 @@ private fun ActionEntryCard(
         }
     }
     pendingDelete?.let { entry ->
-        AlertDialog(
+        GlassAlert(
             onDismissRequest = { pendingDelete = null },
             modifier = Modifier.testTag("set-delete-dialog-$actionId"),
             title = { Text(if (entry.isPlaceholder) "删除这个占位组？" else "删除这组记录？") },

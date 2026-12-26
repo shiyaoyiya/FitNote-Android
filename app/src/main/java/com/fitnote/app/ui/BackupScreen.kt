@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.GlassAlert
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -430,7 +431,7 @@ private fun TextBackupTabRoute(
     }
 
     pendingTrainingCsvName?.let { fileName ->
-        AlertDialog(
+        GlassAlert(
             onDismissRequest = { pendingTrainingCsvName = null },
             modifier = Modifier.testTag("training-csv-export-dialog"),
             title = { Text("导出个人训练 CSV") },
@@ -689,7 +690,7 @@ private fun LocalBackupTab(
 
     val deleteTarget = pendingDelete
     if (deleteTarget != null) {
-        AlertDialog(
+        GlassAlert(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除这份本地备份？") },
             text = {
@@ -1036,7 +1037,7 @@ private fun CloudBackupTab(
     // 恢复确认/结果
     when (val download = cloudState.download) {
         is CloudDownloadState.Preview -> {
-            AlertDialog(
+            GlassAlert(
                 onDismissRequest = onCancelRestore,
                 title = { Text("恢复云端备份") },
                 text = {
@@ -1101,7 +1102,7 @@ private fun CloudBackupTab(
     }
     when (val deletion = cloudState.delete) {
         is CloudDeleteState.Confirmation -> {
-            AlertDialog(
+            GlassAlert(
                 onDismissRequest = onCancelDelete,
                 title = { Text("删除这份云端备份？") },
                 text = { Text("将从账号云端永久删除“${deletion.record.fileName}”这条记录及云端文件，不会删除本机训练与本地备份。") },

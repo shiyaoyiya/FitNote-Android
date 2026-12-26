@@ -1024,11 +1024,10 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
         }
     }
     if (colorOpen) {
-        val colors = MaterialTheme.colorScheme
         GlassDialog(visible = true, onDismissRequest = { colorOpen = false }) {
             Column(
                 Modifier.fillMaxWidth().testTag("template-color-dialog").padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -1041,52 +1040,21 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    // 右上角 × 关闭（沿用原底部「关闭」按钮的 testTag）。
                     DialogCloseIcon(onClick = { colorOpen = false }, modifier = Modifier.testTag("template-color-close"))
                 }
-                Text(
-                    "选择模板在列表与训练日中的标识色。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TEMPLATE_COLORS.forEach { c ->
-                        val selected = color == c
-                        Box(
-                            Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .then(
-                                    if (selected) Modifier.border(2.dp, colors.onSurface, CircleShape)
-                                    else Modifier
-                                )
-                                .clickable {
-                                    color = c
-                                    persist()
-                                    colorOpen = false
-                                }
-                                .testTag("template-color-${c.removePrefix("#")}")
-                                .semantics { contentDescription = "模板颜色 $c" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(if (selected) 34.dp else 38.dp)
-                                    .background(colorFromHex(c), CircleShape)
-                            )
-                            if (selected) Text("✓", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
+                com.fitnote.app.ui.components.TemplateColorPicker(
+                    selectedHex = color,
+                    recommendedColors = TEMPLATE_COLORS,
+                    onPick = { hex ->
+                        color = hex
+                        persist()
+                        colorOpen = false
                     }
-                }
+                )
             }
         }
     }
 }
-
 @Composable
 private fun SetStepperButton(
     label: String,
