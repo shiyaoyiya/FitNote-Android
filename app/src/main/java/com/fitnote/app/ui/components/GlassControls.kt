@@ -296,11 +296,7 @@ fun GlassSearchField(
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(percent = 50)
     var focused by remember { mutableStateOf(false) }
-    val focusGlow by animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
-        animationSpec = tween(160),
-        label = "searchFieldFocus"
-    )
+    val focusGlow = if (focused) 1f else 0f
     Box(
         modifier
             .height(height)
@@ -402,34 +398,12 @@ fun GlassInputField(
     val colors = MaterialTheme.colorScheme
     val shape: Shape = RoundedCornerShape(16.dp)
     var focused by remember { mutableStateOf(false) }
-    val focusGlow by animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
-        animationSpec = tween(160),
-        label = "inputFieldFocus"
-    )
+    val focusGlow = if (focused) 1f else 0f
     val shake = remember { Animatable(0f) }
     val density = LocalDensity.current
     val motionEnabled = LocalMotionEnabled.current
     var previousError by remember { mutableStateOf(false) }
-    LaunchedEffect(isError, motionEnabled) {
-        if (isError && !previousError && motionEnabled) {
-            val amp = with(density) { 5.dp.toPx() }
-            shake.animateTo(
-                0f,
-                keyframes {
-                    durationMillis = 300
-                    0f at 0
-                    amp at 55
-                    -amp * 0.8f at 115
-                    amp * 0.5f at 175
-                    -amp * 0.25f at 235
-                    0f at 300
-                }
-            )
-        }
-        previousError = isError
-    }
-    Column(modifier.graphicsLayer { translationX = shake.value }) {
+    Column(modifier) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -519,3 +493,5 @@ fun GlassPanel(
         content = content
     )
 }
+
+

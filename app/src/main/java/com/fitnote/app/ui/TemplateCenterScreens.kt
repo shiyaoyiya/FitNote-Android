@@ -1,4 +1,5 @@
 package com.fitnote.app.ui
+import com.fitnote.app.ui.components.RollingNumberText
 
 import com.fitnote.app.ui.components.GlassStepper
 import com.fitnote.app.ui.components.UnderlineTextTabs
@@ -110,6 +111,10 @@ private fun uniqueNewTemplateName(templates: List<TemplateEntity>): String {
 }
 
 /** Top-level "模板" tab: local templates (drag to reorder) and the community square. */
+internal object TemplateShareOrigin {
+    var rect: androidx.compose.ui.geometry.Rect? = null
+}
+
 @Composable
 fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState: AccountUiState, header: @Composable () -> Unit = {}) {
     val templates by vm.templates.collectAsStateWithLifecycle()
@@ -438,6 +443,7 @@ private fun LocalTemplateList(
             .padding(end = contentPadding.calculateEndPadding(LocalLayoutDirection.current))
     ) {
         Spacer(Modifier.height(contentPadding.calculateTopPadding()))
+        val templateCardBounds = remember { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
         SwipeDragReorderColumn(
             keys = keys,
             onDragFinished = { order -> vm.reorderTemplates(order) },
@@ -455,9 +461,13 @@ private fun LocalTemplateList(
             renderLimit = if (pendingPrewarm && prewarmCount < keys.size) prewarmCount else Int.MAX_VALUE,
             itemModifier = { templateId ->
                 Modifier.fillMaxWidth().testTag("template-card-$templateId")
+                    .onGloballyPositioned { coords -> templateCardBounds[templateId] = coords.boundsInRoot() }
             },
             actionModifier = { templateId -> Modifier.testTag("template-card-delete-$templateId") },
-            onClick = { templateId -> nav.navigate("template/${android.net.Uri.encode(templateId)}") }
+            onClick = { templateId ->
+                TemplateShareOrigin.rect = templateCardBounds[templateId]
+                nav.navigate("template/${android.net.Uri.encode(templateId)}")
+            }
         ) { templateId ->
             val template = byId[templateId] ?: return@SwipeDragReorderColumn
             val count = actionCounts[template.id] ?: 0
@@ -748,8 +758,9 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     val chromeHeight = chromeState.chromeHeight()
     val canSave = name.isNotBlank() && links.isNotEmpty()
 
-    // 容器变换开场（#83）：详情页从卡片略小比例、圆角与 0.94 态放大到整页，内容随后 0.96→1 错峰入场。
+    // 容器变换开场：从被点击的那张模板卡片矩形放大到整页（真实位置+尺寸），再回到满屏。
     val detailMotionOn = com.fitnote.app.ui.components.LocalMotionEnabled.current
+    val originRect = remember(id) { TemplateShareOrigin.rect }
     val detailEnter = remember(id) { Animatable(if (detailMotionOn) 0f else 1f) }
     LaunchedEffect(id, detailMotionOn) {
         if (detailMotionOn) detailEnter.animateTo(1f, com.fitnote.app.ui.components.Motion.spec(com.fitnote.app.ui.components.Motion.Bounce)) else detailEnter.snapTo(1f)
@@ -757,12 +768,25 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     Box(
         Modifier.fillMaxSize().testTag("template-detail").graphicsLayer {
             val p = detailEnter.value.coerceIn(0f, 1f)
-            val s = 0.94f + 0.06f * p
-            scaleX = s
-            scaleY = s
-            alpha = 0.35f + 0.65f * p
-            shape = RoundedCornerShape(((1f - p) * 26f).dp)
-            clip = p < 0.995f
+            val o = originRect
+            if (o != null && o.width > 1f && o.height > 1f && size.width > 0 && size.height > 0) {
+                val startSx = (o.width / size.width).coerceIn(0.25f, 1f)
+                val startSy = (o.height / size.height).coerceIn(0.12f, 1f)
+                scaleX = startSx + (1f - startSx) * p
+                scaleY = startSy + (1f - startSy) * p
+                translationX = (1f - p) * (o.left + o.width / 2f - size.width / 2f)
+                translationY = (1f - p) * (o.top + o.height / 2f - size.height / 2f)
+                alpha = 0.55f + 0.45f * p
+                shape = RoundedCornerShape(((1f - p) * 20f).dp)
+                clip = p < 0.995f
+            } else {
+                val s = 0.94f + 0.06f * p
+                scaleX = s
+                scaleY = s
+                alpha = 0.35f + 0.65f * p
+                shape = RoundedCornerShape(((1f - p) * 26f).dp)
+                clip = p < 0.995f
+            }
         }
     ) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
@@ -884,8 +908,9 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                                     plusTag = "template-target-plus-$actionId",
                                     valueTag = "template-target-value-$actionId",
                                     content = {
-                                        Text(
-                                            "$it 组",
+                                        RollingNumberText(
+                                            value = "$it 组",
+                                            style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             textAlign = TextAlign.Center,
                                         )
@@ -1164,6 +1189,9 @@ private fun AddActionSheetContent(
         }
     }
 }
+
+
+
 
 
 

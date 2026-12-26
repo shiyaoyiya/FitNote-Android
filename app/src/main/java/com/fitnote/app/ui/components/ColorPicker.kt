@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -99,6 +100,8 @@ fun TemplateColorPicker(
     val preview = Color.hsv(hue.coerceIn(0f, 360f), sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f))
     val previewHex = colorToHex(preview)
     val motionEnabled = LocalMotionEnabled.current
+    var hexInput by remember { mutableStateOf(selectedHex.uppercase()) }
+    LaunchedEffect(previewHex) { hexInput = previewHex }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -116,6 +119,20 @@ fun TemplateColorPicker(
                 Text(previewHex, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
         }
+        androidx.compose.material3.OutlinedTextField(
+            value = hexInput,
+            onValueChange = { raw ->
+                val digits = raw.filter { it.isDigit() || it in "abcdefABCDEFabcdef" }.take(6).uppercase()
+                hexInput = "#" + digits
+                if (digits.length == 6) {
+                    val hsv = hexToHsv("#" + digits)
+                    hue = hsv.first; sat = hsv.second; value = hsv.third
+                }
+            },
+            label = { Text("自定义色码（#RRGGBB）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("template-color-hex-input"),
+        )
         // 色相条（0..360）
         Canvas(
             Modifier

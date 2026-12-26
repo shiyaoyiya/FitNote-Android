@@ -50,7 +50,9 @@ fun RollingNumberText(
         AnimatedContent(
             targetState = value,
             transitionSpec = {
-                val increasing = (targetState.toLongOrNull() ?: 0L) >= (initialState.toLongOrNull() ?: 0L)
+                val targetNum = targetState.filter { it.isDigit() || it == '-' }.toLongOrNull() ?: 0L
+                val initialNum = initialState.filter { it.isDigit() || it == '-' }.toLongOrNull() ?: 0L
+                val increasing = targetNum >= initialNum
                 val enter = slideInVertically(tween(220)) { h -> if (increasing) h else -h } + fadeIn(tween(160))
                 val exit = slideOutVertically(tween(200)) { h -> if (increasing) -h else h } + fadeOut(tween(140))
                 enter togetherWith exit

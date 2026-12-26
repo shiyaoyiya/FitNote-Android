@@ -604,10 +604,12 @@ private fun ImmersivePage(
     if (pushSlide != null) {
         val animatorScale = LocalPageAnimatorScale.current
         LaunchedEffect(pushSlide) {
-            // 第 0 帧先把新页整宽摆到屏幕右侧外（这一帧同时承担页面首次组合/绘制的耗时），
-            // 下一帧画面就绪后才开始计时滑入，避免首帧卡顿直接吃掉 280ms 的动画闹钟。
+            // 第 0 帧先把新页摆到右侧略缩的卡片态（这一帧同时承担页面首次组合/绘制的耗时），
+            // 下一帧画面就绪后才开始计时：新页作为一张圆角卡片从右侧轻推放大到满屏。
             withFrameNanos { }
-            pushSlide.offset.animateTo(0f, Motion.tweenPagePushIn(animatorScale))
+            kotlinx.coroutines.coroutineScope {
+                launch { pushSlide.offset.animateTo(0f, Motion.tweenPagePushIn(animatorScale)) }
+            }
         }
     }
     Box(
@@ -615,7 +617,16 @@ private fun ImmersivePage(
             .fillMaxSize()
             .then(
                 if (pushSlide == null) Modifier
-                else Modifier.graphicsLayer { translationX = pushSlide.offset.value * size.width }
+                else Modifier.graphicsLayer {
+                    val t = pushSlide.offset.value.coerceIn(0f, 1f)
+                    translationX = t * size.width * 0.16f
+                    val s = 0.92f + 0.08f * (1f - t)
+                    scaleX = s
+                    scaleY = s
+                    alpha = 0.55f + 0.45f * (1f - t)
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape((24f * t).dp)
+                    clip = t > 0.002f
+                }
             )
     ) {
         AmbientBackground(
@@ -799,7 +810,7 @@ fun FitNoteRoot(
         ids = backStackNow.map { it.id },
         topRoute = backStackNow.lastOrNull()?.destination?.route,
         motion = transitionMotion,
-        suppressSlide = workoutShare.shouldSuppressPushSlide(backStackNow.lastOrNull()?.destination?.route)
+        suppressSlide = workoutShare.shouldSuppressPushSlide(backStackNow.lastOrNull()?.destination?.route) || backStackNow.lastOrNull()?.destination?.route == "template/{id}"
     )
     if (pushedImmersiveNow) {
         // 占位过渡期间接管返回请求（见 FitNoteNavHostController 注释）：默认立刻自绘向右滑出，不等占位结束。
@@ -1369,21 +1380,42 @@ fun FitNoteRoot(
         // 松手超过 28% 屏宽或甩动速度足够则完成返回，否则回弹。仅二级页且开启动效时启用。
         val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
         val swipeBack = remember { Animatable(0f) }
+        // 系统预测性返回（edge-to-edge 手势导航）：跟手进度与自绘全屏右滑共用同一进度。
+        if (swipeBackEnabled) {
+            androidx.activity.compose.PredictiveBackHandler { backEvents ->
+                try {
+                    backEvents.collect { event ->
+                        pageScope.launch { swipeBack.snapTo(event.progress.coerceIn(0f, 1f)) }
+                    }
+                    pageScope.launch {
+                        swipeBack.animateTo(1f, tween(120))
+                        nav.popBackStack()
+                        swipeBack.snapTo(0f)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    pageScope.launch { swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease)) }
+                    throw e
+                }
+            }
+        }
         Box(Modifier.fillMaxSize().graphicsLayer {
             val p = swipeBack.value.coerceIn(0f, 1f)
-            if (p > 0f) {
+            val shrink = sheetHost.pageShrink.coerceIn(0f, 1f)
+            if (p > 0f || shrink > 0f) {
                 translationX = p * size.width * 0.28f
-                val s = 1f - 0.08f * p
+                translationY = shrink * size.height * 0.02f
+                val s = (1f - 0.08f * p) * (1f - 0.055f * shrink)
                 scaleX = s
                 scaleY = s
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-                clip = true
-                shape = androidx.compose.foundation.shape.RoundedCornerShape((20f * p).dp)
+                clip = p > 0f
+                if (p > 0f) shape = androidx.compose.foundation.shape.RoundedCornerShape((20f * p).dp)
             }
         }.pointerInput(swipeBackEnabled) {
             if (!swipeBackEnabled) return@pointerInput
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
+                // 只响应未被子控件（滑杆、按钮、输入框、图表）消费的按下，避免拖动控件误触发返回。
+                val down = awaitFirstDown(requireUnconsumed = true)
                 var locked = false
                 var startX = down.position.x
                 var startY = down.position.y
@@ -1394,11 +1426,12 @@ fun FitNoteRoot(
                     val ev = awaitPointerEvent()
                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                     if (!ch.pressed) break
+                    if (ch.isConsumed) break
                     val dx = ch.position.x - startX
                     val dy = ch.position.y - startY
                     if (!locked) {
                         if (kotlin.math.abs(dx) > viewConfiguration.touchSlop || kotlin.math.abs(dy) > viewConfiguration.touchSlop) {
-                            if (dx > 0f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) locked = true else break
+                            if (dx > 0f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f) locked = true else break
                         }
                     }
                     if (locked) {
@@ -1504,7 +1537,7 @@ fun FitNoteRoot(
                                 // 入口仍在组合中并会截获点击，用户看到日历后立即点日期格就会误触旧训练页内容。
                                 ExitTransition.None
                             } else {
-                                slideOutHorizontally(Motion.tweenPagePopOut(systemAnimatorScale)) { it }
+                                slideOutHorizontally(Motion.tweenPagePopOut(systemAnimatorScale)) { (it * 0.30f).toInt() }
                             }
                         }
                     ) {
@@ -1850,29 +1883,8 @@ private fun AmbientBackground(dark: Boolean, modifier: Modifier = Modifier) {
 
 /** 根环境底的实际绘制：底色 + 三团径向光 + 点阵（容器表面也复用这一份，保证与目的页底图完全一致）。 */
 private fun DrawScope.drawAmbient(palette: AmbientPalette) {
-    val w = size.width
-    val h = size.height
+    // iOS 风格纯色底：去掉原来的三团彩色光晕与点阵，浅色 #F2F2F7 / 深色 #000000。
     drawRect(palette.background)
-    drawCircle(Brush.radialGradient(listOf(palette.primary.copy(alpha = .80f), Color.Transparent), center = Offset(w * .12f, h * .16f), radius = w * .72f),
-        radius = w * .72f, center = Offset(w * .12f, h * .16f))
-    drawCircle(Brush.radialGradient(listOf(palette.secondary.copy(alpha = .62f), Color.Transparent), center = Offset(w * .95f, h * .74f), radius = w * .82f),
-        radius = w * .82f, center = Offset(w * .95f, h * .74f))
-    drawCircle(Brush.radialGradient(listOf(palette.accent.copy(alpha = palette.accentAlpha), Color.Transparent), center = Offset(w * .30f, h * .92f), radius = w * .60f),
-        radius = w * .60f, center = Offset(w * .30f, h * .92f))
-    // Subtle dot grid: barely visible on its own, but gives the glass lens high-frequency detail to refract.
-    val spacing = 22.dp.toPx()
-    val dotRadius = 1.05.dp.toPx()
-    var y = spacing * .5f
-    var row = 0
-    while (y < h) {
-        var x = spacing * if (row % 2 == 0) .5f else 1f
-        while (x < w) {
-            drawCircle(palette.dotColor, dotRadius, Offset(x, y))
-            x += spacing
-        }
-        y += spacing * .866f
-        row++
-    }
 }
 
 /**
@@ -1885,7 +1897,6 @@ private fun DrawScope.drawAmbient(palette: AmbientPalette) {
 private fun WorkoutShareContainer(session: ShareSession, dark: Boolean, rimColor: Color, modifier: Modifier = Modifier) {
     val container = session.source.container ?: return
     val palette = rememberAmbientPalette(dark)
-    val rimWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { 1.6.dp.toPx() }
     Box(
         modifier.graphicsLayer {
             val p = session.containerProgress.value.coerceIn(0f, 1f)
@@ -1910,18 +1921,6 @@ private fun WorkoutShareContainer(session: ShareSession, dark: Boolean, rimColor
             val round = RoundRect(Rect(left, top, right, bottom), CornerRadius(radius, radius))
             val path = Path().apply { addRoundRect(round) }
             clipPath(path) { drawAmbient(palette) }
-            // 细分边界线：底图纸张感太强时，靠这圈随窗口移动的细描边让「矩形从源格长出来 / 缩回去」看得见；
-            // 随进度淡出，铺满前消失，不留痕迹。
-            val rimAlpha = (1f - p).coerceIn(0f, 1f)
-            if (rimAlpha > 0.01f) {
-                drawRoundRect(
-                    color = rimColor.copy(alpha = 0.55f * rimAlpha),
-                    topLeft = Offset(left, top),
-                    size = androidx.compose.ui.geometry.Size(rw, rh),
-                    cornerRadius = CornerRadius(radius, radius),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = rimWidthPx)
-                )
-            }
         }
     }
 }
@@ -1958,4 +1957,10 @@ private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
         }
     }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
+
+
+
+
+
+
 

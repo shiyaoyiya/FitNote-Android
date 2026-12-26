@@ -37,6 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.components.AnimatedCardEnter
+import com.fitnote.app.ui.components.BlurReplacement
+import com.fitnote.app.ui.components.FitToastBus
+import com.fitnote.app.ui.components.LongPressConfirmButton
 import com.fitnote.app.ui.components.AnimatedSetRow
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
@@ -451,4 +454,41 @@ private fun TrainingMotionDemos() {
             ) { Text("重置") }
         }
     }
+    // ---------- 5. 提示条 / 长按确认 / 模糊过渡（测试入口） ----------
+    DemoCard(
+        title = "提示条 · 长按确认 · 内容模糊过渡",
+        description = "提示条：底部玻璃胶囊弹出，可撤销；长按确认：按住 1.2 秒填满才触发，松手提前回退；模糊过渡：文字切换瞬间先模糊再变清晰。",
+        tag = "motion-demo-misc"
+    ) {
+        var blurValue by remember { mutableStateOf("方案 A") }
+        LiquidGlassButton(
+            text = "弹一条可撤销提示",
+            onClick = { FitToastBus.showUndo("已删除演示项") { } },
+            modifier = Modifier.fillMaxWidth().testTag("motion-demo-toast"),
+            tint = colors.primary
+        )
+        LongPressConfirmButton(
+            text = "长按 1.2 秒确认",
+            onConfirm = { FitToastBus.show("长按确认成功") },
+            modifier = Modifier.fillMaxWidth().testTag("motion-demo-longpress")
+        )
+        BlurReplacement(
+            target = blurValue,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("motion-demo-blur")
+        ) { value ->
+            Text(
+                "当前内容：$value",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+        LiquidGlassButton(
+            text = "切换内容（模糊过渡）",
+            onClick = { blurValue = if (blurValue == "方案 A") "方案 B" else "方案 A" },
+            modifier = Modifier.fillMaxWidth().testTag("motion-demo-blur-toggle"),
+            tint = colors.primary
+        )
+    }
 }
+

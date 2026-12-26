@@ -545,8 +545,13 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                        Text(
+                            "/",
+                            style = titleStyle,
+                            fontWeight = FontWeight.Bold,
+                        )
                         RollingNumberText(
-                            value = "/${month.monthValue.toString().padStart(2, '0')}",
+                            value = month.monthValue.toString().padStart(2, '0'),
                             style = titleStyle,
                             fontWeight = FontWeight.Bold,
                         )

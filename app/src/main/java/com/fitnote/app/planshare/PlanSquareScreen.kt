@@ -1,4 +1,5 @@
 package com.fitnote.app.planshare
+import com.fitnote.app.ui.components.UnderlineTextTabs
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -202,9 +203,18 @@ fun PlanSquareScreen(
         // 滚动内容录进 backdrop：顶栏的渐变模糊与玻璃控件采样的是列表滚到下面的真实内容
         // （与模板广场一致，卡片滑到顶栏下方会被真正模糊折射）。
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            val planPullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
             androidx.compose.material3.pulltorefresh.PullToRefreshBox(
                 isRefreshing = state.loading && state.plans.isNotEmpty(),
                 onRefresh = onRefresh,
+                state = planPullState,
+                indicator = {
+                    androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                        state = planPullState,
+                        isRefreshing = state.loading && state.plans.isNotEmpty(),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight + 4.dp).testTag("plan-refresh-indicator")
+                    )
+                },
                 modifier = Modifier.fillMaxSize(),
             ) {
             LazyColumn(
@@ -321,12 +331,11 @@ fun PlanSquareScreen(
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 if (embedded) header()
-                GlassSegmentedTabs(
+                UnderlineTextTabs(
                     options = listOf("本地模板", "模板广场", "计划广场"),
                     selectedIndex = selectedTab,
                     onSelect = onSelectTab,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                    testTagPrefix = "plan-tab"
                 )
                 // 顶部唯一功能行：标签下拉 | 搜索框 | 我的分享（三者同一行，与模板广场「标签下拉 + 搜索框」同高 44dp）。
                 // 标签下拉固定宽度（长标签名在胶囊内省略），搜索框吃掉剩余宽度，「我的分享」按内容定宽；
@@ -532,3 +541,5 @@ fun PlanStrip(strip: List<PlanStripDay>, highlightDays: Set<Int> = emptySet()) {
         }
     }
 }
+
+

@@ -114,12 +114,12 @@ fun GlassStepper(
                 if (content != null) {
                     content(value)
                 } else {
-                    Text(
-                        value.toString(),
+                    RollingNumberText(
+                        value = value.toString(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface,
-                        modifier = Modifier.testTag(valueTag),
+                        modifier = Modifier.testTag(valueTag).widthIn(min = 28.dp),
                     )
                 }
             }

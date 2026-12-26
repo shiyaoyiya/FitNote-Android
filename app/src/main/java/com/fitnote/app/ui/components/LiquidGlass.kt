@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
@@ -956,15 +957,9 @@ fun LiquidGlassSlider(
                     val raw = targetValue + delta * direction
                     val clamped = raw.coerceIn(valueRange.start, valueRange.endInclusive)
                     val excessValue = raw - clamped
-                    if (excessValue != 0f) {
-                        rawEdgePx = rawEdgePx + dragAmount.x * direction
-                        animationScope.launch {
-                            edgeStretch.snapTo(sliderEdgeStretchPx(rawEdgePx, maxEdgeStretchPx))
-                        }
-                    } else {
-                        rawEdgePx = 0f
-                        animationScope.launch { edgeStretch.snapTo(0f) }
-                    }
+                    // 去掉滑杆端点橡皮筋（拖动到端点时保持跟手、不再被拉伸位移拖住）。
+                    rawEdgePx = 0f
+                    animationScope.launch { edgeStretch.snapTo(0f) }
                     val snapped = snapSliderValue(raw, valueRange, stepSize)
                     if (stepSize > 0f) {
                         val stepInt = snapped.roundToInt()
@@ -1091,8 +1086,7 @@ fun LiquidGlassSlider(
                 .graphicsLayer {
                     translationX =
                         ((-size.width / 2f + trackWidth * dampedDragAnimation.progress)
-                            .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f) +
-                            edgeStretch.value) * if (isLtr) 1f else -1f
+                            .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f)) * if (isLtr) 1f else -1f
                 }
                 .then(dampedDragAnimation.modifier)
                 .then(knobModifier)
@@ -1109,6 +1103,8 @@ class GlassSheetHostState internal constructor() {
         private set
     internal var dismissCallback: () -> Unit = {}
         private set
+    /** 半屏→全屏进度（0..1）：根布局据此把底下的页面缩小下沉。 */
+    internal var pageShrink: Float by mutableFloatStateOf(0f)
 
     fun show(onDismissRequest: () -> Unit, content: @Composable () -> Unit) {
         dismissCallback = onDismissRequest
@@ -1119,6 +1115,7 @@ class GlassSheetHostState internal constructor() {
     fun hide() {
         visible = false
         dismissCallback = {}
+        pageShrink = 0f
     }
 
     /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
@@ -1200,11 +1197,12 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
         // 底部抽屉拖拽（#70）：拖拽位移叠加在进出场位移上，松手吸回或超过阈值关闭。
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val sheetHaptics = rememberFitHaptics()
     val dragOffset = remember { Animatable(0f) }
     // 自然内容高度（无界测量得到）；内容足够高（> 屏幕 60%）才启用半屏 / 全屏两档（#70）。
     var naturalHeightPx by remember { mutableStateOf(0f) }
     val detent = remember { Animatable(0f) } // 0 = 半屏（默认），1 = 全屏
-    val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.50f
+    val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.40f
     val halfHeightPx = screenHeightPx * 0.56f
     val fullHeightPx = (screenHeightPx * 0.94f).coerceAtMost(naturalHeightPx)
     val detentRange = (fullHeightPx - halfHeightPx).coerceAtLeast(1f)
@@ -1212,6 +1210,9 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
         halfHeightPx + (fullHeightPx - halfHeightPx) * detent.value.coerceIn(0f, 1f)
     } else {
         naturalHeightPx
+    }
+    LaunchedEffect(detent.value, progress.value, tallSheet) {
+        state.pageShrink = if (tallSheet) (detent.value.coerceIn(0f, 1f) * progress.value.coerceIn(0f, 1f)) else 0f
     }
     LaunchedEffect(state, visible) {
         if (visible) {
@@ -1248,7 +1249,11 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                                 // 已全屏继续上拖 → 吸收，不再放大
                             } else {
                                 scope.launch {
-                                    val next = (detent.value - dragAmount / detentRange).coerceIn(0f, 1f)
+                                    val prev = detent.value
+                                    val next = (prev - dragAmount / detentRange).coerceIn(0f, 1f)
+                                    if ((prev < 0.5f && next >= 0.5f) || (prev >= 0.5f && next < 0.5f) || (prev < 0.98f && next >= 0.98f) || (prev > 0.02f && next <= 0.02f)) {
+                                        sheetHaptics.tick()
+                                    }
                                     detent.snapTo(next)
                                 }
                             }
@@ -1279,6 +1284,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                                 detent.value > 0.45f -> 1f
                                 else -> 0f
                             }
+                            if ((detent.value >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
                             scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
                         } else if (!tallSheet) {
                             val tallThreshold = naturalHeightPx * 0.22f
@@ -1298,6 +1304,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                         }
                         if (tallSheet) {
                             val target = if (detent.value > 0.45f) 1f else 0f
+                            if ((detent.value >= 0.5f) != (target >= 0.5f)) sheetHaptics.tick()
                             scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
                         }
                     }
@@ -1362,10 +1369,21 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 LocalGlassOnGlass provides useGlass,
                 LocalStaticGlassStyle provides imeDegraded
             ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                ) { content() }
+                Column(Modifier.fillMaxWidth()) {
+                    if (tallSheet) {
+                        Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))
+                                    .testTag("sheet-drag-handle")
+                            )
+                        }
+                    }
+                    content()
+                }
             }
         }
         }
@@ -1723,6 +1741,8 @@ half4 main(float2 coord) {
         )
     }
 }
+
+
 
 
 

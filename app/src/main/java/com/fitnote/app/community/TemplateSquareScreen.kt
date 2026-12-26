@@ -1,4 +1,5 @@
 package com.fitnote.app.community
+import com.fitnote.app.ui.components.UnderlineTextTabs
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -262,9 +263,18 @@ fun TemplateSquareScreen(
                 }
 
                 else -> {
+                    val squarePullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
                     androidx.compose.material3.pulltorefresh.PullToRefreshBox(
                         isRefreshing = state.loading && state.templates.isNotEmpty(),
                         onRefresh = onRefresh,
+                        state = squarePullState,
+                        indicator = {
+                            androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                                state = squarePullState,
+                                isRefreshing = state.loading && state.templates.isNotEmpty(),
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = headerHeight + 4.dp).testTag("square-refresh-indicator")
+                            )
+                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                     LazyColumn(
@@ -387,7 +397,7 @@ fun TemplateSquareScreen(
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 if (embedded) {
                     header()
-                    GlassSegmentedTabs(
+                    UnderlineTextTabs(
                         options = listOf("本地模板", "模板广场", "计划广场"),
                         selectedIndex = 1,
                         onSelect = { if (it != 1) onSelectTab(it) },
@@ -987,5 +997,7 @@ private fun SquareMessagePanel(
         )
     }
 }
+
+
 
 

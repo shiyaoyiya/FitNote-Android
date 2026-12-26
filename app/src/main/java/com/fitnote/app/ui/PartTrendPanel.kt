@@ -5,53 +5,61 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.fitnote.app.domain.PartTrendBucket
 import com.fitnote.app.domain.SummaryDimension
 import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.Motion
+import com.fitnote.app.ui.components.rememberFitHaptics
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.min
 
-/** Bar chart over part-trend buckets (used by the training-sets page, sets dimension). */
+/**
+ * 部位趋势柱状图：补全横/纵轴刻度，长按选中并左右拖动切换柱子（每切一根短震一次），
+ * 选中柱顶部浮出组数详情，其余柱淡到 0.3。
+ */
 @Composable
 fun PartTrendBarChart(
     values: List<PartTrendBucket>,
     dimension: SummaryDimension,
-    color: Color,
+    color: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier,
-    /** 变化时重播生长（例如从统计另一个子页切回本子页）；数据本身变化（换部位/换月）也会重播。 */
     replayKey: Any? = null,
-    /** 页面真正可见后才开始第一次生长：顶部大页轻推期间页面还在屏外，先保持 0 高度等待，避免动画在不可见时跑完。 */
     ready: Boolean = true
 ) {
     val numbers = values.map { it.value(dimension) }
-    val max = numbers.maxOfOrNull { abs(it) }?.coerceAtLeast(1.0) ?: 1.0
+    val rawMax = numbers.maxOfOrNull { abs(it) } ?: 1.0
+    val tickCount = 4
+    val tickStep = ceil(rawMax / tickCount).coerceAtLeast(1.0)
+    val axisMax = tickStep * tickCount
     val motion = LocalMotionEnabled.current
     val count = numbers.size
-    // 相邻柱子间隔：默认 45ms；桶数多时压缩，让整张图的总时长封顶在 BarGrowMaxTotal。
     val stepMs = if (count <= 1) 0f else min(
         Motion.BarGrowStep.toFloat(),
         ((Motion.BarGrowMaxTotal - Motion.BarGrowItem).coerceAtLeast(0)).toFloat() / (count - 1)
     )
     val totalMs = Motion.BarGrowItem + stepMs * (count - 1).coerceAtLeast(0)
-    // 0→1 的线性总进度，由每根柱子按各自的 [index*step, index*step + BarGrowItem] 时间窗切成局部进度再套减速曲线。
-    // 读取放在 Canvas 的 draw lambda 里，逐帧只重绘不重组。
     val growth = remember { Animatable(if (motion) 0f else 1f) }
-    // 图表点选（#81）：点中一根柱子后其余淡化到 0.3，再点一次或点空白取消。
     var selectedBar by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(numbers, dimension) { selectedBar = null }
     val barAlphas = numbers.indices.map { i ->
@@ -73,44 +81,114 @@ fun PartTrendBarChart(
         growth.snapTo(0f)
         growth.animateTo(1f, tween(totalMs.toInt().coerceAtLeast(1), easing = LinearEasing))
     }
+    val measurer = rememberTextMeasurer()
+    val colors = MaterialTheme.colorScheme
+    val haptics = rememberFitHaptics()
+    val axisColor = colors.onSurfaceVariant.copy(alpha = 0.45f)
+    val tickStyle = TextStyle(color = colors.onSurfaceVariant, fontSize = 9.sp)
+    val tooltipStyle = TextStyle(color = colors.background, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     Canvas(
         modifier.pointerInput(numbers.size, dimension) {
-            detectTapGestures { down ->
+            val leftPad = 24.dp.toPx()
+            fun pick(x: Float): Int? {
+                if (x < leftPad) return null
                 val gapPx = 5.dp.toPx()
                 val countSafe = numbers.size.coerceAtLeast(1)
-                val barWidth = ((size.width - gapPx * (countSafe - 1)) / countSafe).coerceAtLeast(1f)
-                if (down.x < 0f || down.x > size.width || down.y < 0f || down.y > size.height) {
-                    selectedBar = null
-                } else {
-                    val idx = (down.x / (barWidth + gapPx)).toInt()
-                    if (idx !in numbers.indices || down.x > idx * (barWidth + gapPx) + barWidth) {
-                        selectedBar = null
-                    } else {
-                        selectedBar = if (selectedBar == idx) null else idx
-                    }
-                }
+                val barWidth = ((size.width - leftPad - gapPx * (countSafe - 1)) / countSafe).coerceAtLeast(1f)
+                val idx = ((x - leftPad) / (barWidth + gapPx)).toInt()
+                return idx.takeIf { it in numbers.indices }
             }
+            detectDragGesturesAfterLongPress(
+                onDragStart = { offset ->
+                    val idx = pick(offset.x)
+                    if (idx != null && idx != selectedBar) {
+                        selectedBar = idx
+                        haptics.longPress()
+                    }
+                },
+                onDrag = { change, _ ->
+                    change.consume()
+                    val idx = pick(change.position.x)
+                    if (idx != null && idx != selectedBar) {
+                        selectedBar = idx
+                        haptics.tick()
+                    }
+                },
+                onDragEnd = { },
+                onDragCancel = { }
+            )
         }
     ) {
         val gap = 5.dp.toPx()
-        val width = ((size.width - gap * (numbers.size - 1).coerceAtLeast(0)) /
+        val leftPad = 24.dp.toPx()
+        val topPad = 20.dp.toPx()
+        val bottomPad = 4.dp.toPx()
+        val plotHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+        val plotWidth = (size.width - leftPad).coerceAtLeast(1f)
+        val bottomY = size.height - bottomPad
+        val barWidth = ((plotWidth - gap * (numbers.size - 1).coerceAtLeast(0)) /
             numbers.size.coerceAtLeast(1)).coerceAtLeast(1f)
+
+        // 纵轴 + 刻度线/刻度值（0 ~ 取整后的最大值，共 4 格）
+        drawLine(axisColor, Offset(leftPad, topPad), Offset(leftPad, bottomY), strokeWidth = 1.dp.toPx())
+        for (i in 0..tickCount) {
+            val y = bottomY - plotHeight * i / tickCount
+            drawLine(axisColor, Offset(leftPad - 3.dp.toPx(), y), Offset(leftPad, y), strokeWidth = 1.dp.toPx())
+            if (i > 0) {
+                drawLine(
+                    colors.onSurfaceVariant.copy(alpha = 0.12f),
+                    Offset(leftPad, y), Offset(size.width, y), strokeWidth = 1.dp.toPx()
+                )
+            }
+            val layout = measurer.measure((tickStep * i).toInt().toString(), tickStyle)
+            drawText(layout, topLeft = Offset(leftPad - layout.size.width - 5.dp.toPx(), y - layout.size.height / 2f))
+        }
+        // 横轴
+        drawLine(axisColor, Offset(leftPad, bottomY), Offset(size.width, bottomY), strokeWidth = 1.dp.toPx())
+
         val elapsedMs = growth.value * totalMs
         numbers.forEachIndexed { index, value ->
-            val fullHeight = (abs(value) / max * size.height).toFloat().coerceAtLeast(2f)
+            val fullHeight = (abs(value) / axisMax * plotHeight).toFloat().coerceAtLeast(2f)
             val height = if (value <= 0.0) {
-                // 0 组的柱子保持 2px 保底小条，不参与生长。
                 2f
             } else {
                 val local = ((elapsedMs - index * stepMs) / Motion.BarGrowItem).coerceIn(0f, 1f)
                 (fullHeight * Motion.decelerate(local)).coerceAtLeast(2f)
             }
+            val left = leftPad + index * (barWidth + gap)
+            val top = bottomY - height
             drawRoundRect(
-                color.copy(alpha = .78f * (barAlphas.getOrNull(index)?.value ?: 1f)),
-                Offset(index * (width + gap), size.height - height),
-                Size(width, height),
+                color.copy(alpha = .82f * (barAlphas.getOrNull(index)?.value ?: 1f)),
+                Offset(left, top),
+                Size(barWidth, height),
                 CornerRadius(4f, 4f)
             )
+            if (selectedBar == index) {
+                drawRoundRect(
+                    color.copy(alpha = 0.9f),
+                    Offset(left, top),
+                    Size(barWidth, height),
+                    CornerRadius(4f, 4f),
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
+                val label = "${value.toInt()}组"
+                val textLayout = measurer.measure(label, tooltipStyle)
+                val boxW = textLayout.size.width + 14.dp.toPx()
+                val boxH = textLayout.size.height + 6.dp.toPx()
+                val centerX = left + barWidth / 2f
+                val boxLeft = (centerX - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
+                val boxTop = (top - boxH - 4.dp.toPx()).coerceAtLeast(0f)
+                drawRoundRect(
+                    colors.onSurface,
+                    Offset(boxLeft, boxTop),
+                    Size(boxW, boxH),
+                    CornerRadius(boxH / 2f, boxH / 2f)
+                )
+                drawText(
+                    textLayout,
+                    topLeft = Offset(boxLeft + (boxW - textLayout.size.width) / 2f, boxTop + (boxH - textLayout.size.height) / 2f)
+                )
+            }
         }
     }
 }
