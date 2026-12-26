@@ -616,7 +616,15 @@ private fun ImmersivePage(
                 if (pushSlide == null) Modifier
                 else Modifier.graphicsLayer {
                     val t = pushSlide.offset.value.coerceIn(0f, 1f)
-                    translationX = t * size.width
+                    if (t > 0.001f) {
+                        // 进入子页 = 预测性返回卡片的反向：新页从 86% 居中圆角卡片展开铺满。
+                        val s = 1f - 0.14f * t
+                        scaleX = s
+                        scaleY = s
+                        translationX = size.width * 0.03f * t
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape((36f * t).dp)
+                        clip = true
+                    }
                 }
             )
     ) {
@@ -1367,31 +1375,28 @@ fun FitNoteRoot(
     Box(Modifier.fillMaxSize()) {
         // The whole page layer (ambient background + header + current screen) is recorded as the
         // backdrop, so the floating glass tab bar above it refracts live page content.
-        // 全屏右滑返回（#85/#86）：任意位置向右拖动时当前页跟手缩小、右移并透出底层；
-        // 松手超过 28% 屏宽或甩动速度足够则完成返回，否则回弹。仅二级页且开启动效时启用。
-        // 暂时关闭全屏自绘右滑返回与预测性返回（先避免与滑杆/按钮冲突，系统返回走普通返回）。
-        val swipeBackEnabled = false && transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
+        // 预测性返回（#86/#88）：只走系统手势回调，不再自绘全屏右滑——避免拖动滑杆/按钮时误触发返回。
+        // 返回过程中当前子页缩成圆角卡片（mochi 同款 86%），底层顶部页铺满露出。
+        val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
         val swipeBack = remember { Animatable(0f) }
-        // 系统预测性返回（edge-to-edge 手势导航）：跟手进度与自绘全屏右滑共用同一进度。
-        if (false && swipeBackEnabled) {
+        if (swipeBackEnabled) {
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
                     backEvents.collect { event ->
-                        pageScope.launch { swipeBack.snapTo(event.progress.coerceIn(0f, 1f)) }
+                        swipeBack.snapTo(event.progress.coerceIn(0f, 1f))
                     }
                     pageScope.launch {
-                        swipeBack.animateTo(1f, tween(120))
+                        swipeBack.animateTo(1f, tween(110))
                         nav.popBackStack()
                         swipeBack.snapTo(0f)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    pageScope.launch { swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease)) }
+                    swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease))
                     throw e
                 }
             }
         }
         Box(Modifier.fillMaxSize().graphicsLayer {
-            val p = swipeBack.value.coerceIn(0f, 1f)
             val shrink = sheetHost.pageShrink.coerceIn(0f, 1f)
             if (shrink > 0.001f) {
                 // mochi 底部面板同款：底页以顶边为原点缩到 0.93 倍、整体下移露出状态栏空间，顶部收成大圆角。
@@ -1405,60 +1410,6 @@ fun FitNoteRoot(
                     topStart = corner, topEnd = corner, bottomStart = 0.dp, bottomEnd = 0.dp
                 )
                 clip = true
-            } else if (p > 0f) {
-                translationX = p * size.width * 0.28f
-                val s = 1f - 0.08f * p
-                scaleX = s
-                scaleY = s
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-                clip = true
-                shape = androidx.compose.foundation.shape.RoundedCornerShape((20f * p).dp)
-            }
-        }.pointerInput(swipeBackEnabled) {
-            if (!swipeBackEnabled) return@pointerInput
-            awaitEachGesture {
-                // 只响应未被子控件（滑杆、按钮、输入框、图表）消费的按下，避免拖动控件误触发返回。
-                val down = awaitFirstDown(requireUnconsumed = true)
-                var locked = false
-                var startX = down.position.x
-                var startY = down.position.y
-                var lastX = startX
-                var lastT = down.uptimeMillis
-                var velocity = 0f
-                while (true) {
-                    val ev = awaitPointerEvent()
-                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!ch.pressed) break
-                    if (ch.isConsumed) break
-                    val dx = ch.position.x - startX
-                    val dy = ch.position.y - startY
-                    if (!locked) {
-                        if (kotlin.math.abs(dx) > viewConfiguration.touchSlop || kotlin.math.abs(dy) > viewConfiguration.touchSlop) {
-                            if (dx > 0f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f) locked = true else break
-                        }
-                    }
-                    if (locked) {
-                        ch.consume()
-                        val dt = (ch.uptimeMillis - lastT).coerceAtLeast(1)
-                        velocity = (ch.position.x - lastX) / dt * 1000f
-                        lastX = ch.position.x
-                        lastT = ch.uptimeMillis
-                        val p = (dx / size.width).coerceIn(0f, 1f)
-                        pageScope.launch { swipeBack.snapTo(p) }
-                    }
-                }
-                if (locked) {
-                    val p = swipeBack.value
-                    if (p > 0.28f || velocity > 900f) {
-                        pageScope.launch {
-                            swipeBack.animateTo(1f, tween(150))
-                            nav.popBackStack()
-                            swipeBack.snapTo(0f)
-                        }
-                    } else {
-                        pageScope.launch { swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease)) }
-                    }
-                }
             }
         }.layerBackdrop(backdrop)) {
             AmbientBackground(dark, Modifier.fillMaxSize().layerBackdrop(ambientBackdrop))
@@ -1477,7 +1428,7 @@ fun FitNoteRoot(
                         backupTabRequest = backupTabRequest,
                         onRequestedTabConsumed = { backupTabRequest = -1 },
                         workoutShare = workoutShare,
-                        covered = topPagesCovered
+                        covered = topPagesCovered && swipeBack.value <= 0.001f
                     )
                     // 日历→训练页容器表面（Container Transform 的「面」）：画在日历之上、训练页内容之下，
                     // 随 containerProgress 从源日期格/今日胶囊展开到全屏并淡出交还环境底；
@@ -1489,7 +1440,17 @@ fun FitNoteRoot(
                     NavHost(
                         navController = nav,
                         startDestination = "calendar",
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            val p = swipeBack.value.coerceIn(0f, 1f)
+                            if (p > 0.001f) {
+                                val s = 1f - 0.14f * p
+                                scaleX = s
+                                scaleY = s
+                                translationX = size.width * 0.03f * p
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape((36f * p).dp)
+                                clip = true
+                            }
+                        },
                         // 页面切换过渡（无回弹减速；时长与曲线见 Motion 的 Page* token）：
                         // - 顶部五页互切：由 TopTabPage 按点击方向整排轻推（旧页移出 + 新页反侧滑入并轻微淡入）。
                         //   这里的前向 enter 只提供一段无视觉变化的占位（PageTabHold），让 NavHost 在轻推期间保留旧页；
@@ -1767,7 +1728,7 @@ fun FitNoteRoot(
                     useBackdrop = visualPlan.useBackdrop,
                     fallbackTint = colors.surface.copy(alpha = .97f),
                     dark = dark,
-                    pillPositionOverride = if (transitionMotion) tabPillOverride else null
+                    pillPositionOverride = null
                 )
             }
         }
@@ -1960,6 +1921,11 @@ private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
         }
     }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
+
+
+
+
+
 
 
 

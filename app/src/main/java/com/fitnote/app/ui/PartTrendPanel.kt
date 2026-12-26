@@ -173,7 +173,7 @@ fun PartTrendBarChart(
                 )
                 val bucket = values.getOrNull(index)
                 val line1 = bucket?.label ?: ""
-                val line2 = "${value.toInt()}组 · ${bucket?.trainingDays ?: 0}天 · ${String.format("%.0f", bucket?.volumeKg ?: 0.0)}kg"
+                val line2 = "${value.toInt()}组 · ${String.format("%.0f", bucket?.volumeKg ?: 0.0)}kg"
                 val layout1 = measurer.measure(line1, tooltipStyle)
                 val layout2 = measurer.measure(line2, tooltipStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal))
                 val boxW = maxOf(layout1.size.width, layout2.size.width) + 16.dp.toPx()
@@ -199,4 +199,5 @@ fun PartTrendBarChart(
         }
     }
 }
+
 

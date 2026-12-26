@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private const val RECENT_COLORS_PREFS = "fitnote_color_picker"
 private const val RECENT_COLORS_KEY = "recent_template_colors"
@@ -107,10 +108,19 @@ fun TemplateColorPicker(
     val previewHex = colorToHex(preview)
     val motionEnabled = LocalMotionEnabled.current
     var hexEditing by remember { mutableStateOf(false) }
+    var hexHadFocus by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf(selectedHex.uppercase()) }
     val hexFocus = remember { FocusRequester() }
     LaunchedEffect(previewHex, hexEditing) { if (!hexEditing) hexInput = previewHex }
-    LaunchedEffect(hexEditing) { if (hexEditing) runCatching { hexFocus.requestFocus() } }
+    LaunchedEffect(hexEditing) {
+        if (hexEditing) {
+            // 等输入框真正挂到窗口上再抢焦点，否则亮一下就被 onFocusChanged(false) 关掉。
+            delay(60)
+            runCatching { hexFocus.requestFocus() }
+        } else {
+            hexHadFocus = false
+        }
+    }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -141,20 +151,26 @@ fun TemplateColorPicker(
                         modifier = Modifier
                             .width(118.dp)
                             .focusRequester(hexFocus)
-                            .onFocusChanged { state -> if (!state.isFocused && hexEditing) { hexEditing = false } }
+                            .onFocusChanged { state ->
+                                if (state.isFocused) hexHadFocus = true
+                                else if (hexHadFocus && hexEditing) { hexEditing = false }
+                            }
                             .testTag("template-color-hex-input"),
                     )
                 } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { hexInput = previewHex; hexEditing = true }
+                            .padding(horizontal = 2.dp, vertical = 1.dp)
+                    ) {
                         Text(
                             previewHex,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { hexInput = previewHex; hexEditing = true }
-                                .padding(horizontal = 2.dp, vertical = 1.dp)
-                                .testTag("template-color-hex-value"),
+                            modifier = Modifier.testTag("template-color-hex-value"),
                         )
                         Text(
                             "点击色码可自定义修改",
@@ -216,15 +232,6 @@ fun TemplateColorPicker(
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()),
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.material3.Button(
-                onClick = {
-                    recordRecentTemplateColor(context, recent, previewHex)
-                    onPick(previewHex)
-                },
-                modifier = Modifier.testTag("template-color-apply"),
-            ) { Text("使用此颜色") }
-        }
         ColorSwatchSection(
             title = "推荐颜色",
             colors = recommendedColors,
@@ -252,6 +259,19 @@ fun TemplateColorPicker(
                     onPick(hex)
                 }
             )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            androidx.compose.material3.Button(
+                onClick = {
+                    recordRecentTemplateColor(context, recent, previewHex)
+                    onPick(previewHex)
+                },
+                modifier = Modifier.testTag("template-color-apply"),
+            ) { Text("使用此颜色") }
         }
     }
 }
@@ -307,5 +327,7 @@ private fun ColorSwatchSection(
         }
     }
 }
+
+
 
 

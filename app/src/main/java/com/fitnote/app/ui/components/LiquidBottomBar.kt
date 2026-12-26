@@ -182,16 +182,8 @@ fun LiquidBottomBar(
                         )
                     }
                     if (switched) {
-                        if (externallyDriven) {
-                            // 覆写模式下药丸由换页进度驱动，拖拽落点后立刻触发换页即可
-                            latestOnSelect(targetIndex)
-                        } else {
-                            // 切页的重导航帧会吞掉药丸动画的帧：先让药丸落位并回弹完毕，再切页。
-                            animationScope.launch {
-                                waitForPillArrival(animation, targetIndex)
-                                if (currentIndex == targetIndex) latestOnSelect(targetIndex)
-                            }
-                        }
+                        // 点击与拖动松手走同一套落位弹簧：立刻开始落位、同时换页，不再等药丸回弹完才切。
+                        latestOnSelect(targetIndex)
                     }
                 },
                 onDrag = { _, dragAmount ->
@@ -306,18 +298,9 @@ fun LiquidBottomBar(
                     fitHaptics.tick()
                     lastHapticIndex = index
                     currentIndex = index
-                    if (externallyDriven) {
-                        // 立刻触发换页：药丸与页面画面共用同一进度条，同时起步、同时到达；
-                        // 同时进入按压态，让药丸滑动期间带透镜折射/高光/阴影，到位后再回弹。
-                        dampedDragAnimation.pressForExternalDrive()
-                        latestOnSelect(index)
-                    } else {
-                        dampedDragAnimation.animateToValue(index.toFloat())
-                        animationScope.launch {
-                            waitForPillArrival(dampedDragAnimation, index)
-                            if (currentIndex == index) latestOnSelect(index)
-                        }
-                    }
+                    // 药丸用和拖动松手相同的快速落位弹簧，同时立刻换页，不再等回弹结束。
+                    dampedDragAnimation.animateToValue(index.toFloat())
+                    latestOnSelect(index)
                 }
             }
         }
@@ -667,4 +650,6 @@ private fun OpaqueBottomBar(
         }
     }
 }
+
+
 

@@ -32,6 +32,7 @@ import com.kyant.backdrop.RuntimeShader
 import com.kyant.backdrop.asComposeShader
 import com.kyant.backdrop.isRuntimeShaderSupported
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -92,6 +93,7 @@ private suspend inline fun AwaitPointerEventScope.drag(
             return change
         }
         onDrag(change)
+        change.consume()
         pointer = change.id
     }
 }
@@ -264,6 +266,7 @@ internal class DampedDragAnimation(
     private val mutatorMutex = MutatorMutex()
 
     private val velocityTracker = VelocityTracker()
+    private var dragging = false
 
     val value: Float get() = valueAnimation.value
     val progress: Float get() = (value - valueRange.start) / (valueRange.endInclusive - valueRange.start)
@@ -276,14 +279,17 @@ internal class DampedDragAnimation(
     val modifier: Modifier = Modifier.pointerInput(Unit) {
         inspectDragGestures(
             onDragStart = { down ->
+                dragging = true
                 onDragStarted(down.position)
                 press()
             },
             onDragEnd = {
+                dragging = false
                 onDragStopped()
                 release()
             },
             onDragCancel = {
+                dragging = false
                 onDragStopped()
                 release()
             }
@@ -318,8 +324,32 @@ internal class DampedDragAnimation(
 
     fun updateValue(value: Float) {
         val targetValue = value.coerceIn(valueRange)
+        if (dragging) {
+            dragTo(targetValue)
+            return
+        }
         animationScope.launch {
             launch { valueAnimation.animateTo(targetValue, valueAnimationSpec) { updateVelocity() } }
+        }
+    }
+
+    /** 手指拖动期间 1:1 跟手：不做弹簧缓动，直接落到当前值。 */
+    fun dragTo(value: Float) {
+        val targetValue = value.coerceIn(valueRange)
+        animationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutatorMutex.mutate {
+                valueAnimation.snapTo(targetValue)
+            }
+        }
+    }
+
+    /** 松手后吸附到最近档位，用和点击/拖动落位同一套快速弹簧收尾。 */
+    fun settleTo(value: Float) {
+        val targetValue = value.coerceIn(valueRange)
+        animationScope.launch {
+            mutatorMutex.mutate {
+                valueAnimation.animateTo(targetValue, valueAnimationSpec) { updateVelocity() }
+            }
         }
     }
 
