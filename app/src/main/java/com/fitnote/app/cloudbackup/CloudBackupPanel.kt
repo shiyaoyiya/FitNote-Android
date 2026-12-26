@@ -107,10 +107,11 @@ fun CloudBackupPanel(
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = onConfirmDelete,
-                    modifier = Modifier.testTag("cloud-delete-confirm")
-                ) { Text("确认删除云端备份") }
+                com.fitnote.app.ui.components.LongPressConfirmButton(
+                    text = "长按确认删除",
+                    onConfirm = onConfirmDelete,
+                    modifier = Modifier.testTag("cloud-delete-confirm"),
+                )
             },
             dismissButton = {
                 TextButton(

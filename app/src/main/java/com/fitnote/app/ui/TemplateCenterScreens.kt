@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.GlassStepper
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import com.fitnote.app.R
 import com.fitnote.app.ui.components.DialogCloseIcon
@@ -851,35 +852,27 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                                         )
                                     }
                                 }
-                                SetStepperButton(
-                                    label = "−",
-                                    enabled = targetSets > 1,
-                                    onClick = {
+                                GlassStepper(
+                                    value = targetSets,
+                                    onValueChange = { next ->
                                         val i = links.indexOfFirst { it.first == actionId }
-                                        if (i >= 0 && links[i].second > 1) {
-                                            links[i] = actionId to (links[i].second - 1)
+                                        if (i >= 0 && links[i].second != next) {
+                                            links[i] = actionId to next
                                             persist()
                                         }
                                     },
-                                    modifier = Modifier.testTag("template-target-minus-$actionId")
-                                )
-                                Text(
-                                    "$targetSets 组",
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.widthIn(min = 36.dp)
-                                )
-                                SetStepperButton(
-                                    label = "+",
-                                    enabled = targetSets < 20,
-                                    onClick = {
-                                        val i = links.indexOfFirst { it.first == actionId }
-                                        if (i >= 0 && links[i].second < 20) {
-                                            links[i] = actionId to (links[i].second + 1)
-                                            persist()
-                                        }
+                                    range = 1..20,
+                                    step = 1,
+                                    minusTag = "template-target-minus-$actionId",
+                                    plusTag = "template-target-plus-$actionId",
+                                    valueTag = "template-target-value-$actionId",
+                                    content = {
+                                        Text(
+                                            "$it 组",
+                                            fontWeight = FontWeight.SemiBold,
+                                            textAlign = TextAlign.Center,
+                                        )
                                     },
-                                    modifier = Modifier.testTag("template-target-plus-$actionId")
                                 )
                             }
                         }
