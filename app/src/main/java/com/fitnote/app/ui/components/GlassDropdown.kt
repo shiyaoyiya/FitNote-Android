@@ -1,6 +1,11 @@
 package com.fitnote.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +85,7 @@ fun GlassDropdown(
     val density = LocalDensity.current
     val labelTextStyle = textStyle ?: MaterialTheme.typography.bodySmall
     var expanded by remember { mutableStateOf(false) }
+    val fitHaptics = rememberFitHaptics()
     var triggerWidthPx by remember { mutableIntStateOf(0) }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -108,7 +115,10 @@ fun GlassDropdown(
                     shadowOffsetY = 2.dp
                 )
                 .clip(shape)
-                .clickable { expanded = !expanded }
+                .clickable {
+                    fitHaptics.selection()
+                    expanded = !expanded
+                }
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -145,11 +155,25 @@ fun GlassDropdown(
                 onDismissRequest = { expanded = false },
                 properties = PopupProperties(focusable = true)
             ) {
+                // 托盘式展开（#71）：从触发胶囊下方展开，先展开高度再淡入上滑，减弱动态直接显示。
+                var shown by remember { mutableStateOf(false) }
+                val motionEnabled = LocalMotionEnabled.current
+                LaunchedEffect(Unit) { shown = true }
+                AnimatedVisibility(
+                    visible = shown || !motionEnabled,
+                    enter = if (motionEnabled) {
+                        expandVertically(tween(180), expandFrom = Alignment.Top) +
+                            fadeIn(tween(140)) +
+                            slideInVertically(tween(180)) { it / 5 }
+                    } else {
+                        androidx.compose.animation.EnterTransition.None
+                    }
+                ) {
                 GlassPanel(
                     modifier = Modifier
                         .width(menuWidth)
                         .then(if (menuTestTag != null) Modifier.testTag(menuTestTag) else Modifier),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = G2RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     solidSurface = true
@@ -165,6 +189,7 @@ fun GlassDropdown(
                                 selected = option.value == selectedValue,
                                 testTag = option.testTag,
                                 onClick = {
+                                    fitHaptics.selection()
                                     expanded = false
                                     onSelect(option.value)
                                 }
@@ -186,6 +211,7 @@ fun GlassDropdown(
                         )
                         footer { expanded = false }
                     }
+                }
                 }
             }
         }

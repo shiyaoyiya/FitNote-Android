@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.UnderlineTextTabs
 import com.fitnote.app.R
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
@@ -314,7 +315,7 @@ private fun LocalTemplatesPane(
             CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
                 TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                     header()
-                    GlassSegmentedTabs(
+                    UnderlineTextTabs(
                         options = listOf("本地模板", "模板广场", "计划广场"),
                         selectedIndex = 0,
                         onSelect = { if (it != 0) onSelectTab(it) },

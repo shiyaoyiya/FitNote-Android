@@ -3,6 +3,7 @@ package com.fitnote.app.ui
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.ui.components.RollingNumberText
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
@@ -536,16 +537,17 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { nav.navigate("year/${month.year}") { launchSingleTop = true } }
                     ) {
-                        Text(
-                            "${month.year}",
+                        Row(modifier = Modifier.testTag("calendar-year-entry")) {
+                            RollingNumberText(
+                                value = "${month.year}",
+                                style = titleStyle,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        RollingNumberText(
+                            value = "/${month.monthValue.toString().padStart(2, '0')}",
                             style = titleStyle,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.testTag("calendar-year-entry")
-                        )
-                        Text(
-                            "/${month.monthValue.toString().padStart(2, '0')}",
-                            style = titleStyle,
-                            fontWeight = FontWeight.Bold
                         )
                     }
                     Spacer(Modifier.weight(1f))
@@ -1587,4 +1589,6 @@ private fun DayRecordLines(entries: List<EntryEntity>, stages: List<StageEntity>
         )
     }
 }
+
+
 

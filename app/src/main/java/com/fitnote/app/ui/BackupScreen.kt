@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.UnderlineTextTabs
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -233,7 +234,7 @@ fun BackupScreen(
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 header()
-                GlassSegmentedTabs(
+                UnderlineTextTabs(
                     options = listOf("本地备份", "云端备份", "文本备份"),
                     selectedIndex = tab,
                     onSelect = { tab = it },

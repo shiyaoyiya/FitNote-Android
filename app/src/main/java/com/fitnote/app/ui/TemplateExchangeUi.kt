@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.UnderlineTextTabs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -71,7 +72,7 @@ fun TemplateExchangeSection(
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var importText by rememberSaveable { mutableStateOf("") }
 
-    GlassSegmentedTabs(
+    UnderlineTextTabs(
         options = listOf("导出文本", "导入文本"),
         selectedIndex = mode,
         onSelect = { mode = it },

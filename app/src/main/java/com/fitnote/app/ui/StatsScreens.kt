@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.UnderlineTextTabs
 import com.fitnote.app.ui.components.GlassDropdown
 import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.GlassSegmentedTabs
@@ -175,7 +176,7 @@ fun StatsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable ()
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 header()
-                GlassSegmentedTabs(
+                UnderlineTextTabs(
                     options = listOf("训练组数", "部位状态"),
                     selectedIndex = tab,
                     onSelect = selectTab,

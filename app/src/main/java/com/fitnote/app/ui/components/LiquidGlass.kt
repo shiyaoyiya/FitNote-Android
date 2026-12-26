@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.RadialGradientShader
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shader
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -1163,7 +1164,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val sheetBackdrop = rememberLayerBackdrop()
-    val shape = RoundedCornerShape(44.dp)
+    val shape: Shape = G2RoundedCornerShape(44.dp)
     val imeVisible = rememberImeVisible()
     val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
     val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
@@ -1355,7 +1356,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardBackdrop = rememberLayerBackdrop()
-    val shape = RoundedCornerShape(30.dp)
+    val shape: Shape = G2RoundedCornerShape(30.dp)
     val imeVisible = rememberImeVisible()
     val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
     val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
