@@ -11,8 +11,10 @@ class SliderStepAndEdgeTest {
     @Test
     fun `slider snaps to multiples of five`() {
         assertEquals(15f, snapSliderValue(15f, range, 5f), 1e-4f)
-        assertEquals(20f, snapSliderValue(17.4f, range, 5f), 1e-4f)
-        assertEquals(20f, snapSliderValue(17.5f, range, 5f), 1e-4f)
+        assertEquals(15f, snapSliderValue(16.4f, range, 5f), 1e-4f)
+        assertEquals(15f, snapSliderValue(17.4f, range, 5f), 1e-4f)
+        assertEquals(20f, snapSliderValue(17.6f, range, 5f), 1e-4f)
+        assertEquals(20f, snapSliderValue(22.4f, range, 5f), 1e-4f)
         assertEquals(25f, snapSliderValue(22.6f, range, 5f), 1e-4f)
         assertEquals(300f, snapSliderValue(298f, range, 5f), 1e-4f)
         assertEquals(300f, snapSliderValue(999f, range, 5f), 1e-4f)
