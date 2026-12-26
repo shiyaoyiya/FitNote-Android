@@ -273,29 +273,10 @@ fun NoticeDialog(
     }
 }
 
-/** 操作成功的轻量提示胶囊（举报已提交等），几秒后由调用方自动清除。 */
+/** 操作成功的轻量提示胶囊：已并入全局 Toast 队列（#74），统一由 FitToastHost 展示。 */
 @Composable
 fun TransientMessagePill(message: String, modifier: Modifier = Modifier, testTag: String = "transient-message") {
-    Box(
-        modifier
-            .fitLiquidGlassSurface(
-                shape = RoundedCornerShape(percent = 50),
-                blurRadius = 4.dp,
-                refractionHeight = 12.dp,
-                refractionAmount = 18.dp,
-                shadowRadius = 8.dp,
-                shadowOffsetY = 2.dp,
-                surfaceColor = MaterialTheme.colorScheme.primary.copy(alpha = .20f),
-                fallbackColor = MaterialTheme.colorScheme.surface
-            )
-            .testTag(testTag)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-    ) {
-        Text(
-            message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold
-        )
+    androidx.compose.runtime.LaunchedEffect(message) {
+        if (message.isNotBlank()) FitToastBus.show(message)
     }
 }

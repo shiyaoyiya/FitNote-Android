@@ -202,6 +202,11 @@ fun PlanSquareScreen(
         // 滚动内容录进 backdrop：顶栏的渐变模糊与玻璃控件采样的是列表滚到下面的真实内容
         // （与模板广场一致，卡片滑到顶栏下方会被真正模糊折射）。
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = state.loading && state.plans.isNotEmpty(),
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().testTag("plan-square-list"),
@@ -226,18 +231,14 @@ fun PlanSquareScreen(
                     }
 
                     state.plans.isEmpty() && state.loadError == null -> item("plan-empty") {
-                        Column(
-                            Modifier.fillMaxWidth().padding(top = 48.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                if (state.isSearching || state.query.tagId != null) "没有找到匹配的计划"
-                                else "计划广场暂无已上架计划",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text("可尝试更短的关键词，或稍后刷新。", color = colors.onSurfaceVariant)
-                        }
+                        com.fitnote.app.ui.components.EmptyStateView(
+                            glyph = "计",
+                            title = if (state.isSearching || state.query.tagId != null) "没有找到匹配的计划" else "计划广场暂无已上架计划",
+                            description = if (signedIn) "可尝试更短的关键词，或下拉刷新。" else "登录后可以发布和收藏计划，下拉可刷新。",
+                            actionLabel = if (signedIn) "刷新" else "去登录",
+                            onAction = if (signedIn) onRefresh else onLogin,
+                            testTag = "plan-empty",
+                        )
                     }
 
                     else -> itemsIndexed(state.plans, key = { _, plan -> plan.id }) { index, plan ->
@@ -302,6 +303,7 @@ fun PlanSquareScreen(
                         LiquidGlassButton("加载更多", onClick = onLoadMore, modifier = Modifier.fillMaxWidth())
                     }
                 }
+            }
             }
         }
 

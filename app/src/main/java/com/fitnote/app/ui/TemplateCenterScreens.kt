@@ -217,7 +217,11 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
                         text = "确认删除",
                         onClick = {
                             pendingDelete = null
-                            vm.deleteTemplate(target.id)
+                            val deletedId = target.id
+                            vm.deleteTemplate(deletedId)
+                            com.fitnote.app.ui.components.FitToastBus.showUndo("模板「${target.name}」已删除") {
+                                vm.restoreTemplate(deletedId)
+                            }
                         },
                         tint = colors.error,
                         modifier = Modifier.weight(1f).testTag("confirm-delete-template")

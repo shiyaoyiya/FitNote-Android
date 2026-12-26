@@ -122,6 +122,14 @@ class TemplateRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun restore(id: String): Boolean = db.withTransaction {
+        val dao = db.dao()
+        val current = dao.templates().firstOrNull { it.id == id } ?: return@withTransaction false
+        if (current.deletedAt == null) return@withTransaction false
+        dao.putTemplate(current.copy(deletedAt = null))
+        true
+    }
+
     suspend fun applyToDay(date: String, templateId: String): Boolean = db.withTransaction {
         val dao = db.dao()
         val template = dao.templates().firstOrNull { it.id == templateId && it.deletedAt == null }

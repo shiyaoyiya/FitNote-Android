@@ -250,32 +250,23 @@ fun TemplateSquareScreen(
                 }
 
                 state.templates.isEmpty() && state.loadError == null -> {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(top = headerHeight)
-                            .padding(24.dp)
-                            .testTag("square-empty"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            if (state.isSearching || state.query.tagId != null) {
-                                "没有找到匹配的模板"
-                            } else {
-                                "模板广场暂无已上架模板"
-                            },
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            if (state.isSearching) "可尝试更短的名称、动作或标签关键词。" else "稍后刷新，或切换到其他标签查看。",
-                            color = colors.onSurfaceVariant
-                        )
-                    }
+                    com.fitnote.app.ui.components.EmptyStateView(
+                        glyph = "板",
+                        title = if (state.isSearching || state.query.tagId != null) "没有找到匹配的模板" else "模板广场暂无已上架模板",
+                        description = if (state.isSearching) "可尝试更短的名称、动作或标签关键词。" else if (signedIn) "稍后下拉刷新，或切换到其他标签查看。" else "登录后可以发布和收藏模板，下拉可刷新。",
+                        actionLabel = if (state.isSearching) "清除搜索" else if (signedIn) "刷新" else "去登录",
+                        onAction = if (state.isSearching) onRefresh else if (signedIn) onRefresh else onLogin,
+                        modifier = Modifier.fillMaxSize().padding(top = headerHeight).padding(24.dp),
+                        testTag = "square-empty",
+                    )
                 }
 
                 else -> {
+                    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                        isRefreshing = state.loading && state.templates.isNotEmpty(),
+                        onRefresh = onRefresh,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().testTag("square-list"),
                         state = squareListState,
@@ -373,6 +364,7 @@ fun TemplateSquareScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

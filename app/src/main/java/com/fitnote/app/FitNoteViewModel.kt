@@ -337,6 +337,9 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.deleteTemplate(id)
     }
+    fun restoreTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        trainingCatalog.restoreTemplate(id)
+    }
     fun duplicateTemplate(id: String) = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.duplicateTemplate(id)
     }

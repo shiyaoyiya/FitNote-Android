@@ -1696,6 +1696,7 @@ fun FitNoteRoot(
         }
         GlassDialogHost(dialogHost)
         GlassSheetHost(sheetHost)
+        com.fitnote.app.ui.components.FitToastHost()
         if (showMePanel) {
             MePanelDialog(
                 accountState = accountState,

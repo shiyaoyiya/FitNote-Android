@@ -133,6 +133,12 @@ class TrainingCatalogUseCases(
         }
     }
 
+    suspend fun restoreTemplate(id: String) {
+        try {
+            if (templates.restore(id)) notify("模板已恢复")
+        } catch (_: RuntimeException) {}
+    }
+
     suspend fun duplicateTemplate(id: String) {
         try {
             templates.duplicate(id)
