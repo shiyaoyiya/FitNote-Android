@@ -34,17 +34,21 @@ import kotlin.math.abs
 /** 越界上限：32dp（与设计定稿一致），峰值越界不会超过这个距离。 */
 internal val DefaultMaxOverscrollPx: Dp = 32.dp
 
+/** 拖到边界继续拖时的阻力系数：初始位移 ≈ 手指位移 × 0.65，随后指数饱和逼近上限。 */
+internal const val DEFAULT_RUBBER_BAND = 0.65f
+
 /**
- * 竖向列表专用的"甩动撞边越界回弹"效果（替代系统 stretch）：
+ * 竖向列表专用的越界回弹（替代系统 stretch）：
  *
- * - 拖到边界：保持原生 1:1，不产生越界位移；多出来的拖动 delta 不消费，列表停住。
- * - 甩动滑行：先交给列表原生 decay 滑行（FlingBehavior 自己处理）；只有撞到内容边界、
- *   decay 返回剩余速度时，才以该速度启动阻尼弹簧，让内容越出边界一点再拉回。
- * - 撞边速度封顶：入口速度被限制到"峰值越界 = maxOverscrollPx"，超出部分丢弃。
+ * - 拖到边界后继续拖（#62）：产生带阻力的位移——指数饱和、初始阻力约 0.65，峰值不超过上限（32dp）；
+ * - 反手拖动：越界位移 1:1 收回，吃完后剩余 delta 无缝交还给列表正常滚动；
+ * - 松手：按阻尼弹簧弹回边界；
+ * - 甩动滑行：先交给列表原生 decay 滑行；只有撞到内容边界、decay 返回剩余速度时，才以该速度启动
+ *   阻尼弹簧，让内容越出边界 32dp 再拉回（保留「甩到边撞出再回弹」两段式）；
+ * - 越界期间继续往外拖仍按阻力增长到上限，往外甩带着速度回边界；
+ * - 内嵌滚动隔离：子列表在边界产生的越界位移会把剩余手指位移消费掉，不再透传给外层整页滚动；
  * - 回弹被按下打断：冻结在当前位置（速度清零），手指朝内容方向拖时先 1:1 抵消越界偏移，
- *   归零后无缝接回正常滚动；往外拖不再增加越界。
- * - 偏移还没归零就松手：手指挥动朝内容方向时，先把剩余越界收回边界，再把穿过边界时的
- *   速度交回列表继续 fling（不会反向再弹一次）；往外挥或原地松手则继续同一颗弹簧回边界。
+ *   归零后无缝接回正常滚动；偏移还没归零就松手时按原逻辑把速度交回列表或继续弹回。
  *
  * 符号约定：`applyToScroll` 的 `delta` 和 `applyToFling` 的 `velocity` 都是**手指方向**（向下为正），
  * 而本效果的 `overscrollPx` 是**滚动位移方向**（正值 = 向列表末尾越界 = 内容上移），两者差一个负号。
@@ -86,14 +90,27 @@ class SpringOverscrollEffect internal constructor(
     ): Offset {
         val current = overscrollPx
         if (current == 0f) {
-            // 普通拖动和甩动滑行都走这里：只透传列表自己的消费结果。撞边时列表消费不完，
-            // FlingBehavior 会据此取消 decay 并把剩余速度交给 applyToFling。
-            return performScroll(delta)
+            // 先让列表自己滚：拖到边界时列表消费不完的剩余手指位移（只有用户拖动，不含甩动 decay）
+            // 进入阻力越界；这部分位移被本效果消费掉，因此内嵌小列表滚到头时不会再拽动外层页面。
+            val consumed = performScroll(delta)
+            val leftoverY = delta.y - consumed.y
+            if (source == NestedScrollSource.UserInput && abs(leftoverY) > 0.5f) {
+                val next = rubberBandStep(
+                    currentOffset = 0f,
+                    delta = -leftoverY, // 手指方向 → 滚动位移方向
+                    maxOverscrollPx = maxOverscrollPx,
+                )
+                if (next != 0f) {
+                    springVelocity = 0f
+                    overscrollPx = next
+                    return Offset(consumed.x, delta.y)
+                }
+            }
+            return consumed
         }
-        // 只有"回弹被按下冻结、越界偏移还在"时才会走到这里。
-        // delta 是手指方向，换算成滚动位移方向后再判断是朝内容拖还是往外拖。
+        // 越界位移还没归零（拖动中 / 回弹被按下冻结）：反手 1:1 收回，往外拖按阻力继续增长到上限。
         val scrollDelta = -delta.y
-        val resolution = resolveOverscrollDrag(current, scrollDelta)
+        val resolution = resolveOverscrollDrag(current, scrollDelta, maxOverscrollPx)
         overscrollPx = resolution.nextOffset
         springVelocity = 0f
         val listDelta = if (resolution.listScrollDelta == 0f) {
@@ -270,10 +287,41 @@ internal data class OverscrollDragResolution(
 )
 
 /**
- * 在越界偏移还没归零时，把一次拖动 delta（滚动位移方向）分配给"抵消越界"和"正常滚动列表"。
- * 只有朝内容方向拖（与当前偏移反号）才抵消；往外拖直接吞掉，不增加越界。
+ * 阻力越界一步：把一次「往外拖」的滚动位移 [delta]（正值 = 朝列表末尾 = 内容上移）
+ * 叠加到当前越界位移上。位移按指数饱和逼近 [maxOverscrollPx]：
+ *   new = max - (max - |current|) × e^(−rubberBand × |delta| / max)
+ * 初始阻力 ≈ [rubberBand]（0.65），拖得越多阻力越大，永远不超过上限。
+ * 反手（delta 与 current 反号）不在这里处理，由 [resolveOverscrollDrag] 做 1:1 抵消。
  */
-internal fun resolveOverscrollDrag(currentOffset: Float, scrollDelta: Float): OverscrollDragResolution {
+internal fun rubberBandStep(
+    currentOffset: Float,
+    delta: Float,
+    maxOverscrollPx: Float,
+    rubberBand: Float = DEFAULT_RUBBER_BAND,
+): Float {
+    if (maxOverscrollPx <= 0f || delta == 0f) {
+        return if (maxOverscrollPx <= 0f) 0f else currentOffset.coerceIn(-maxOverscrollPx, maxOverscrollPx)
+    }
+    if (currentOffset != 0f && currentOffset * delta < 0f) return currentOffset
+    val sign = if (delta > 0f) 1f else -1f
+    val magnitude = abs(currentOffset).coerceAtMost(maxOverscrollPx)
+    val headroom = (maxOverscrollPx - magnitude).coerceAtLeast(0f)
+    val scaled = rubberBand * abs(delta) / maxOverscrollPx
+    val increment = headroom * (1f - kotlin.math.exp(-scaled))
+    return ((magnitude + increment).coerceAtMost(maxOverscrollPx) * sign)
+}
+
+/**
+ * 在越界偏移还没归零时，把一次拖动 delta（滚动位移方向）分配给"抵消越界"和"正常滚动列表"。
+ * - 朝内容方向拖（与当前偏移反号）：1:1 抵消，越界归零后剩余 delta 无缝交还列表；
+ * - 往外拖（与当前偏移同号）：按 [rubberBandStep] 的阻力继续增长，最多到 [maxOverscrollPx]。
+ */
+internal fun resolveOverscrollDrag(
+    currentOffset: Float,
+    scrollDelta: Float,
+    maxOverscrollPx: Float,
+    rubberBand: Float = DEFAULT_RUBBER_BAND,
+): OverscrollDragResolution {
     if (currentOffset == 0f) {
         return OverscrollDragResolution(nextOffset = 0f, consumedByOffsetScroll = 0f, listScrollDelta = scrollDelta)
     }
@@ -287,8 +335,9 @@ internal fun resolveOverscrollDrag(currentOffset: Float, scrollDelta: Float): Ov
             OverscrollDragResolution(nextOffset = updated, consumedByOffsetScroll = scrollDelta, listScrollDelta = 0f)
         }
     } else {
-        // 冻结后继续往外拖：不增加越界，delta 直接吞掉。
-        OverscrollDragResolution(nextOffset = currentOffset, consumedByOffsetScroll = scrollDelta, listScrollDelta = 0f)
+        // 越界期间继续往外拖：按阻力继续增长到上限，手指位移全部记为已消费。
+        val next = if (scrollDelta == 0f) currentOffset else rubberBandStep(currentOffset, scrollDelta, maxOverscrollPx, rubberBand)
+        OverscrollDragResolution(nextOffset = next, consumedByOffsetScroll = scrollDelta, listScrollDelta = 0f)
     }
 }
 
