@@ -171,31 +171,45 @@ fun PartTrendBarChart(
                     CornerRadius(4f, 4f),
                     style = Stroke(width = 1.5.dp.toPx())
                 )
-                val bucket = values.getOrNull(index)
-                val line1 = bucket?.label ?: ""
-                val line2 = "${value.toInt()}组 · ${String.format("%.0f", bucket?.volumeKg ?: 0.0)}kg"
-                val layout1 = measurer.measure(line1, tooltipStyle)
-                val layout2 = measurer.measure(line2, tooltipStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal))
-                val boxW = maxOf(layout1.size.width, layout2.size.width) + 16.dp.toPx()
-                val boxH = layout1.size.height + layout2.size.height + 10.dp.toPx()
-                val centerX = left + barWidth / 2f
-                val boxLeft = (centerX - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
-                val boxTop = (top - boxH - 4.dp.toPx()).coerceAtLeast(0f)
-                drawRoundRect(
-                    colors.onSurface,
-                    Offset(boxLeft, boxTop),
-                    Size(boxW, boxH),
-                    CornerRadius(10.dp.toPx(), 10.dp.toPx())
-                )
-                drawText(
-                    layout1,
-                    topLeft = Offset(boxLeft + (boxW - layout1.size.width) / 2f, boxTop + 4.dp.toPx())
-                )
-                drawText(
-                    layout2,
-                    topLeft = Offset(boxLeft + (boxW - layout2.size.width) / 2f, boxTop + 4.dp.toPx() + layout1.size.height)
-                )
             }
+        }
+        // 浮层统一在全部柱子画完之后再画，避免右侧更高的柱子盖住选中柱的提示。
+        val selected = selectedBar?.takeIf { it in numbers.indices }
+        if (selected != null) {
+            val value = numbers[selected]
+            val fullHeight = (abs(value) / axisMax * plotHeight).toFloat().coerceAtLeast(2f)
+            val height = if (value <= 0.0) {
+                2f
+            } else {
+                val local = ((elapsedMs - selected * stepMs) / Motion.BarGrowItem).coerceIn(0f, 1f)
+                (fullHeight * Motion.decelerate(local)).coerceAtLeast(2f)
+            }
+            val left = leftPad + selected * (barWidth + gap)
+            val top = bottomY - height
+            val bucket = values.getOrNull(selected)
+            val line1 = bucket?.label ?: ""
+            val line2 = "${value.toInt()}组 · ${String.format("%.0f", bucket?.volumeKg ?: 0.0)}kg"
+            val layout1 = measurer.measure(line1, tooltipStyle)
+            val layout2 = measurer.measure(line2, tooltipStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal))
+            val boxW = maxOf(layout1.size.width, layout2.size.width) + 16.dp.toPx()
+            val boxH = layout1.size.height + layout2.size.height + 10.dp.toPx()
+            val centerX = left + barWidth / 2f
+            val boxLeft = (centerX - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
+            val boxTop = (top - boxH - 4.dp.toPx()).coerceAtLeast(0f)
+            drawRoundRect(
+                colors.onSurface,
+                Offset(boxLeft, boxTop),
+                Size(boxW, boxH),
+                CornerRadius(10.dp.toPx(), 10.dp.toPx())
+            )
+            drawText(
+                layout1,
+                topLeft = Offset(boxLeft + (boxW - layout1.size.width) / 2f, boxTop + 4.dp.toPx())
+            )
+            drawText(
+                layout2,
+                topLeft = Offset(boxLeft + (boxW - layout2.size.width) / 2f, boxTop + 4.dp.toPx() + layout1.size.height)
+            )
         }
     }
 }

@@ -208,9 +208,6 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             nav.popBackStack()
         }
     }
-    BackHandler(enabled = activeShare != null && !activeShare.reversedDone) {
-        handleWorkoutBack()
-    }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
         if (snapshot == null) {

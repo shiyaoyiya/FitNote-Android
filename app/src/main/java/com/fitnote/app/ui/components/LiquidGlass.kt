@@ -909,7 +909,6 @@ fun LiquidGlassSlider(
     val edgeStretch = remember { Animatable(0f) }
     var rawEdgePx by remember { mutableFloatStateOf(0f) }
     var lastHapticStep by remember { mutableIntStateOf(snapSliderValue(value, valueRange, stepSize).roundToInt()) }
-    var dragValue by remember { mutableFloatStateOf(value) }
 
     val trackBackdrop = rememberLayerBackdrop()
 
@@ -931,7 +930,6 @@ fun LiquidGlassSlider(
         val trackWidth = constraints.maxWidth
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
-        var didDrag by remember { mutableStateOf(false) }
         val dampedDragAnimation = remember(animationScope) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -941,46 +939,9 @@ fun LiquidGlassSlider(
                 initialScale = 1f,
                 pressedScale = 1.5f,
                 valueSpringLevel = Motion.Control,
-                onDragStarted = {
-                    didDrag = false
-                    dragValue = value
-                    lastHapticStep = snapSliderValue(dragValue, valueRange, stepSize).roundToInt()
-                    rawEdgePx = 0f
-                    animationScope.launch { edgeStretch.snapTo(0f) }
-                },
-                onDragStopped = {
-                    if (didDrag) {
-                        val snapped = snapSliderValue(dragValue, valueRange, stepSize)
-                        settleTo(snapped)
-                        latestOnValueChange(snapped)
-                    }
-                    rawEdgePx = 0f
-                    animationScope.launch {
-                        edgeStretch.animateTo(0f, Motion.spec(Motion.Bounce, 0.001f))
-                    }
-                },
-                onDrag = { _, dragAmount ->
-                    if (!didDrag) {
-                        didDrag = dragAmount.x != 0f
-                    }
-                    val direction = if (isLtr) 1f else -1f
-                    val delta = (valueRange.endInclusive - valueRange.start) * (dragAmount.x / trackWidth)
-                    val raw = dragValue + delta * direction
-                    val clamped = raw.coerceIn(valueRange.start, valueRange.endInclusive)
-                    dragValue = clamped
-                    // 拖动期间立刻跟手，不每帧吸附档位；松手后再吸到最近一格。
-                    dragTo(clamped)
-                    rawEdgePx = 0f
-                    animationScope.launch { edgeStretch.snapTo(0f) }
-                    if (stepSize > 0f) {
-                        val stepInt = snapSliderValue(clamped, valueRange, stepSize).roundToInt()
-                        if (stepInt != lastHapticStep) {
-                            lastHapticStep = stepInt
-                            fitHaptics.tick()
-                        }
-                    }
-                    latestOnValueChange(clamped)
-                }
+                onDragStarted = {},
+                onDragStopped = {},
+                onDrag = { _, _ -> }
             )
         }
         LaunchedEffect(dampedDragAnimation) {
@@ -993,27 +954,73 @@ fun LiquidGlassSlider(
                 }
         }
 
-        Box(Modifier.layerBackdrop(trackBackdrop)) {
+        // 整条轨道统一接手势，按手指的绝对 x 映射数值：
+        // 指针坐标在静止的容器里，不随滑块移动而漂移，快滑/斜滑都不会出现越跑越快的跳变。
+        val sliderPointerModifier = Modifier.pointerInput(animationScope, valueRange, stepSize, isLtr, trackWidth) {
+            val span = valueRange.endInclusive - valueRange.start
+            fun valueAt(x: Float): Float {
+                val fraction = (x / trackWidth.coerceAtLeast(1)).coerceIn(0f, 1f)
+                return if (isLtr) valueRange.start + span * fraction
+                else valueRange.endInclusive - span * fraction
+            }
+            fun tickFor(raw: Float) {
+                if (stepSize <= 0f) return
+                val stepInt = snapSliderValue(raw, valueRange, stepSize).roundToInt()
+                if (stepInt != lastHapticStep) {
+                    lastHapticStep = stepInt
+                    fitHaptics.tick()
+                }
+            }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var raw = valueAt(down.position.x)
+                lastHapticStep = snapSliderValue(latestValue, valueRange, stepSize).roundToInt()
+                dampedDragAnimation.press()
+                dampedDragAnimation.dragTo(raw)
+                latestOnValueChange(raw)
+                tickFor(raw)
+                var pointerId = down.id
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                    if (!change.pressed) {
+                        // 快速轻扫时最后一次位置可能只随 UP 事件到达：先按抬手坐标落值再结束，避免停在半路。
+                        if (change.position.x != change.previousPosition.x) {
+                            raw = valueAt(change.position.x)
+                            dampedDragAnimation.dragTo(raw)
+                            latestOnValueChange(raw)
+                            tickFor(raw)
+                        }
+                        break
+                    }
+                    if (change.position.x != change.previousPosition.x) {
+                        raw = valueAt(change.position.x)
+                        dampedDragAnimation.dragTo(raw)
+                        latestOnValueChange(raw)
+                        tickFor(raw)
+                    }
+                    // 拖动滑杆期间消费所有移动，隔离父级列表的上下滚动。
+                    change.consume()
+                    pointerId = change.id
+                }
+                val snapped = snapSliderValue(raw, valueRange, stepSize)
+                dampedDragAnimation.settleTo(snapped)
+                latestOnValueChange(snapped)
+                dampedDragAnimation.release()
+            }
+        }
             Box(
                 Modifier
-                    .clip(Capsule())
-                    .background(trackColor)
-                    .pointerInput(animationScope) {
-                        detectTapGestures { position ->
-                            val delta = (valueRange.endInclusive - valueRange.start) * (position.x / trackWidth)
-                            val raw =
-                                (if (isLtr) valueRange.start + delta
-                                else valueRange.endInclusive - delta)
-                                    .coerceIn(valueRange)
-                            val targetValue = snapSliderValue(raw, valueRange, stepSize)
-                            dampedDragAnimation.animateToValue(targetValue)
-                            latestOnValueChange(targetValue)
-                            fitHaptics.tick()
-                        }
-                    }
-                    .height(6.dp)
-                    .fillMaxWidth()
-            )
+                    .layerBackdrop(trackBackdrop)
+                    .then(sliderPointerModifier)
+            ) {
+                Box(
+                    Modifier
+                        .clip(Capsule())
+                        .background(trackColor)
+                        .height(6.dp)
+                        .fillMaxWidth()
+                )
 
             Box(
                 Modifier
@@ -1099,7 +1106,6 @@ fun LiquidGlassSlider(
                         ((-size.width / 2f + trackWidth * dampedDragAnimation.progress)
                             .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f)) * if (isLtr) 1f else -1f
                 }
-                .then(dampedDragAnimation.modifier)
                 .then(knobModifier)
                 .size(40.dp, 24.dp)
         )
@@ -1240,14 +1246,18 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     // 还没到全屏前向上滑先拉高面板，到顶后再滚内部列表；列表已经滚到顶还继续下滑时再把面板收回半屏。
     var nestedMoving by remember { mutableStateOf(false) }
     var nestedRaw by remember { mutableFloatStateOf(0f) }
+    // 一旦触发了拖动短震（向上拉），松手不管距离够不够都直接展开到最高档。
+    var nestedExpandArmed by remember { mutableStateOf(false) }
+    var dragExpandArmed by remember { mutableStateOf(false) }
     val sheetNested = remember(tallSheet, detentRange) {
-        fun move(dy: Float): Float {
+        fun move(dy: Float, expanding: Boolean): Float {
             if (!nestedMoving) {
                 nestedMoving = true
                 // 拖动触发瞬间给一次短震，不再等松手才震。
                 sheetHaptics.tick()
                 nestedRaw = detent.value
                 dragStartDetent = detent.value
+                nestedExpandArmed = expanding
             }
             nestedRaw = (nestedRaw - dy / detentRange).coerceIn(0f, 1f)
             scope.launch(start = CoroutineStart.UNDISPATCHED) { detent.snapTo(nestedRaw) }
@@ -1261,7 +1271,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 if (dy < 0f) {
                     val topDetent = if (nestedMoving) nestedRaw else detent.value
                     if (topDetent < 0.999f) {
-                        return Offset(0f, move(dy))
+                        return Offset(0f, move(dy, expanding = true))
                     }
                     nestedMoving = false
                 }
@@ -1271,7 +1281,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
                 // 列表滚到顶后还继续往下拖（available.y > 0）：开始收面板。
                 if (available.y > 0f && detent.value > 0.001f) {
-                    return Offset(0f, move(available.y))
+                    return Offset(0f, move(available.y, expanding = false))
                 }
                 return Offset.Zero
             }
@@ -1281,9 +1291,12 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 if (!tallSheet) return Velocity.Zero
                 val current = nestedRaw.coerceIn(0f, 1f)
                 if (current >= 0.999f) return Velocity.Zero
+                val expandArmed = nestedExpandArmed
+                nestedExpandArmed = false
                 val movingUp = current >= dragStartDetent
                 val strongFling = kotlin.math.abs(available.y) > 350f
                 val target = when {
+                    expandArmed -> 1f
                     current <= 0.001f -> 0f
                     strongFling && movingUp -> 1f
                     strongFling && !movingUp -> 0f
@@ -1315,6 +1328,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
                         nestedMoving = false
+                        dragExpandArmed = false
                         sheetHaptics.tick()
                         dragStartDetent = detent.value
                         dragRaw = detent.value
@@ -1325,6 +1339,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                         change.consume()
                         dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), change.position)
                         if (tallSheet) {
+                            if (dragAmount < 0f) dragExpandArmed = true
                             if (dragRaw <= 0.001f && dragAmount > 0f) {
                                 // 半屏继续往下拖 → 累积关闭位移
                                 scope.launch { dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f)) }
@@ -1354,9 +1369,10 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                             } else {
                                 scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
                             }
-                        } else if (tallSheet && dragRaw > 0.0001f) {
-                            // 松手吸到最近档位：上甩/过半 → 全屏，下甩/未过半 → 半屏。
+                        } else if (tallSheet && (dragRaw > 0.0001f || dragExpandArmed)) {
+                            // 一旦向上拖动触发过短震，不管距离够不够都自动展开到最高档；向下拖才按阈值收回。
                             val target = when {
+                                dragExpandArmed -> 1f
                                 vy < -500f -> 1f
                                 vy > 650f -> 0f
                                 dragRaw > 0.45f -> 1f
@@ -1380,7 +1396,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                             dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f))
                         }
                         if (tallSheet) {
-                            val target = if (dragRaw > 0.45f) 1f else 0f
+                            val target = if (dragExpandArmed || dragRaw > 0.45f) 1f else 0f
                             scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
                         }
                     }
@@ -1820,6 +1836,8 @@ half4 main(float2 coord) {
         )
     }
 }
+
+
 
 
 

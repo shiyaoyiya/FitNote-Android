@@ -360,7 +360,8 @@ private fun RestSliderPreference(
                 value = draft.coerceIn(range.first.toFloat(), range.last.toFloat()),
                 onValueChange = { if (enabled) draft = it },
                 valueRange = range.first.toFloat()..range.last.toFloat(),
-                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-slider")
+                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-slider"),
+                stepSize = 5f
             )
             if (!enabled) {
                 // 关闭单边休息时滑杆置灰且不可拖动。

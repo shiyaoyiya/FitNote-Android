@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
@@ -105,6 +106,7 @@ import com.fitnote.app.ui.theme.*
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
@@ -379,7 +381,8 @@ private fun TopTabPagesHost(
     backupTabRequest: Int,
     onRequestedTabConsumed: () -> Unit,
     workoutShare: WorkoutShareState,
-    covered: Boolean
+    covered: Boolean,
+    predictiveReveal: () -> Float = { 0f }
 ) {
     // 首屏稳定后把两个轻量本地顶部页依次在后台预组合（隐藏页只测量/组合、不绘制，不预热 Shader）：
     // 首次点进模板/动作时不再承担整页首次组合与布局的长帧。
@@ -431,7 +434,8 @@ private fun TopTabPagesHost(
                     } else Modifier
                 )
                 .drawWithContent {
-                    if (covered && route !in topLevelRoutes) return@drawWithContent
+                    // 预测性返回预览期间即使沉浸页已完全盖住，也要把顶部页露出来垫在缩小的卡片后面。
+                    if (covered && predictiveReveal() <= 0.001f && route !in topLevelRoutes) return@drawWithContent
                     drawContent()
                 }
         ) {
@@ -443,7 +447,7 @@ private fun TopTabPagesHost(
                         tabSlide,
                         prewarmSignal = prewarmSignals[r],
                         extraAlpha = if (r == "calendar") {
-                            { workoutShare.calendarAlpha.value }
+                            { maxOf(workoutShare.calendarAlpha.value, predictiveReveal()) }
                         } else null
                     ) {
                         when (r) {
@@ -846,7 +850,8 @@ fun FitNoteRoot(
             launch {
                 snapshotFlow { s.containerProgress.value }.first { it >= Motion.SharedContentStartAt }
                 if (s.reversing || s.reversedDone || workoutShare.session !== s) return@launch
-                workoutShare.calendarAlpha.snapTo(0f)
+                // 日历不整页淡出：容器/训练页环境底与日历底图同源，逐步盖住后自然不可见；
+                // 保留日历可见还能让预测性返回缩卡时底层直接露出完整日历，不用等返回再补画。
                 s.backdropAlpha.snapTo(1f)
                 s.contentStarted = true
                 // 首批元素组合完成后关闭错峰窗口：之后训练中途新增的动作卡等元素直接终态，不再参与入场。
@@ -1377,18 +1382,31 @@ fun FitNoteRoot(
         // backdrop, so the floating glass tab bar above it refracts live page content.
         // 预测性返回（#86/#88）：只走系统手势回调，不再自绘全屏右滑——避免拖动滑杆/按钮时误触发返回。
         // 返回过程中当前子页缩成圆角卡片（mochi 同款 86%），底层顶部页铺满露出。
-        val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes && !nav.popLocked
+        val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes
         val swipeBack = remember { Animatable(0f) }
+        var suppressPredictiveExitRoute by remember { mutableStateOf<String?>(null) }
         if (swipeBackEnabled) {
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
                     backEvents.collect { event ->
                         swipeBack.snapTo(event.progress.coerceIn(0f, 1f))
                     }
+                    val exitingRoute = route
+                    suppressPredictiveExitRoute = exitingRoute
+                    if (exitingRoute == "workout/{date}") {
+                        val s = workoutShare.session
+                        if (s != null) {
+                            pageScope.launch(start = CoroutineStart.UNDISPATCHED) { workoutShare.clear(s) }
+                        }
+                    }
                     pageScope.launch {
+                        // 继续沿着预测性返回的卡片缩小，不再弹回整屏后侧滑。
                         swipeBack.animateTo(1f, tween(110))
                         nav.popBackStack()
                         swipeBack.snapTo(0f)
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        if (suppressPredictiveExitRoute == exitingRoute) suppressPredictiveExitRoute = null
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease))
@@ -1396,6 +1414,12 @@ fun FitNoteRoot(
                 }
             }
         }
+        // 底部抽屉全屏时底页会缩小下沉，露出来的底层固定为纯黑，深浅色模式一致。
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                if (sheetHost.pageShrink > 0.001f) drawRect(Color.Black)
+            }
+        )
         Box(Modifier.fillMaxSize().graphicsLayer {
             val shrink = sheetHost.pageShrink.coerceIn(0f, 1f)
             if (shrink > 0.001f) {
@@ -1428,7 +1452,9 @@ fun FitNoteRoot(
                         backupTabRequest = backupTabRequest,
                         onRequestedTabConsumed = { backupTabRequest = -1 },
                         workoutShare = workoutShare,
-                        covered = topPagesCovered && swipeBack.value <= 0.001f
+                        // 训练页（workout/{date}）常驻保留日历在底下：预测性返回缩卡时直接露出完整日历，不做整块停画。
+                        covered = topPagesCovered && route != "workout/{date}" && swipeBack.value <= 0.001f,
+                        predictiveReveal = { swipeBack.value.coerceIn(0f, 1f) }
                     )
                     // 日历→训练页容器表面（Container Transform 的「面」）：画在日历之上、训练页内容之下，
                     // 随 containerProgress 从源日期格/今日胶囊展开到全屏并淡出交还环境底；
@@ -1488,6 +1514,9 @@ fun FitNoteRoot(
                         exitTransition = { ExitTransition.None },
                         popEnterTransition = { EnterTransition.None },
                         popExitTransition = {
+                            if (initialState.destination.route == suppressPredictiveExitRoute) {
+                                ExitTransition.None
+                            } else {
                             val shareReverse = initialState.destination.route == "workout/{date}" &&
                                 workoutShare.session?.let { it.reverseHold || it.reversedDone } == true
                             if (!transitionMotion ||
@@ -1502,6 +1531,7 @@ fun FitNoteRoot(
                                 ExitTransition.None
                             } else {
                                 slideOutHorizontally(Motion.tweenPagePopOut(systemAnimatorScale)) { (it * 0.30f).toInt() }
+                            }
                             }
                         }
                     ) {
@@ -1680,11 +1710,6 @@ fun FitNoteRoot(
         // 只有离占位结束太近时才暂存到占位结束再出栈）。
         // 只在占位窗口内启用，别的时刻仍是 NavHost 自己的返回处理；窗口内若页面上有弹层，弹层自身的
         // BackHandler 会先于此处注册（组合更晚）而优先，不受影响。
-        if (transitionMotion) {
-            BackHandler(enabled = nav.popLocked) {
-                nav.popBackStack()
-            }
-        }
         // 底栏改用淡出+轻微下滑：进入详情页/训练页时 NavHost 的新页面从右滑入，
         // 若底栏在同一帧直接消失，会看到“底栏突然没了、日历顶栏还在”的空档；淡出期间新页面已经盖上来。
         // 返回时等沉浸页向右滑出完（returningFromImmersive）再淡入并滑回。
@@ -1921,6 +1946,8 @@ private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
         }
     }, dismissButton = { TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("取消") } })
 }
+
+
 
 
 

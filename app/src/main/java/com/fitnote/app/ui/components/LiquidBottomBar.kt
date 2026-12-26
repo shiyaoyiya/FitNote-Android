@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -375,6 +376,8 @@ private fun BottomBarGlass(
     content: @Composable RowScope.() -> Unit
 ) {
     val capsuleShape: () -> Shape = remember { { Capsule() } }
+    val density = LocalDensity.current
+    val pillDiameterPx = with(density) { 64.dp.toPx() }
     val panelTranslation: GraphicsLayerScope.() -> Unit = remember(panelOffsetState) {
         { translationX = panelOffsetState.value }
     }
@@ -411,20 +414,14 @@ private fun BottomBarGlass(
     val hiddenHighlight: () -> Highlight? = remember(dampedDragAnimation) {
         { Highlight.Default.copy(alpha = dampedDragAnimation.pressProgress) }
     }
-    // 选中药丸随选中项内容（图标 + 中文名）略微变宽。
-    val pillWidthScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (selectedIndex >= 0) 1.18f else 1f,
-        animationSpec = Motion.spec(Motion.Control, 0.001f),
-        label = "bottomBarPillWidth"
-    )
-    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillWidthScale) {
+    // 静态药丸固定为圆形（宽 = 高 = 64dp），居中落在当前标签格内，左右端也不会溢出。
+    val pillTranslation: GraphicsLayerScope.() -> Unit = remember(dampedDragAnimation, panelOffsetState, tabWidth, isLtr, pillPosition, pillDiameterPx) {
         {
             // 位置在 graphicsLayer 延迟读取，逐帧只重绘不重组；外部进度驱动时由 pillPosition 完成接管重映射
             val position = pillPosition()
-            val extra = (pillWidthScale - 1f) * tabWidth
             translationX =
-                if (isLtr) position * tabWidth + panelOffsetState.value - extra / 2f
-                else size.width - (position + 1f) * tabWidth + panelOffsetState.value + extra / 2f
+                if (isLtr) position * tabWidth + panelOffsetState.value + (tabWidth - pillDiameterPx) / 2f
+                else size.width - (position + 1f) * tabWidth + panelOffsetState.value + (tabWidth - pillDiameterPx) / 2f
         }
     }
     val pillEffects: BackdropEffectScope.() -> Unit = remember(dampedDragAnimation) {
@@ -530,7 +527,7 @@ private fun BottomBarGlass(
                 onDrawSurface = pillSurface
             )
             .height(64.dp)
-            .fillMaxWidth((1f / tabsCount) * pillWidthScale)
+            .width(64.dp)
     )
 }
 
