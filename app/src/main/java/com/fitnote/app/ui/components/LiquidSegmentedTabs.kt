@@ -113,7 +113,7 @@ internal fun GlassSegmentedTabs(
     val accentColor = MaterialTheme.colorScheme.primary
     val containerColor =
         if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
-        else Color(0xFF121212).copy(0.4f)
+        else FitDarkPalette.BarGlass.copy(FitDarkPalette.BarGlassAlpha)
     val contentColor = if (isLightTheme) Color.Black else Color.White
 
     val tabsCount = options.size
@@ -352,7 +352,7 @@ private fun SegmentedTabsGlass(
             val progress = dampedDragAnimation.pressProgress
             drawRect(
                 if (isLightTheme) Color.Black.copy(0.1f)
-                else Color.White.copy(0.1f),
+                else FitDarkPalette.BarPill.copy(FitDarkPalette.BarPillAlpha),
                 alpha = 1f - progress
             )
             drawRect(Color.Black.copy(alpha = 0.03f * progress))

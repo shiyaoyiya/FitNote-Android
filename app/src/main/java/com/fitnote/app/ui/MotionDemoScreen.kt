@@ -463,7 +463,7 @@ private fun TrainingMotionDemos() {
         var blurValue by remember { mutableStateOf("方案 A") }
         LiquidGlassButton(
             text = "弹一条可撤销提示",
-            onClick = { FitToastBus.showUndo("已删除演示项") { } },
+            onClick = { FitToastBus.showUndo("已删除演示项", onUndo = { }) },
             modifier = Modifier.fillMaxWidth().testTag("motion-demo-toast"),
             tint = colors.primary
         )

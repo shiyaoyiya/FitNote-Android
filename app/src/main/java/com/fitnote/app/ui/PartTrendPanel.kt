@@ -5,7 +5,10 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,25 +101,40 @@ fun PartTrendBarChart(
                 val idx = ((x - leftPad) / (barWidth + gapPx)).toInt()
                 return idx.takeIf { it in numbers.indices }
             }
-            detectDragGesturesAfterLongPress(
-                onDragStart = { offset ->
-                    val idx = pick(offset.x)
-                    if (idx != null && idx != selectedBar) {
-                        selectedBar = idx
-                        haptics.longPress()
+            // 长按阈值比系统默认的 ~500ms 更短：280ms 就浮出详情并震动，再左右拖动切换柱子。
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val held = withTimeoutOrNull(280L) {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: return@withTimeoutOrNull false
+                        if (!change.pressed || change.isConsumed ||
+                            (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                        ) {
+                            return@withTimeoutOrNull false
+                        }
                     }
-                },
-                onDrag = { change, _ ->
+                    @Suppress("UNREACHABLE_CODE")
+                    false
+                } == null
+                if (!held) return@awaitEachGesture
+                val startIdx = pick(down.position.x)
+                if (startIdx != null) {
+                    selectedBar = startIdx
+                    haptics.longPress()
+                }
+                down.consume()
+                drag(down.id) { change ->
                     change.consume()
                     val idx = pick(change.position.x)
                     if (idx != null && idx != selectedBar) {
                         selectedBar = idx
                         haptics.tick()
                     }
-                },
-                onDragEnd = { selectedBar = null },
-                onDragCancel = { selectedBar = null }
-            )
+                }
+                selectedBar = null
+            }
         }
     ) {
         val gap = 5.dp.toPx()

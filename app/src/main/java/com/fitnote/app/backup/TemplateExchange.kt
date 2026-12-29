@@ -7,6 +7,8 @@ import com.fitnote.app.data.ActionSubcategoryEntity
 import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
+import com.fitnote.app.domain.ActionRecordMode
+import com.fitnote.app.domain.resolvedRecordMode
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
@@ -23,9 +25,14 @@ data class ExchangedAction(
     val categories: List<String> = emptyList(),
     val subcategories: Map<String, List<String>> = emptyMap(),
     val categoryName: String = "",
+    /** 旧版字段：是否按单侧记重；新格式同时带 recordMode，缺失时用它回退。 */
     val isUnilateral: Boolean = false,
+    val recordMode: String = "",
     val bodyweightMode: String = "EXTERNAL"
-)
+) {
+    val resolvedMode: ActionRecordMode
+        get() = ActionRecordMode.resolve(recordMode, isUnilateral)
+}
 
 data class ExchangedTemplateAction(
     val actionId: String,
@@ -121,7 +128,8 @@ object TemplateExchangeFormat {
                 categories = categories,
                 subcategories = subcategories,
                 categoryName = action.categoryName.trim().ifBlank { categories.firstOrNull().orEmpty() },
-                isUnilateral = action.isUnilateral,
+                isUnilateral = action.resolvedRecordMode().doublesWholeEntryVolume,
+                recordMode = action.resolvedRecordMode().key,
                 bodyweightMode = BackupFormat.normalizeMode(action.bodyweightMode)
             )
         }.sortedBy { it.id }
@@ -146,7 +154,8 @@ object TemplateExchangeFormat {
                         }
                     })
                     addProperty("categoryName", action.categoryName)
-                    addProperty("isUnilateral", action.isUnilateral)
+                    addProperty("isUnilateral", action.resolvedMode.doublesWholeEntryVolume)
+                    addProperty("recordMode", action.resolvedMode.key)
                     addProperty("bodyweightMode", action.bodyweightMode)
                 })
             }
@@ -202,6 +211,11 @@ object TemplateExchangeFormat {
             }.orEmpty()
             val categoryName = obj.optionalString("categoryName").trim()
             val isUnilateral = obj.optionalBoolean("isUnilateral")
+            val rawRecordMode = obj.optionalString("recordMode").trim()
+            require(rawRecordMode.isBlank() || ActionRecordMode.fromKey(rawRecordMode) != null) {
+                "动作 $id 的记录方式不受支持"
+            }
+            val recordMode = ActionRecordMode.resolve(rawRecordMode, isUnilateral)
             val rawMode = obj.optionalString("bodyweightMode").ifBlank { "EXTERNAL" }
             require(
                 rawMode.trim().lowercase() in setOf(
@@ -215,7 +229,8 @@ object TemplateExchangeFormat {
                 categories = categories,
                 subcategories = subcategories,
                 categoryName = categoryName.ifBlank { categories.firstOrNull().orEmpty() },
-                isUnilateral = isUnilateral,
+                isUnilateral = recordMode.doublesWholeEntryVolume,
+                recordMode = recordMode.key,
                 bodyweightMode = mode
             )
         }
@@ -513,7 +528,8 @@ class TemplateExchangeService(private val db: AppDatabase) {
                         subcategories = subcategoryPairs.joinToString("|") { "${it.first}:${it.second}" },
                         categoryName = definition.categoryName.ifBlank { categories.firstOrNull().orEmpty() },
                         createdAt = now,
-                        isUnilateral = definition.isUnilateral,
+                        isUnilateral = definition.resolvedMode.doublesWholeEntryVolume,
+                        recordMode = definition.resolvedMode.key,
                         bodyweightMode = definition.bodyweightMode,
                         archived = false
                     )

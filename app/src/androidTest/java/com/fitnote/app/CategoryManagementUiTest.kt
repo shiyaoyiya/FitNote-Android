@@ -37,12 +37,12 @@ class CategoryManagementUiTest {
         advance()
         compose.onNodeWithText("动作").performClick()
         advance()
-        // 管理部位入口已收进部位选择器菜单底部。
+        // 管理部位入口已收进部位选择器菜单底部（Mochi 下拉菜单项，按文字点击）。
         compose.onNodeWithTag("action-category-dropdown").performClick()
         advance()
-        compose.onNodeWithTag("action-manage-categories").performClick()
+        compose.onAllNodesWithText("管理身体部位")[0].performClick()
         advance()
-        compose.onNodeWithText("管理身体部位").assertIsDisplayed()
+        compose.onAllNodesWithText("管理身体部位")[0].assertIsDisplayed()
 
         scrollAndClick(compose.onNodeWithText("新增部位"))
         compose.onNodeWithTag("category-name-input").performTextInput(customName)

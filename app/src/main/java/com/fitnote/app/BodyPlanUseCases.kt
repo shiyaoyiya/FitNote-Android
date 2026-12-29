@@ -86,7 +86,12 @@ class BodyPlanUseCases(
         notify("纪念日已删除")
     }
 
-    suspend fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) {
+    suspend fun savePlan(
+        mode: String,
+        cycleLength: Int,
+        slots: List<Pair<Int, String>>,
+        announce: Boolean = true
+    ) {
         val canonicalMode = TrainingPlanRules.normalizeMode(mode)
         val count = TrainingPlanRules.planLength(canonicalMode, cycleLength)
         db.withTransaction {
@@ -124,6 +129,7 @@ class BodyPlanUseCases(
                 )
             })
         }
-        notify("分化计划已保存")
+        // 分化计划页改为自动保存：静默写入，由页面自己弹「已保存 · 撤销」提示，避免每改一次冒一条横幅。
+        if (announce) notify("分化计划已保存")
     }
 }

@@ -182,6 +182,7 @@ fun SwipeDragReorderColumn(
     scrollState: ScrollState? = null,
     viewportCoordinates: LayoutCoordinates? = null,
     itemModifier: (String) -> Modifier = { Modifier },
+    onItemPlaced: ((String, androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     actionModifier: (String) -> Modifier = { Modifier },
     onClick: ((String) -> Unit)? = null,
     onDragStart: (String) -> Unit = {},
@@ -300,6 +301,9 @@ fun SwipeDragReorderColumn(
                             if (h > 0) {
                                 if (rowHeights[id] != h) rowHeights[id] = h
                                 dragState.recordHeight(id, h)
+                                // 放在 offset 之后测量：得到的是卡片在屏幕上的真实落点，
+                                // 而不是外层容器顶部（之前模板详情/预测性返回总是从列表最顶展开）。
+                                onItemPlaced?.invoke(id, coords.boundsInRoot())
                             }
                         }
                 ) {

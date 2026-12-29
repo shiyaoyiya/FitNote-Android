@@ -1,5 +1,10 @@
 package com.fitnote.app.ui.components
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
@@ -112,7 +117,13 @@ fun LiquidBottomBar(
      * 传入非空 State 的页面（FitNoteRoot）在顶部五页轻推期间会把药丸位置与页面滑动进度绑定，
      * 保证药丸与画面同速同步到达；值为 null 时照旧走内部弹簧/拖拽动画。
      */
-    pillPositionOverride: State<Float?>? = null
+    pillPositionOverride: State<Float?>? = null,
+    /** 可选：覆写玻璃容器底色（不改默认浅色/深色行为；null 走默认）。 */
+    containerColorOverride: Color? = null,
+    /** 可选：覆写深色选中药丸底色（null 走默认白色 10%）。 */
+    pillColorOverride: Color? = null,
+    /** 可选：是否画玻璃边缘高光描边（false 时整条无边框；默认 true）。 */
+    rimHighlight: Boolean = true
 ) {
     if (!useBackdrop || tabs.isEmpty()) {
         OpaqueBottomBar(tabs, selectedIndex, onSelect, modifier, fallbackTint, dark)
@@ -122,9 +133,8 @@ fun LiquidBottomBar(
     val fitHaptics = rememberFitHaptics()
     val isLightTheme = !dark
     val accentColor = MaterialTheme.colorScheme.primary
-    val containerColor =
-        if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
-        else Color(0xFF121212).copy(0.4f)
+    val containerColor = containerColorOverride ?: if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
+        else FitDarkPalette.BarGlass.copy(FitDarkPalette.BarGlassAlpha)
     val contentColor = if (isLightTheme) Color.Black else Color.White
 
     val tabsCount = tabs.size
@@ -335,6 +345,8 @@ fun LiquidBottomBar(
             dampedDragAnimation = dampedDragAnimation,
             interactiveHighlight = interactiveHighlight,
             pillPosition = pillPosition,
+            pillColorOverride = pillColorOverride,
+            rimHighlight = rimHighlight,
             content = tabContent
         )
     }
@@ -373,9 +385,16 @@ private fun BottomBarGlass(
     dampedDragAnimation: DampedDragAnimation,
     interactiveHighlight: InteractiveHighlight,
     pillPosition: () -> Float,
+    pillColorOverride: Color?,
+    rimHighlight: Boolean,
     content: @Composable RowScope.() -> Unit
 ) {
     val capsuleShape: () -> Shape = remember { { Capsule() } }
+    val previewLight = isLightTheme && LocalFitLightEdgeHighlightPreview.current
+    val mainHighlight: () -> Highlight? = remember(rimHighlight, isLightTheme, previewLight) {
+        // 深色模式 / 浅色高光预览：不用整圈高光描边，改由外层 fitGlassEdgeHighlight 画内收高光
+        { if (rimHighlight && isLightTheme && !previewLight) Highlight.Default else null }
+    }
     val density = LocalDensity.current
     val pillWidthPx = with(density) { 72.dp.toPx() }
     val panelTranslation: GraphicsLayerScope.() -> Unit = remember(panelOffsetState) {
@@ -460,27 +479,60 @@ private fun BottomBarGlass(
             scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
         }
     }
-    val pillSurface: DrawScope.() -> Unit = remember(dampedDragAnimation, isLightTheme) {
+    val pillSurface: DrawScope.() -> Unit = remember(dampedDragAnimation, isLightTheme, pillColorOverride) {
         {
             val progress = dampedDragAnimation.pressProgress
+            val base = if (isLightTheme) Color.Black.copy(0.1f)
+            else pillColorOverride ?: FitDarkPalette.BarPill.copy(FitDarkPalette.BarPillAlpha)
             drawRect(
-                if (isLightTheme) Color.Black.copy(0.1f)
-                else Color.White.copy(0.1f),
+                base,
                 alpha = 1f - progress
             )
             drawRect(Color.Black.copy(alpha = 0.03f * progress))
         }
     }
 
+    val barShadowMargin = with(density) { 80.dp.toPx() }
+    val barShadowRadiusPx = with(density) { 24.dp.toPx() }
+    val barShadowOffsetYPx = barShadowRadiusPx / 6f
+    var barDrawSize by remember { mutableStateOf(IntSize.Zero) }
+    val barShadowImage by remember(barDrawSize, barShadowRadiusPx, barShadowOffsetYPx) {
+        derivedStateOf {
+            val w = barDrawSize.width
+            val h = barDrawSize.height
+            if (w <= 0 || h <= 0) null
+            else createStaticCapsuleShadowBitmap(w, h, barShadowRadiusPx, barShadowOffsetYPx, barShadowMargin.toInt())
+        }
+    }
+    val barShadowDrawModifier = remember(barShadowImage, barShadowMargin) {
+        Modifier.drawBehind {
+            barShadowImage?.let { img ->
+                drawImage(img, topLeft = Offset(-barShadowMargin, -barShadowMargin))
+            }
+        }
+    }
     Row(
         Modifier
+            .onSizeChanged { barDrawSize = it }
+            .then(barShadowDrawModifier)
             .graphicsLayer(panelTranslation)
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = capsuleShape,
+                shadow = { null },
                 effects = mainEffects,
+                highlight = mainHighlight,
                 layerBlock = mainLayerBlock,
                 onDrawSurface = containerSurface
+            )
+            .then(
+                when {
+                    previewLight && rimHighlight -> Modifier.fitGlassEdgeHighlight(
+                        Capsule(), alpha = 0.95f, light = true, lightShadowAlpha = 0.15f
+                    )
+                    !isLightTheme && rimHighlight -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.30f)
+                    else -> Modifier
+                }
             )
             .then(interactiveHighlight.modifier)
             .height(72.dp)
@@ -652,3 +704,33 @@ private fun OpaqueBottomBar(
 
 
 
+
+
+/**
+ * 用软件 Canvas 一次性预渲染底栏胶囊外阴影（24dp 半径、下移 1/6、黑色 α0.1，中心透明抠掉），
+ * 替代 backdrop 库默认 ShadowNode（每帧在嵌套 RenderNode 里做 BlurMaskFilter + BlendMode.Clear 重录，
+ * 真机上按压/切路由瞬间会出现 1 帧阴影与玻璃模糊跳变）。预渲染位图每帧只 drawImage，完全静止不闪。
+ */
+private fun createStaticCapsuleShadowBitmap(
+    w: Int,
+    h: Int,
+    radiusPx: Float,
+    offsetYPx: Float,
+    marginPx: Int
+): androidx.compose.ui.graphics.ImageBitmap {
+    val bw = w + marginPx * 2
+    val bh = h + marginPx * 2 + kotlin.math.ceil(offsetYPx).toInt() + 4
+    val bmp = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    val m = marginPx.toFloat()
+    val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(15, 0, 0, 0) // 匹配原默认阴影在真机上的视觉浓度
+        maskFilter = android.graphics.BlurMaskFilter(radiusPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+    }
+    canvas.drawRoundRect(m, m + offsetYPx, m + w, m + offsetYPx + h, h / 2f, h / 2f, shadowPaint)
+    val clearPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+    }
+    canvas.drawRoundRect(m, m, m + w, m + h, h / 2f, h / 2f, clearPaint)
+    return bmp.asImageBitmap()
+}

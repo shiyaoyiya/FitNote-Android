@@ -1,7 +1,6 @@
 package com.fitnote.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -9,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
@@ -28,10 +26,9 @@ fun ScreenTitle(title: String? = null, subtitle: String? = null, action: (@Compo
 }
 
 /**
- * Lightweight glass card for page content: translucent gradient fill with a bright top rim
- * and soft drop shadow. It deliberately does not sample the backdrop per card — real-time
- * refraction is reserved for fixed foreground layers (tab bar, sheets) so scrolling stays smooth.
- * Under system reduce-transparency / high-contrast it falls back to an opaque surface.
+ * Flat solid card for page content: opaque fill (light #FFFFFF / dark #1C1C1C) with a soft drop
+ * shadow, no gradient and no highlight rim. Cards are attached to the page and scroll with it,
+ * so the decorative glass look was dropped; real glass is reserved for floating layers/controls.
  */
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -40,16 +37,7 @@ fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val opaque = effects.useOpaqueFallback
-    val fillBrush: Brush = when {
-        opaque -> Brush.verticalGradient(listOf(colors.surface.copy(alpha = .97f), colors.surface.copy(alpha = .97f)))
-        dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .115f), Color.White.copy(alpha = .05f)))
-        else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .74f), Color.White.copy(alpha = .46f)))
-    }
-    val rimBrush: Brush = when {
-        opaque -> Brush.verticalGradient(listOf(colors.outlineVariant.copy(alpha = .6f), colors.outlineVariant.copy(alpha = .35f)))
-        dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .30f), Color.White.copy(alpha = .05f)))
-        else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .95f), Color.White.copy(alpha = .28f)))
-    }
+    val fill: Color = if (dark) Color(0xFF222225) else Color.White
     val shadowAlpha = if (dark) .38f else .10f
     Column(
         modifier
@@ -60,8 +48,7 @@ fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
                 ambientColor = Color.Black.copy(alpha = shadowAlpha),
                 spotColor = Color.Black.copy(alpha = shadowAlpha)
             )
-            .background(fillBrush, shape)
-            .border(1.dp, rimBrush, shape)
+            .background(fill, shape)
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content

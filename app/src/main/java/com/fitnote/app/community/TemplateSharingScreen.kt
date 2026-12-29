@@ -60,19 +60,33 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.ui.TEMPLATE_COLORS
 import com.fitnote.app.ui.colorFromHex
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassInputField
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSearchField
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.PrivateShareSheet
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.chromeHeight
-import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.fitFlatCardSurface
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -366,10 +380,8 @@ fun TemplateSharingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LiquidGlassButton(
-                        text = "返回",
+                    GlassBackButton(
                         onClick = onBack,
-                        compact = true,
                         modifier = Modifier.testTag("sharing-back")
                     )
                     Column(Modifier.weight(1f)) {
@@ -472,13 +484,10 @@ private fun SignInRequired(onLogin: () -> Unit) {
             .fillMaxWidth()
             .padding(18.dp)
             .testTag("sharing-login-prompt")
-            .fitLiquidGlassSurface(
+            .fitFlatCardSurface(
                 shape = RoundedCornerShape(24.dp),
-                blurRadius = 6.dp,
-                refractionHeight = 20.dp,
-                refractionAmount = 34.dp,
-                shadowRadius = 14.dp,
-                shadowOffsetY = 4.dp
+                shadowElevation = 14.dp,
+                shadowAlpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.32f else 0.12f
             )
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -508,13 +517,7 @@ private fun SharingMessage(message: String, isError: Boolean, onDismiss: () -> U
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
             .testTag("sharing-message")
-            .fitLiquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
-                blurRadius = 4.dp,
-                refractionHeight = 16.dp,
-                refractionAmount = 26.dp,
-                surfaceColor = tint.copy(alpha = 0.55f)
-            )
+            .background(tint, RoundedCornerShape(18.dp))
             .padding(start = 14.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -541,13 +544,10 @@ private fun LocalTemplateShareCard(
         Modifier
             .fillMaxWidth()
             .testTag("sharing-local-template-${template.id}")
-            .fitLiquidGlassSurface(
+            .fitFlatCardSurface(
                 shape = RoundedCornerShape(24.dp),
-                blurRadius = 6.dp,
-                refractionHeight = 20.dp,
-                refractionAmount = 34.dp,
-                shadowRadius = 14.dp,
-                shadowOffsetY = 4.dp
+                shadowElevation = 14.dp,
+                shadowAlpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.32f else 0.12f
             )
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -600,14 +600,10 @@ private fun SharedTemplateCard(
         Modifier
             .fillMaxWidth()
             .testTag("sharing-record-${record.id}")
-            .fitLiquidGlassSurface(
+            .fitFlatCardSurface(
                 shape = RoundedCornerShape(24.dp),
-                blurRadius = 6.dp,
-                refractionHeight = 20.dp,
-                refractionAmount = 34.dp,
-                depthEffect = true,
-                shadowRadius = 14.dp,
-                shadowOffsetY = 4.dp
+                shadowElevation = 14.dp,
+                shadowAlpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.32f else 0.12f
             )
             .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -663,14 +659,7 @@ private fun SharedTemplateCard(
                     Modifier
                         .fillMaxWidth()
                         .testTag("sharing-reason-${record.id}")
-                        .fitLiquidGlassSurface(
-                            shape = RoundedCornerShape(14.dp),
-                            blurRadius = 3.dp,
-                            refractionHeight = 12.dp,
-                            refractionAmount = 20.dp,
-                            shadowEnabled = false,
-                            surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.58f)
-                        )
+                        .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(14.dp))
                         .padding(10.dp)
                 ) {
                     Text(
@@ -868,14 +857,7 @@ private fun ShareFormDialog(
                         Modifier
                             .fillMaxWidth()
                             .testTag("sharing-form-error")
-                            .fitLiquidGlassSurface(
-                                shape = RoundedCornerShape(14.dp),
-                                blurRadius = 3.dp,
-                                refractionHeight = 12.dp,
-                                refractionAmount = 20.dp,
-                                shadowEnabled = false,
-                                surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.58f)
-                            )
+                            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(14.dp))
                             .padding(10.dp)
                     ) {
                         Text(
@@ -981,13 +963,7 @@ private fun InlineProblem(
         Modifier
             .fillMaxWidth()
             .testTag(tag)
-            .fitLiquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
-                blurRadius = 4.dp,
-                refractionHeight = 16.dp,
-                refractionAmount = 26.dp,
-                surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-            )
+            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

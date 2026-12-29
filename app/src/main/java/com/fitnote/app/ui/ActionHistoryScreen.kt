@@ -20,15 +20,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import com.fitnote.app.ui.components.FitCheckbox
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -79,6 +81,7 @@ import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
@@ -122,12 +125,20 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
         selectedDates = if (date in selectedDates) selectedDates - date else selectedDates + date
     }
 
-    Column(Modifier.fillMaxSize()) {
+    com.fitnote.app.ui.components.ContainerTransformPage(
+        sourceKey = remember(actionId) { "action-history/$actionId" },
+        onPopBack = onBack,
+        modifier = Modifier.fillMaxSize()
+    ) {
+    // 必须在 content 内部读取容器返回入口，否则拿到 null 会直接出栈跳过收回动画。
+    val containerBack = com.fitnote.app.ui.components.LocalContainerTransformBack.current
+    val requestBack: () -> Unit = { (containerBack ?: onBack)() }
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack) { Text("返回") }
+            GlassBackButton(onClick = requestBack, modifier = Modifier.testTag("action-history-back"))
             Column(
                 Modifier
                     .weight(1f)
@@ -298,6 +309,7 @@ fun ActionHistoryScreen(actionId: String, onBack: () -> Unit) {
             }
         }
     }
+    }
 }
 
 /**
@@ -355,7 +367,7 @@ private fun ActionHistoryRow(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (selecting) {
-                Checkbox(
+                FitCheckbox(
                     checked = selected,
                     onCheckedChange = onCheckedChange,
                     modifier = Modifier.testTag("history-check-${session.date}")
@@ -491,10 +503,11 @@ private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHist
         if (!collapsed) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 availableModes.forEach { item ->
-                    FilterChip(
+                    LiquidGlassFilterChip(
                         selected = mode == item,
                         onClick = { mode = item },
-                        label = { Text(item.label) },
+                        label = item.label,
+                        role = Role.RadioButton,
                         modifier = Modifier.testTag(
                             when (item) {
                                 ActionHistoryTrendMode.VOLUME -> "history-mode-volume"
@@ -508,10 +521,11 @@ private fun ActionHistoryTrendPanel(actionName: String, history: List<ActionHist
             }
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 ActionHistoryRange.entries.forEach { item ->
-                    FilterChip(
+                    LiquidGlassFilterChip(
                         selected = range == item,
                         onClick = { range = item },
-                        label = { Text(item.label) },
+                        label = item.label,
+                        role = Role.RadioButton,
                         modifier = Modifier.testTag("history-range-${item.months}")
                     )
                 }

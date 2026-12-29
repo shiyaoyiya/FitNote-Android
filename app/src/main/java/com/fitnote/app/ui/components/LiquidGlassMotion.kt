@@ -143,6 +143,8 @@ internal class InteractiveHighlight(
     private var startPosition = Offset.Zero
     val pressProgress: Float get() = pressProgressAnimation.value
     val offset: Offset get() = positionAnimation.value - startPosition
+    /** 当前手指在控件内的位置（松手后回到起始点），供按钮跟手吸附/拉伸用。 */
+    val finger: Offset get() = positionAnimation.value
 
     private val shader =
         if (isRuntimeShaderSupported()) {

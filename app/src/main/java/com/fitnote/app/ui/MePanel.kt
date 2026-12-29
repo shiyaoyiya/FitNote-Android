@@ -39,10 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -60,8 +64,12 @@ import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.backup.AutoBackupState
 import com.fitnote.app.domain.ThemeSettings
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.ContainerSourceShape
+import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.LocalGlassDialogStatic
+import com.fitnote.app.ui.components.containerSource
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.rememberContainerSource
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
 import com.fitnote.app.ui.theme.onTapOrigin
@@ -77,13 +85,16 @@ private val MeRedDotColor = Color(0xFFFF3B30)
 fun MeHeaderButton(
     accountState: AccountUiState,
     hasRedDot: Boolean,
-    onClick: () -> Unit,
+    onClick: (Rect) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val authenticated = accountState.session as? AccountSessionState.Authenticated
     val colors = MaterialTheme.colorScheme
+    // 每次点击现取「当前这个头像按钮」自己的窗口坐标：页面转场/其他页面的头不会覆盖这里，
+    // 保证更多菜单的 V1 液滴始终从被点到的那个右上角头像吐出来。
+    var buttonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // 外层不做圆形裁切，只有内层玻璃圆钮 clip 到圆；小红点挂在外层右上角，避免外沿被圆裁掉。
-    Box(modifier.size(44.dp)) {
+    Box(modifier.size(44.dp).onGloballyPositioned { buttonCoords = it }) {
         Box(
             Modifier
                 .matchParentSize()
@@ -102,7 +113,9 @@ fun MeHeaderButton(
                     if (authenticated != null) Modifier.border(1.2.dp, colors.primary.copy(alpha = .55f), CircleShape)
                     else Modifier
                 )
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(role = Role.Button, onClick = {
+                    onClick(buttonCoords?.boundsInWindow() ?: Rect.Zero)
+                })
                 .testTag("header-me")
                 .semantics { contentDescription = "我的" },
             contentAlignment = Alignment.Center
@@ -151,10 +164,13 @@ fun MePanelDialog(
     settings: ThemeSettings,
     autoBackupState: AutoBackupState,
     notificationUnreadCount: Long,
+    sourceBounds: Rect,
+    highlightedKey: String? = null,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     onDismiss: () -> Unit,
     onNavigate: (String) -> Unit,
     onUpdateSettings: ((ThemeSettings) -> ThemeSettings) -> Unit,
-    onOpenAutoBackup: () -> Unit,
+    onOpenAutoBackup: (Rect) -> Unit,
     onCheckUpdate: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -162,13 +178,25 @@ fun MePanelDialog(
     val context = LocalContext.current
     val themeSwitcher = LocalThemeModeSwitcher.current
     var themeRowTapOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var autoBackupRowBounds by remember { mutableStateOf(Rect.Zero) }
     val sheetOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val accountSource = rememberContainerSource("account", ContainerSourceShape.Rounded(20.dp), colors.surface)
     // 合并四入口后条目变多，上限仍比内容矮一些，超出部分在弹窗内滚动。
-    GlassDialog(visible = true, onDismissRequest = onDismiss, maxHeightReduction = 300.dp) {
+    GlassMorphDialog(
+        visible = true,
+        sourceBounds = sourceBounds,
+        onDismissRequest = onDismiss,
+        maxWidth = 560.dp,
+        maxHeightReduction = 300.dp,
+        verticalMargin = 24.dp,
+        contentPadding = 0.dp,
+        panelCornerRadius = 30.dp,
+        adaptiveMotion = true
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState(), overscrollEffect = sheetOverscrollEffect)
+                .verticalScroll(scrollState, overscrollEffect = sheetOverscrollEffect)
                 .padding(vertical = 10.dp)
                 .testTag("calendar-more-menu-sheet")
         ) {
@@ -186,16 +214,22 @@ fun MePanelDialog(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
+                    .containerSource(accountSource)
                     .fitLiquidGlassSurface(
                         shape = accountShape,
                         blurRadius = 3.dp,
                         refractionHeight = 14.dp,
                         refractionAmount = 22.dp,
-                        surfaceColor = colors.primary.copy(alpha = 0.08f),
+                        surfaceColor = colors.primary.copy(
+                            alpha = if (highlightedKey == "account") 0.22f else 0.08f
+                        ),
                         shadowEnabled = false
                     )
                     .clip(accountShape)
-                    .clickable { onNavigate("account") }
+                    .clickable {
+                        accountSource.record()
+                        onNavigate("account")
+                    }
                     .padding(horizontal = 14.dp, vertical = 15.dp)
                     .testTag("menu-account-card"),
                 verticalAlignment = Alignment.CenterVertically
@@ -238,35 +272,66 @@ fun MePanelDialog(
                 "我的通知",
                 if (notificationUnreadCount > 0) "未读 $notificationUnreadCount 条" else "驳回 / 下架",
                 highlightTrailing = notificationUnreadCount > 0,
-                testTag = "menu-row-notifications"
+                testTag = "menu-row-notifications",
+                containerKey = "notifications",
+                highlighted = highlightedKey == "notifications"
             ) { onNavigate("notifications") }
             MoreMenuRow(
                 R.drawable.ic_feedback,
                 "反馈与建议",
                 "提交 Issue",
-                testTag = "menu-row-feedback"
+                testTag = "menu-row-feedback",
+                containerKey = "feedback",
+                highlighted = highlightedKey == "feedback"
             ) { onNavigate("feedback") }
 
             MenuSectionLabel("身体数据")
-            MoreMenuRow(R.drawable.ic_scale, "身体数据", "体重 / TDEE 记录") { onNavigate("profile-body") }
+            MoreMenuRow(
+                R.drawable.ic_scale,
+                "身体数据",
+                "体重 / TDEE 记录",
+                containerKey = "profile-body",
+                highlighted = highlightedKey == "profile-body"
+            ) { onNavigate("profile-body") }
 
             MenuSectionLabel("训练与计划")
             MoreMenuRow(
                 R.drawable.ic_reminder,
                 "每日训练提醒",
                 "按分化计划提醒",
-                testTag = "menu-row-reminders"
+                testTag = "menu-row-reminders",
+                containerKey = "reminders",
+                highlighted = highlightedKey == "reminders"
             ) { onNavigate("reminders") }
-            MoreMenuRow(R.drawable.ic_calendar, "分化计划", "按天数 / 按周安排") { onNavigate("profile-plan") }
-            MoreMenuRow(R.drawable.ic_tune, "训练偏好与设置", "休息 · 提示音 · 单侧动作") { onNavigate("profile-settings") }
-            MoreMenuRow(R.drawable.ic_timer, "悬浮窗倒计时", "后台继续显示") { onNavigate("profile-rest-overlay") }
+            MoreMenuRow(
+                R.drawable.ic_calendar,
+                "分化计划",
+                "按天数 / 按周安排",
+                containerKey = "profile-plan",
+                highlighted = highlightedKey == "profile-plan"
+            ) { onNavigate("profile-plan") }
+            MoreMenuRow(
+                R.drawable.ic_tune,
+                "训练偏好与设置",
+                "休息 · 提示音 · 记录方式",
+                containerKey = "profile-settings",
+                highlighted = highlightedKey == "profile-settings"
+            ) { onNavigate("profile-settings") }
+            MoreMenuRow(
+                R.drawable.ic_timer,
+                "悬浮窗倒计时",
+                "后台继续显示",
+                containerKey = "profile-rest-overlay",
+                highlighted = highlightedKey == "profile-rest-overlay"
+            ) { onNavigate("profile-rest-overlay") }
 
             MenuSectionLabel("数据与备份")
             MoreMenuRow(
                 R.drawable.ic_tab_backup,
                 "自动备份",
-                autoBackupMoreTrailing(autoBackupState)
-            ) { onOpenAutoBackup() }
+                autoBackupMoreTrailing(autoBackupState),
+                onBounds = { autoBackupRowBounds = it }
+            ) { onOpenAutoBackup(autoBackupRowBounds) }
 
             MenuSectionLabel("显示与偏好")
             ThemeModeMenuRow(
@@ -295,7 +360,50 @@ fun MePanelDialog(
                     )
                 }
             }
-            MoreMenuRow(R.drawable.ic_book, "阅读说明 / 新手指引", null) { onNavigate("guide") }
+            MoreMenuRow(
+                R.drawable.ic_book,
+                "阅读说明 / 新手指引",
+                null,
+                containerKey = "guide",
+                highlighted = highlightedKey == "guide"
+            ) { onNavigate("guide") }
+
+            // 仅调试包（.debug）显示：给调试包测试组件用，正式包不出现入口。
+            if (!com.fitnote.app.update.UpdateCenter.isReleaseBuild(context)) {
+                MenuSectionLabel("调试")
+                MoreMenuRow(
+                    R.drawable.ic_sparkle,
+                    "组件调试",
+                    "下拉菜单对照",
+                    testTag = "menu-row-component-lab",
+                    containerKey = "component-lab",
+                    highlighted = highlightedKey == "component-lab"
+                ) { onNavigate("component-lab") }
+                MoreMenuRow(
+                    R.drawable.ic_tune,
+                    "UI 调试",
+                    "视觉层级方案 Demo",
+                    testTag = "menu-row-ui-hierarchy-lab",
+                    containerKey = "ui-hierarchy-lab",
+                    highlighted = highlightedKey == "ui-hierarchy-lab"
+                ) { onNavigate("ui-hierarchy-lab") }
+                MoreMenuRow(
+                    R.drawable.ic_moon,
+                    "深色可读性",
+                    "深色模式对照 Demo",
+                    testTag = "menu-row-dark-readability-lab",
+                    containerKey = "dark-readability-lab",
+                    highlighted = highlightedKey == "dark-readability-lab"
+                ) { onNavigate("dark-readability-lab") }
+                MoreMenuRow(
+                    R.drawable.ic_sparkle,
+                    "浅色高光",
+                    "浅色模式高光对照 Demo",
+                    testTag = "menu-row-light-highlight-lab",
+                    containerKey = "light-highlight-lab",
+                    highlighted = highlightedKey == "light-highlight-lab"
+                ) { onNavigate("light-highlight-lab") }
+            }
 
             HorizontalDivider(
                 Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -421,16 +529,32 @@ private fun MoreMenuRow(
     trailing: String?,
     highlightTrailing: Boolean = false,
     testTag: String? = null,
+    containerKey: String? = null,
+    highlighted: Boolean = false,
+    onBounds: (Rect) -> Unit = {},
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val source = if (containerKey != null) {
+        rememberContainerSource(containerKey, ContainerSourceShape.Rounded(14.dp), colors.surface)
+    } else {
+        null
+    }
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .then(if (source != null) Modifier.containerSource(source) else Modifier)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (highlighted) colors.primary.copy(alpha = 0.22f) else Color.Transparent)
+            .onGloballyPositioned { onBounds(it.boundsInWindow()) }
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .clickable(onClick = onClick)
+            .clickable {
+                source?.record()
+                onClick()
+            }
             // 每行上下各收 2dp（10 行共 40dp），让弹窗真正变矮，而不是被行高撑满。
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(

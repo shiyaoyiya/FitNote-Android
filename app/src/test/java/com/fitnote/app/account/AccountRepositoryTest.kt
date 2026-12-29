@@ -212,4 +212,69 @@ class AccountRepositoryTest {
         val signedOut = repository.state.value.session as SessionState.SignedOut
         assertTrue(signedOut.reason!!.contains("新会话也已被服务器拒绝"))
     }
+
+    @Test
+    fun foregroundRefreshRenewsNearExpiryAndSurvivesTransientFailures() = runBlocking {
+        var now = 10_000L
+        val api = FakeApi().apply {
+            authResult = ApiResult.Success(session("old", expiresAt = 100_000))
+            refreshResult = ApiResult.Success("renewed" to 300_000)
+        }
+        val sessions = MemorySessions()
+        val repository = AccountRepository(api, MemorySettings(), sessions, clock = { now })
+
+        repository.login("tester", "secret1")
+        // 离过期还早：不触发刷新。
+        now = 20_000
+        repository.ensureSessionFresh()
+        assertEquals("old", sessions.session!!.accessToken)
+
+        // 距过期不足提前量：自动续期，保持登录态。
+        now = 95_000
+        repository.ensureSessionFresh()
+        assertTrue(repository.state.value.session is SessionState.Authenticated)
+        assertEquals("renewed", sessions.session!!.accessToken)
+        assertEquals(300_000, sessions.session!!.expiresAtMillis)
+
+        // 再次临期但遇到断网：保留登录态和凭据，不清会话。
+        now = 290_000
+        api.refreshResult = ApiResult.Failure(ApiFailureKind.NETWORK, "断网")
+        repository.ensureSessionFresh()
+        assertTrue(repository.state.value.session is SessionState.Authenticated)
+        assertEquals("renewed", sessions.session!!.accessToken)
+
+        // 只有服务端明确判定刷新令牌失效（401）才退出登录。
+        api.refreshResult = ApiResult.Failure(ApiFailureKind.UNAUTHORIZED, "REFRESH_GRACE_EXCEEDED", 401)
+        repository.ensureSessionFresh()
+        assertNull(sessions.session)
+        assertTrue(repository.state.value.session is SessionState.SignedOut)
+    }
+
+    @Test
+    fun cloudUnauthorizedRenewsSessionInsteadOfLoggingOutAndStaleRetriesDoNotClearIt() = runBlocking {
+        val api = FakeApi().apply {
+            authResult = ApiResult.Success(session("old-token", expiresAt = 100_000))
+            refreshResult = ApiResult.Success("fresh-token" to 500_000)
+        }
+        val sessions = MemorySessions()
+        val repository = AccountRepository(api, MemorySettings(), sessions, clock = { 10_000 })
+
+        repository.login("tester", "secret1")
+        val oldSession = (repository.state.value.session as SessionState.Authenticated).session
+        assertTrue(repository.revalidateSession(oldSession, "云端请求发现会话已失效"))
+        val freshSession = (repository.state.value.session as SessionState.Authenticated).session
+        assertEquals("fresh-token", freshSession.accessToken)
+        assertEquals("fresh-token", sessions.session!!.accessToken)
+
+        // 使用旧令牌的迟到 401 不会清掉已经续期的新会话。
+        assertTrue(repository.revalidateSession(oldSession, "旧请求失效"))
+        assertEquals("fresh-token", sessions.session!!.accessToken)
+        assertTrue(repository.state.value.session is SessionState.Authenticated)
+
+        // 续期本身也被服务端拒绝才真正退出登录。
+        api.refreshResult = ApiResult.Failure(ApiFailureKind.UNAUTHORIZED, "已失效", 401)
+        assertTrue(!repository.revalidateSession(freshSession, "会话已失效，请重新登录"))
+        assertNull(sessions.session)
+        assertTrue(repository.state.value.session is SessionState.SignedOut)
+    }
 }

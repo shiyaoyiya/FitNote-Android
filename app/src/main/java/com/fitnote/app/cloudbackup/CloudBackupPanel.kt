@@ -1,6 +1,7 @@
 package com.fitnote.app.cloudbackup
 
 import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.flatCardColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -212,7 +213,7 @@ private fun CloudBackupRecordCard(
 ) {
     var showDetails by rememberSaveable(record.id) { mutableStateOf(false) }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        color = flatCardColor(),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
             .semantics(mergeDescendants = true) {}

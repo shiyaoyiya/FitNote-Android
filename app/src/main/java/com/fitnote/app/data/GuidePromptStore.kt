@@ -13,7 +13,15 @@ class GuidePromptStore(context: Context) {
         prefs.edit().putBoolean(KEY_DISMISSED_FOREVER, value).apply()
     }
 
+    /** 首页三步分步引导是否已经展示过（只展示一次，不随备份导出）。 */
+    fun isHomeTourSeen(): Boolean = prefs.getBoolean(KEY_HOME_TOUR_SEEN, false)
+
+    fun setHomeTourSeen(value: Boolean = true) {
+        prefs.edit().putBoolean(KEY_HOME_TOUR_SEEN, value).apply()
+    }
+
     private companion object {
         const val KEY_DISMISSED_FOREVER = "first_workout_guide_dismissed_forever"
+        const val KEY_HOME_TOUR_SEEN = "home_guide_tour_seen"
     }
 }

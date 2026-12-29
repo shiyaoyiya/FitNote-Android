@@ -45,7 +45,7 @@ object Analytics {
             val list = byEntry[entry.id].orEmpty()
             val domain = Entry(entry.id, entry.actionId, runCatching { SetType.valueOf(entry.type) }.getOrElse { SetType.NORMAL }, false,
                 list.map { Stage(it.id, it.position, it.reps, it.weightKg) }, side = side, mode = mode)
-            val total = TrainingRules.entryTotal(domain, mode, action.isUnilateral)
+            val total = TrainingRules.entryTotal(domain, mode, action.resolvedRecordMode().doublesWholeEntryVolume)
             Row(entry.date, entry.actionId, side, total, list.sumOf { it.reps.coerceAtLeast(0) })
         }.groupBy { it.date }.map { (date, items) ->
             val sets = items.groupBy { it.actionId }.values.sumOf { actionRows ->
@@ -74,7 +74,7 @@ object Analytics {
             val mode = TrainingRules.entryMode(entry.mode, action.bodyweightMode)
             val domain = Entry(entry.id, entry.actionId, SetType.NORMAL, false, byEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) },
                 side = TrainingRules.normalizeSide(entry.side), mode = mode)
-            val total = max(0.0, TrainingRules.entryTotal(domain, mode, action.isUnilateral))
+            val total = max(0.0, TrainingRules.entryTotal(domain, mode, action.resolvedRecordMode().doublesWholeEntryVolume))
             val parts = action.categories.split('|').map { it.trim() }.filter { it in partNames }.ifEmpty { listOf(action.categoryName).filter { it in partNames } }
             Triple(date, parts, total)
         }

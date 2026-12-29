@@ -25,7 +25,7 @@ class ActionLibraryPersistenceTest {
         val name = "关系同步动作$suffix"
 
         vm.addOrUpdateAction(
-            null, name, "chest", "chest:upper_chest", false, BodyweightMode.EXTERNAL
+            null, name, "chest", "chest:upper_chest", com.fitnote.app.domain.ActionRecordMode.STANDARD, BodyweightMode.EXTERNAL
         )
         val created = await { db.dao().actions().firstOrNull { it.name == name } }
         assertEquals("chest", created.categories)
@@ -36,7 +36,7 @@ class ActionLibraryPersistenceTest {
         )
 
         vm.addOrUpdateAction(
-            created.id, name, "arms", "", false, BodyweightMode.EXTERNAL, created.createdAt
+            created.id, name, "arms", "", com.fitnote.app.domain.ActionRecordMode.STANDARD, BodyweightMode.EXTERNAL, created.createdAt
         )
         awaitTrue {
             db.dao().actions().firstOrNull { it.id == created.id }?.categories == "arms" &&

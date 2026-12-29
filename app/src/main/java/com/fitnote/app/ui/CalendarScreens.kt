@@ -1,19 +1,29 @@
 package com.fitnote.app.ui
 
+import kotlin.math.abs
+import com.fitnote.app.ui.components.FitDarkPalette
 import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.ContainerSourceShape
+import com.fitnote.app.ui.components.containerSource
+import com.fitnote.app.ui.components.rememberContainerSource
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.domain.ThemeSettings
+import com.fitnote.app.ui.components.rememberFitHaptics
 import com.fitnote.app.ui.components.RollingNumberText
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
+import com.fitnote.app.ui.components.GlassBubbleDialog
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.LocalGlassBubbleDialog
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LiquidGlassGlyphButton
 import com.fitnote.app.ui.components.LiquidGlassIconButton
+import ui.feice.mochi.navigation.mochiGuideAnchor
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalWorkoutShare
@@ -53,8 +63,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
@@ -126,7 +138,6 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
-import kotlin.math.abs
 import kotlinx.coroutines.flow.collect
 
 fun stateLabel(state: SessionState): String = when (state) {
@@ -178,6 +189,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
     val initialMonth = remember { YearMonth.from(todayDate) }
     val pagerState = rememberPagerState(initialPage = monthIndexOf(initialMonth), pageCount = { CALENDAR_PAGE_COUNT })
     val scope = rememberCoroutineScope()
+    val fitHaptics = rememberFitHaptics()
     val backStackEntry by nav.currentBackStackEntryAsState()
     val targetMonthFlow = backStackEntry?.savedStateHandle?.getStateFlow<String?>(CALENDAR_TARGET_MONTH_KEY, null)
     val targetMonth = targetMonthFlow?.collectAsStateWithLifecycle()?.value
@@ -193,9 +205,20 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
     var pickerDate by remember { mutableStateOf<String?>(null) }
     var showQuickWeight by remember { mutableStateOf(false) }
     var showAddAnniversary by remember { mutableStateOf(false) }
+    // V2 弹窗起点：右上角圆形加号按钮（或空态「点击添加纪念日」卡片）。
+    var addAnniversaryAnchor by remember { mutableStateOf(Rect.Zero) }
+    var addAnniversaryAnchorHole by remember { mutableStateOf(true) }
+    var addAnniversaryButtonBounds by remember { mutableStateOf(Rect.Zero) }
+    var emptyAnniversaryPanelBounds by remember { mutableStateOf(Rect.Zero) }
+    val anniversaryBubbleHost = LocalGlassBubbleDialog.current
+    // 只有从加号按钮发起时才在 V2 飞行期间隐藏原按钮（原位留透明点击区）；从空态卡片发起不隐藏按钮。
+    var addAnniversaryFromButton by remember { mutableStateOf(true) }
+    val addButtonHidden = addAnniversaryFromButton &&
+        (showAddAnniversary || (anniversaryBubbleHost?.isActive == true && !anniversaryBubbleHost.landed))
     var editingAnniversary by remember {
         mutableStateOf<com.fitnote.app.data.AnniversaryEntity?>(null)
     }
+    var editingAnniversaryAnchor by remember { mutableStateOf(Rect.Zero) }
     var pendingDeleteAnniversary by remember {
         mutableStateOf<com.fitnote.app.data.AnniversaryEntity?>(null)
     }
@@ -248,10 +271,8 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
     val openWorkout = { date: String -> nav.navigate("workout/$date") }
     // —— 日历→训练页共享元素转场：记下来源文字（位置/字号/颜色）后照常导航；没有来源时退回普通进入。 ——
     val workoutShare = LocalWorkoutShare.current
-    val motionEnabled = com.fitnote.app.ui.components.LocalMotionEnabled.current
-    val openWorkoutWithFlight: (String, ShareSource, ShareReturnTarget, ShareOrigin) -> Unit = { date, source, returnTarget, origin ->
-        // 系统关闭动画时直接落终态：不建立会话、不做飞行/错峰，按原路径进入。
-        if (motionEnabled) workoutShare?.beginLaunch(date, source.text, source, returnTarget, origin)
+    val openWorkoutWithFlight: (String, ShareSource, ShareReturnTarget, ShareOrigin) -> Unit = { date, _, _, _ ->
+        // 日历→训练页已统一接入容器变换：起飞画面由被点击元素的 ContainerSource 承担，不再走旧的飞行文字会话。
         nav.navigate("workout/$date")
     }
     // 日历格模板名小字的当前屏幕位置（布局阶段写入，点击时读取；不参与界面观察，不需要快照状态）。
@@ -266,16 +287,17 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                 TemplatePickerSheetContent(
                     templates = templates.filter { it.deletedAt == null }.sortedBy { it.position },
                     templateActions = vm.templateActions.collectAsStateWithLifecycle().value,
+                    workoutDate = date,
                     onPick = { template ->
                         vm.applyTemplate(date, template.id)
                         pickerDate = null
-                        sheetHost.hide()
+                        sheetHost.hideImmediately()
                         openWorkout(date)
                     },
                     onPickWithSource = { template, source ->
                         vm.applyTemplate(date, template.id)
                         pickerDate = null
-                        sheetHost.hide()
+                        sheetHost.hideImmediately()
                         // Sheet 选完后 Sheet 会收起：返回时改飞到日历里显示出的模板名（今天落胶囊，其他日期落日期格小字）。
                         openWorkoutWithFlight(
                             date,
@@ -345,6 +367,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("calendar-month-pager")
+                .mochiGuideAnchor("guide-calendar")
                 .height(64.dp * rows + 8.dp * (rows - 1) + 8.dp)
         ) { page ->
             val pageMonth = monthAt(page)
@@ -401,33 +424,50 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val planSource = rememberContainerSource(
+                        "profile-plan",
+                        ContainerSourceShape.Rounded(29.dp),
+                        MaterialTheme.colorScheme.background
+                    )
+                    val todayWorkoutSource = rememberContainerSource(
+                        "workout/$today",
+                        ContainerSourceShape.Rounded(29.dp),
+                        MaterialTheme.colorScheme.background
+                    )
                     TodayTrainingButton(
-                        modifier = Modifier.weight(1f).testTag("today-training-button"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .containerSource(planSource)
+                            .containerSource(todayWorkoutSource)
+                            .testTag("today-training-button")
+                            .mochiGuideAnchor("guide-today"),
                         state = todayResolution.state,
                         templateName = todaySnapshot?.name,
                         planTemplateName = todayPlanTraining?.templateName,
                         planIsRest = todayPlanRest,
                         volumeKg = todayVolume,
                         isRest = todayDay?.isRestDay == true,
-                        onClick = { source ->
+                        onClick = { _ ->
                             val hasRecords = entries.any { it.date == today && !it.isPlaceholder }
                             if (todayDay?.isRestDay == true) {
                                 // 休息日不进入训练。
                             } else if (todaySnapshot != null || hasRecords) {
-                                if (todaySnapshot != null && source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE, ShareOrigin.TODAY_PILL)
-                                else openWorkout(today)
+                                todayWorkoutSource.record()
+                                openWorkout(today)
                             } else if (todayPlanTraining != null) {
                                 // 已绑定分化计划：直接按计划模板开练，不再让用户手动选一次。
                                 val planTemplateId = todayPlanTraining.templateId
                                 scope.launch {
                                     vm.applyTemplate(today, planTemplateId).join()
-                                    if (source != null) openWorkoutWithFlight(today, source, ShareReturnTarget.SOURCE, ShareOrigin.TODAY_PILL) else openWorkout(today)
+                                    todayWorkoutSource.record()
+                                    openWorkout(today)
                                 }
                             } else {
                                 openTemplatePicker(today)
                             }
                         },
                         onLongClick = {
+                            planSource.record()
                             nav.navigate("profile-plan") { launchSingleTop = true }
                         }
                     )
@@ -462,7 +502,17 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
             // Anniversaries below the calendar
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (upcomingAnniversaries.isEmpty()) {
-                    Panel(Modifier.fillMaxWidth().clickable { showAddAnniversary = true }) {
+                    Panel(
+                        Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { emptyAnniversaryPanelBounds = it.boundsInWindow() }
+                            .clickable {
+                                addAnniversaryAnchor = emptyAnniversaryPanelBounds
+                                addAnniversaryFromButton = false
+                                addAnniversaryAnchorHole = false
+                                showAddAnniversary = true
+                            }
+                    ) {
                         Text("还没有纪念日", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("点击添加纪念日。", color = MaterialTheme.colorScheme.primary)
                     }
@@ -482,12 +532,17 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                             staggerIndex = index,
                             enterGate = anniversaryEnterGate
                         ) {
+                            var cardBounds by remember(a.id) { mutableStateOf(Rect.Zero) }
                             Panel(
                                 Modifier
                                     .fillMaxWidth()
+                                    .onGloballyPositioned { cardBounds = it.boundsInWindow() }
                                     .testTag("calendar-anniversary-${a.id}")
                                     .combinedClickable(
-                                        onClick = { editingAnniversary = a },
+                                        onClick = {
+                                            editingAnniversaryAnchor = cardBounds
+                                            editingAnniversary = if (editingAnniversary?.id == a.id) null else a
+                                        },
                                         onLongClick = { pendingDeleteAnniversary = a }
                                     )
                             ) {
@@ -531,29 +586,56 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val titleStyle = MaterialTheme.typography.displaySmall
+                    // 定稿层级（大标 + 中月）：FitNote 品牌名为主标（30sp Bold），
+                    // 月份降为 20sp Medium「2026年12月」。但它是年度总览入口，改用主题蓝 + 尾部 › 箭头，
+                    // 沿用「蓝色文字/按钮样式 = 可点」的既有语法；字号字重不变，仍不抢品牌主标题。
+                    // 行高由 displaySmall 的 42sp lineHeight 撑出，和右侧 42dp 玻璃圆钮同高，热区足够。
+                    val monthInk = MaterialTheme.colorScheme.primary
+                    val yearSource = rememberContainerSource(
+                        "year/${month.year}",
+                        ContainerSourceShape.Rounded(10.dp),
+                        colors.background
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .testTag("calendar-month-title")
+                            .containerSource(yearSource)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { nav.navigate("year/${month.year}") { launchSingleTop = true } }
+                            .clickable(onClickLabel = "查看年度总览") {
+                                fitHaptics.selection()
+                                yearSource.record()
+                                nav.navigate("year/${month.year}") { launchSingleTop = true }
+                            }
                     ) {
                         Row(modifier = Modifier.testTag("calendar-year-entry")) {
                             RollingNumberText(
                                 value = "${month.year}",
-                                style = titleStyle,
-                                fontWeight = FontWeight.Bold,
+                                style = titleStyle.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
+                                color = monthInk,
                             )
                         }
                         Text(
-                            "/",
-                            style = titleStyle,
-                            fontWeight = FontWeight.Bold,
+                            "年",
+                            style = titleStyle.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
+                            color = monthInk,
                         )
                         RollingNumberText(
-                            value = month.monthValue.toString().padStart(2, '0'),
-                            style = titleStyle,
-                            fontWeight = FontWeight.Bold,
+                            value = month.monthValue.toString(),
+                            style = titleStyle.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
+                            color = monthInk,
+                        )
+                        Text(
+                            "月",
+                            style = titleStyle.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
+                            color = monthInk,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            painter = painterResource(com.fitnote.app.R.drawable.ic_chevron_right),
+                            contentDescription = null,
+                            tint = monthInk,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Spacer(Modifier.weight(1f))
@@ -578,14 +660,47 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                         }
                     }
                     // 月份行右侧固定「添加纪念日」圆形玻璃按钮（加号图标），替代原头像位压住视觉重量。
-                    LiquidGlassIconButton(
-                        iconRes = com.fitnote.app.R.drawable.ic_add,
-                        contentDescription = "添加纪念日",
-                        onClick = { showAddAnniversary = true },
-                        modifier = Modifier.testTag("calendar-add-anniversary"),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        size = 42.dp
-                    )
+                    // 采用改版 V2「按钮变弹窗」：飞行期间按钮本体隐藏，原位留 42dp 透明点击区支持高频打断。
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .onGloballyPositioned { addAnniversaryButtonBounds = it.boundsInWindow() }
+                    ) {
+                        if (addButtonHidden) {
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .clickable(
+                                        interactionSource = null,
+                                        indication = null,
+                                        onClickLabel = "切换弹窗"
+                                    ) {
+                                        if (showAddAnniversary) {
+                                            showAddAnniversary = false
+                                        } else {
+                                            addAnniversaryAnchor = addAnniversaryButtonBounds
+                                            addAnniversaryFromButton = true
+                                            addAnniversaryAnchorHole = true
+                                            showAddAnniversary = true
+                                        }
+                                    }
+                            )
+                        } else {
+                            LiquidGlassIconButton(
+                                iconRes = com.fitnote.app.R.drawable.ic_add,
+                                contentDescription = "添加纪念日",
+                                onClick = {
+                                    addAnniversaryAnchor = addAnniversaryButtonBounds
+                                    addAnniversaryFromButton = true
+                                    addAnniversaryAnchorHole = true
+                                    showAddAnniversary = !showAddAnniversary
+                                },
+                                modifier = Modifier.testTag("calendar-add-anniversary"),
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                size = 42.dp
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -640,16 +755,37 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
         }
     }
     if (showAddAnniversary) {
-        GlassDialog(visible = true, onDismissRequest = { showAddAnniversary = false }) {
-            AddAnniversaryDialogContent(
-                vm = vm,
-                editing = null,
-                onDismiss = { showAddAnniversary = false }
-            )
-        }
+        GlassBubbleDialog(
+            visible = true,
+            sourceBounds = addAnniversaryAnchor,
+            onDismissRequest = { showAddAnniversary = false },
+            iconRes = if (addAnniversaryFromButton) com.fitnote.app.R.drawable.ic_add else null,
+            iconTint = MaterialTheme.colorScheme.primary,
+            maxWidth = 560.dp,
+            verticalMargin = 24.dp,
+            panelCornerRadius = 30.dp,
+            anchorCornerRadius = if (addAnniversaryFromButton) null else 24.dp,
+            anchorHole = addAnniversaryAnchorHole,
+            content = {
+                AddAnniversaryDialogContent(
+                    vm = vm,
+                    editing = null,
+                    onDismiss = { showAddAnniversary = false }
+                )
+            }
+        )
     }
     editingAnniversary?.let { editing ->
-        GlassDialog(visible = true, onDismissRequest = { editingAnniversary = null }) {
+        GlassMorphDialog(
+            visible = true,
+            sourceBounds = editingAnniversaryAnchor,
+            onDismissRequest = { editingAnniversary = null },
+            maxWidth = 560.dp,
+            verticalMargin = 24.dp,
+            contentPadding = 0.dp,
+            panelCornerRadius = 30.dp,
+            anchorCornerRadius = 24.dp
+        ) {
             AddAnniversaryDialogContent(
                 vm = vm,
                 editing = editing,
@@ -758,7 +894,7 @@ private fun TodayTrainingButton(
                 depthEffect = true,
                 chromaticAberration = accent != null,
                 tint = accent,
-                surfaceColor = if (dark) Color(0xFF121212).copy(alpha = 0.38f) else Color(0xFFFAFAFA).copy(alpha = 0.44f),
+                surfaceColor = if (dark) FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha) else Color(0xFFFAFAFA).copy(alpha = 0.44f),
                 shadowRadius = 14.dp,
                 shadowOffsetY = 4.dp,
                 fallbackColor = accent ?: colors.surfaceVariant
@@ -899,6 +1035,29 @@ private fun MonthWeekdayHeader() {
     }
 }
 
+/** 深色模式日历格纯色底：保留模板色相，亮度压到适合深色背景的档位、饱和度略提，避免半透明叠黑发灰发脏。 */
+private fun darkCalendarCellTone(template: Color): Color {
+    val r = template.red
+    val g = template.green
+    val b = template.blue
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val l = (max + min) / 2f
+    val d = max - min
+    val s = if (d == 0f) 0f else d / (1f - abs(2f * l - 1f)).coerceAtLeast(0.0001f)
+    val h = when {
+        d == 0f -> 0f
+        max == r -> 60f * (((g - b) / d) % 6f)
+        max == g -> 60f * (((b - r) / d) + 2f)
+        else -> 60f * (((r - g) / d) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+    return Color.hsl(
+        hue = h,
+        saturation = (s * 1.1f + 0.06f).coerceIn(0.30f, 0.60f),
+        lightness = 0.31f
+    )
+}
+
 @Composable
 private fun MonthGrid(
     month: YearMonth,
@@ -964,12 +1123,29 @@ private fun MonthGrid(
                         }
                         val hasFacts = fact != null || dateSnapshots.isNotEmpty()
                         val isToday = date == LocalDate.now()
+                        // 深色模式用不透明的深色调：保留模板色相，压低亮度并略提饱和度，
+                        // 避免半透明叠在纯黑底上把粉彩模板色压成发灰发脏的暗色；浅色模式保持原来的半透明叠色。
+                        val dayDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                        val cellFill = when {
+                            !hasFacts -> Color.Transparent
+                            dayDark -> darkCalendarCellTone(color)
+                            else -> color.copy(alpha = .50f)
+                        }
+                        val cellWorkoutSource = rememberContainerSource(
+                            "workout/$date",
+                            ContainerSourceShape.Rounded(15.dp),
+                            cellFill
+                        )
                         Surface(
                             Modifier.weight(1f).height(64.dp)
+                                .containerSource(cellWorkoutSource)
                                 .testTag("calendar-day-$date")
                                 .semantics { contentDescription = "$date $description" + if (isToday) " 今天" else "" }
                                 .combinedClickable(
-                                    onClick = { onPick(date.toString()) },
+                                    onClick = {
+                                        cellWorkoutSource.record()
+                                        onPick(date.toString())
+                                    },
                                     onLongClick = { onManage(date.toString()) }
                                 )
                                 .onGloballyPositioned { coords ->
@@ -984,7 +1160,7 @@ private fun MonthGrid(
                                     }
                                 },
                             shape = RoundedCornerShape(15.dp),
-                            color = if (hasFacts) color.copy(alpha = .50f) else Color.Transparent,
+                            color = cellFill,
                             tonalElevation = if (isToday) 4.dp else 0.dp,
                             border = if (isToday) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
                         ) {

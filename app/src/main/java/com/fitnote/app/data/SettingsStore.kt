@@ -56,7 +56,6 @@ class SettingsStore(private val context: Context) {
         val restChestBackLeg = intPreferencesKey("rest_chest_back_leg_seconds")
         val restShoulderArm = intPreferencesKey("rest_shoulder_arm_seconds")
         val restAbs = intPreferencesKey("rest_abs_seconds")
-        val sideRestEnabled = booleanPreferencesKey("side_rest_enabled")
         val sideRestSeconds = intPreferencesKey("side_rest_seconds")
         val timerSound = stringPreferencesKey("timer_sound")
     }
@@ -76,7 +75,6 @@ class SettingsStore(private val context: Context) {
         chestBackLegRestSeconds = p[Keys.restChestBackLeg] ?: 180,
         shoulderArmRestSeconds = p[Keys.restShoulderArm] ?: 120,
         absRestSeconds = p[Keys.restAbs] ?: 60,
-        sideRestEnabled = p[Keys.sideRestEnabled] ?: false,
         sideRestSeconds = (p[Keys.sideRestSeconds] ?: 60).coerceIn(15, 120),
         timerSound = p[Keys.timerSound] ?: com.fitnote.app.domain.TimerSound.CHIME.key
     )
@@ -99,7 +97,6 @@ class SettingsStore(private val context: Context) {
             p[Keys.restChestBackLeg] = next.chestBackLegRestSeconds.coerceIn(15, 600)
             p[Keys.restShoulderArm] = next.shoulderArmRestSeconds.coerceIn(15, 600)
             p[Keys.restAbs] = next.absRestSeconds.coerceIn(15, 600)
-            p[Keys.sideRestEnabled] = next.sideRestEnabled
             p[Keys.sideRestSeconds] = next.sideRestSeconds.coerceIn(15, 120)
             p[Keys.timerSound] = next.timerSound
         }

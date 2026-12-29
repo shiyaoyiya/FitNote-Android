@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
+import com.fitnote.app.ui.components.FitCheckbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -112,7 +112,7 @@ internal fun FirstWorkoutGuideDialogContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Checkbox(
+            FitCheckbox(
                 checked = dontShowAgain,
                 onCheckedChange = onDontShowAgainChange,
                 modifier = Modifier.testTag("first-workout-guide-never")

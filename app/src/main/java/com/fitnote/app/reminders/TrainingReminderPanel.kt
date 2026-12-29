@@ -6,27 +6,25 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.fitnote.app.ui.components.FitWheelPicker
+import com.fitnote.app.ui.components.FitWheelPickerGroup
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.rememberScrollState
@@ -34,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -51,7 +48,7 @@ fun TrainingReminderScreen(reminderVm: ReminderViewModel, vm: FitNoteViewModel, 
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        TextButton(onClick = onBack, modifier = Modifier.testTag("reminder-back")) { Text("返回") }
+        GlassBackButton(onClick = onBack, modifier = Modifier.testTag("reminder-back"))
         TrainingReminderPanel(reminderVm, vm)
     }
 }
@@ -71,14 +68,9 @@ fun TrainingReminderPanel(reminderVm: ReminderViewModel, vm: FitNoteViewModel) {
     val todayStatus = remember(plan, slots, templates, dayTemplates, days) {
         ReminderRules.todayStatus(planSnapshot, LocalDate.now())
     }
-    var hourText by remember { mutableStateOf(settings.hour.toString().padStart(2, '0')) }
-    var minuteText by remember { mutableStateOf(settings.minute.toString().padStart(2, '0')) }
-    var timeError by remember { mutableStateOf<String?>(null) }
+    val hours = remember { (0..23).map { it.toString().padStart(2, '0') } }
+    val minutes = remember { (0..59).map { it.toString().padStart(2, '0') } }
     LaunchedEffect(Unit) { reminderVm.refreshStatus() }
-    LaunchedEffect(settings.hour, settings.minute) {
-        hourText = settings.hour.toString().padStart(2, '0')
-        minuteText = settings.minute.toString().padStart(2, '0')
-    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) reminderVm.refreshStatus()
@@ -118,43 +110,36 @@ fun TrainingReminderPanel(reminderVm: ReminderViewModel, vm: FitNoteViewModel) {
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-                value = hourText,
-                onValueChange = { value ->
-                    if (value.length <= 2 && value.all(Char::isDigit)) hourText = value
-                },
+        Text(
+            "上下拖动滚轮调整提醒时间，停在哪一格就保存哪一格。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        FitWheelPickerGroup(
+            Modifier.fillMaxWidth().testTag("reminder-time-picker")
+        ) {
+            FitWheelPicker(
+                items = hours,
+                selectedIndex = settings.hour.coerceIn(0, 23),
+                onSelectedIndexChange = { hour -> reminderVm.setTime(hour, settings.minute) },
                 modifier = Modifier.weight(1f).testTag("reminder-hour"),
-                label = { Text("小时（0–23）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                cyclic = true,
+                alignment = Alignment.CenterHorizontally
             )
-            OutlinedTextField(
-                value = minuteText,
-                onValueChange = { value ->
-                    if (value.length <= 2 && value.all(Char::isDigit)) minuteText = value
-                },
+            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                Text("时", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            FitWheelPicker(
+                items = minutes,
+                selectedIndex = settings.minute.coerceIn(0, 59),
+                onSelectedIndexChange = { minute -> reminderVm.setTime(settings.hour, minute) },
                 modifier = Modifier.weight(1f).testTag("reminder-minute"),
-                label = { Text("分钟（0–59）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                cyclic = true,
+                alignment = Alignment.CenterHorizontally
             )
-        }
-        Button(
-            onClick = {
-                val hour = hourText.toIntOrNull()
-                val minute = minuteText.toIntOrNull()
-                if (hour == null || minute == null || !ReminderRules.isValidTime(hour, minute)) {
-                    timeError = "请输入 00:00 到 23:59 之间的有效时间"
-                } else {
-                    timeError = null
-                    reminderVm.setTime(hour, minute)
-                }
-            },
-            modifier = Modifier.testTag("reminder-save-time")
-        ) { Text("保存时间") }
-        timeError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("reminder-time-error"))
+            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                Text("分", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Text(
             "通知权限：${if (state.notificationPermissionGranted) "已允许" else "未授予"}",

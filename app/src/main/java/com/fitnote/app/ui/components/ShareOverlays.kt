@@ -74,7 +74,8 @@ fun ReportMenuButton(
                     modifier = if (menuTestTag != null) Modifier.testTag(menuTestTag) else Modifier,
                     shape = RoundedCornerShape(16.dp),
                     contentPadding = PaddingValues(4.dp),
-                    solidSurface = true
+                    solidSurface = true,
+                    floating = true
                 ) {
                     Row(
                         Modifier

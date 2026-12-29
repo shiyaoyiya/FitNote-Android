@@ -110,4 +110,13 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun invalidateCloudSession(expected: AccountSession, reason: String) {
         repository.invalidateSessionIfCurrent(expected, reason)
     }
+
+    /** 业务请求报 401 时先续期再决定是否退出登录，不再直接清掉本地会话。 */
+    suspend fun revalidateCloudSession(expected: AccountSession, reason: String): Boolean =
+        repository.revalidateSession(expected, reason)
+
+    /** 回到前台 / 进入账号页时检查并续期；冷启动待重新验证的会话也会自动重试恢复。 */
+    suspend fun ensureSessionFresh() {
+        repository.ensureSessionFresh()
+    }
 }

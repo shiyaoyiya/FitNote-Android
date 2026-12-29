@@ -4,6 +4,7 @@ import com.fitnote.app.data.AppDatabase
 import com.fitnote.app.data.EntryEntity
 import com.fitnote.app.data.StageEntity
 import com.fitnote.app.domain.BodyweightMode
+import com.fitnote.app.domain.resolvedRecordMode
 import java.time.LocalDate
 
 class TrainingCsvService(private val db: AppDatabase) {
@@ -75,7 +76,7 @@ class TrainingCsvService(private val db: AppDatabase) {
                                             .getOrDefault(BodyweightMode.EXTERNAL)
                                     }
                                     ?: BodyweightMode.EXTERNAL,
-                                unilateral = action?.isUnilateral ?: false,
+                                unilateral = action.resolvedRecordMode().doublesWholeEntryVolume,
                                 sets = actionEntries
                                     .sortedWith(
                                         compareBy<EntryEntity> { it.position }

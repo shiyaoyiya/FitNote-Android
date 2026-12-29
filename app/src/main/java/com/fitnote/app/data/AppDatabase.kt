@@ -17,7 +17,7 @@ import androidx.room.RoomDatabase
         StatConfigEntity::class, StatBaselineEntity::class, PlanImportBackupEntity::class,
         PlanShareImportEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,7 +34,8 @@ abstract class AppDatabase : RoomDatabase() {
                 FitNoteMigrations.MIGRATION_3_4,
                 FitNoteMigrations.MIGRATION_4_5,
                 FitNoteMigrations.MIGRATION_5_6,
-                FitNoteMigrations.MIGRATION_6_7
+                FitNoteMigrations.MIGRATION_6_7,
+                FitNoteMigrations.MIGRATION_7_8
             ).build().also { instance = it }
         }
     }

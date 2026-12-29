@@ -1,6 +1,7 @@
 package com.fitnote.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,13 +22,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,17 +55,24 @@ import com.fitnote.app.domain.AnnualDayKind
 import com.fitnote.app.domain.AnnualMonth
 import com.fitnote.app.domain.AnnualOverviewCalculator
 import com.fitnote.app.domain.CalendarDayColor
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -74,11 +90,28 @@ fun YearCalendarScreen(vm: FitNoteViewModel, nav: NavController, initialYear: In
     val clampedInitial = initialYear.coerceIn(1, 9998)
     val pagerState = rememberPagerState(initialPage = clampedInitial - 1, pageCount = { 9998 })
     val year = pagerState.currentPage + 1
+    val containerBack = com.fitnote.app.ui.components.LocalContainerTransformBack.current
+    // 首帧只组合当前年份这一页：容器变换的目的页会在进场第一帧一起组合并绘制，
+    // 若首帧就按 beyondViewportPageCount = 1 把前后相邻两年也算上（每页约 370 个日期格，共 ~1100 个），
+    // 这一帧要跑约四分之一秒，进页动画只能等它跑完才开始，表现为点「2026年12月」后要等一下才跳。
+    // 展开落定后再打开相邻年预组合，左右滑年依然跟手。
+    val containerState = com.fitnote.app.ui.components.LocalContainerTransitionState.current
+    var beyondPages by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        val handle = containerState?.activeHandle
+        if (handle != null) {
+            snapshotFlow { handle.progress.value }.first { it >= 0.999f }
+        }
+        beyondPages = 1
+    }
+    val requestBack: () -> Unit = {
+        if (containerBack != null) containerBack() else nav.popBackStack()
+    }
     val scope = rememberCoroutineScope()
     val pickMonth: (Int) -> Unit = { picked ->
         val target = YearMonth.of(year, picked)
         nav.previousBackStackEntry?.savedStateHandle?.set(CALENDAR_TARGET_MONTH_KEY, target.toString())
-        nav.popBackStack()
+        requestBack()
     }
     val chromeState = rememberTopChromeState()
     val chromeHeight = chromeState.chromeHeight()
@@ -91,7 +124,7 @@ fun YearCalendarScreen(vm: FitNoteViewModel, nav: NavController, initialYear: In
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize().testTag("annual-year-pager"),
-                beyondViewportPageCount = 1
+                beyondViewportPageCount = beyondPages
             ) { page ->
                 val pageYear = page + 1
                 val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
@@ -131,21 +164,11 @@ fun YearCalendarScreen(vm: FitNoteViewModel, nav: NavController, initialYear: In
                     Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable { nav.popBackStack() }
-                            .testTag("year-back"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_arrow_back),
-                            contentDescription = "返回月历",
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    GlassBackButton(
+                        onClick = requestBack,
+                        modifier = Modifier.testTag("year-back"),
+                        contentDescription = "返回月历"
+                    )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         "年度总览",
@@ -188,6 +211,29 @@ private fun AnnualOverview(
         AnnualOverviewCalculator.calculate(year, days, snapshots, entries, stages, actions, templates)
     }
     val today = remember { LocalDate.now() }
+    // 12 个月 × 每格约 30 个日期格若逐格组合（每页近 900 个节点），真机单页首帧要 ~200ms，
+    // 会把容器变换的第一帧拖住，表现为点「2026年12月」后要等一下才开始跳。
+    // 月历主体改为每张月卡只画一个 Canvas：数字布局量一次复用，格子颜色/形状在绘制阶段画。
+    val textMeasurer = rememberTextMeasurer()
+    val digitLayouts = remember(textMeasurer) {
+        val style = TextStyle(fontSize = 7.sp, lineHeight = 7.sp, fontWeight = FontWeight.Normal)
+        (1..31).associateWith { day ->
+            textMeasurer.measure(
+                text = day.toString(),
+                style = style,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+    val todayBoldLayout = remember(textMeasurer, today) {
+        textMeasurer.measure(
+            text = today.dayOfMonth.toString(),
+            style = TextStyle(fontSize = 7.sp, lineHeight = 7.sp, fontWeight = FontWeight.Bold),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -218,6 +264,8 @@ private fun AnnualOverview(
                     AnnualMonthCard(
                         month = month,
                         today = today,
+                        digitLayouts = digitLayouts,
+                        todayBoldLayout = todayBoldLayout,
                         modifier = Modifier.weight(1f),
                         onClick = { if (onSelectYear) onPickMonth(month.month) else onPickMonth(month.month) }
                     )
@@ -243,10 +291,23 @@ private fun AnnualOverview(
     }
 }
 
+/** 一个日期格在绘制阶段需要的全部颜色与状态（组合阶段算一次，Canvas 每帧只画不算）。 */
+private data class AnnualDayPaint(
+    val number: Int,
+    val kind: AnnualDayKind,
+    val fill: Color?,
+    val restColor: Color,
+    val dotColor: Color,
+    val textColor: Color,
+    val isToday: Boolean
+)
+
 @Composable
 private fun AnnualMonthCard(
     month: AnnualMonth,
     today: LocalDate,
+    digitLayouts: Map<Int, TextLayoutResult>,
+    todayBoldLayout: TextLayoutResult,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -255,14 +316,54 @@ private fun AnnualMonthCard(
     val aerobic = days.count { it.kind == AnnualDayKind.AEROBIC || it.kind == AnnualDayKind.STRENGTH_AND_AEROBIC }
     val rest = days.count { it.kind == AnnualDayKind.REST }
     val description = "${month.month}月，力量 $strength 天，有氧 $aerobic 天，休息 $rest 天，点击查看该月"
+    val scheme = MaterialTheme.colorScheme
+    val defaultStrength = colorFromHex(CalendarDayColor.DEFAULT_STRENGTH)
+    val defaultAerobic = colorFromHex(CalendarDayColor.DEFAULT_AEROBIC)
+    val cells = remember(month, today, scheme) {
+        month.cells.map { day ->
+            if (day == null) {
+                null
+            } else {
+                val isToday = day.date == today
+                val aerobicColor = day.secondaryColorHex.takeIf { it.isNotBlank() }
+                    ?.let { colorFromHex(it, defaultAerobic) } ?: defaultAerobic
+                val fill = when (day.kind) {
+                    AnnualDayKind.STRENGTH, AnnualDayKind.STRENGTH_AND_AEROBIC ->
+                        day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, defaultStrength) } ?: defaultStrength
+                    AnnualDayKind.AEROBIC ->
+                        day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, defaultAerobic) } ?: defaultAerobic
+                    AnnualDayKind.REST, AnnualDayKind.EMPTY -> null
+                }
+                val restColor = day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.tertiary) }
+                    ?: scheme.tertiary
+                val textColor = when (day.kind) {
+                    AnnualDayKind.STRENGTH, AnnualDayKind.AEROBIC, AnnualDayKind.STRENGTH_AND_AEROBIC ->
+                        if ((fill ?: defaultStrength).luminance() > .52f) Color(0xFF172033) else Color.White
+                    AnnualDayKind.REST -> scheme.onSurface
+                    AnnualDayKind.EMPTY ->
+                        if (isToday) scheme.primary else scheme.onSurfaceVariant.copy(alpha = .55f)
+                }
+                AnnualDayPaint(
+                    number = day.date.dayOfMonth,
+                    kind = day.kind,
+                    fill = fill,
+                    restColor = restColor,
+                    dotColor = aerobicColor,
+                    textColor = textColor,
+                    isToday = isToday
+                )
+            }
+        }
+    }
+    val todayBorder = scheme.primary
     Surface(
         modifier = modifier
             .testTag("annual-month-${month.month}")
             .semantics { contentDescription = description }
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f),
-        tonalElevation = 1.dp
+        color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF222225) else Color.White,
+        tonalElevation = 0.dp
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
             Text(
@@ -283,82 +384,81 @@ private fun AnnualMonthCard(
                     )
                 }
             }
-            month.cells.chunked(7).forEach { week ->
-                Row(Modifier.fillMaxWidth()) {
-                    week.forEach { day ->
-                        AnnualDayCell(
-                            day = day,
-                            today = today,
-                            modifier = Modifier.weight(1f)
+            val weeks = (cells.size + 6) / 7
+            Canvas(Modifier.fillMaxWidth().height(18.dp * weeks)) {
+                val cellW = size.width / 7f
+                val pad = 1.dp.toPx()
+                val rowH = 18.dp.toPx()
+                val boxH = 16.dp.toPx()
+                val radius3 = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                val stroke1 = 1.dp.toPx()
+                val strokeToday = 1.5.dp.toPx()
+                val dotRadius = 1.5.dp.toPx()
+                cells.forEachIndexed { index, cell ->
+                    if (cell == null) return@forEachIndexed
+                    val col = index % 7
+                    val row = index / 7
+                    val left = col * cellW + pad
+                    val top = row * rowH + pad
+                    val width = cellW - pad * 2f
+                    val center = Offset(left + width / 2f, top + boxH / 2f)
+                    val shapeRadius = if (cell.kind == AnnualDayKind.AEROBIC) {
+                        CornerRadius(minOf(width, boxH) / 2f, minOf(width, boxH) / 2f)
+                    } else {
+                        radius3
+                    }
+                    when (cell.kind) {
+                        AnnualDayKind.STRENGTH, AnnualDayKind.STRENGTH_AND_AEROBIC, AnnualDayKind.AEROBIC ->
+                            drawRoundRect(
+                                color = cell.fill ?: defaultStrength,
+                                topLeft = Offset(left, top),
+                                size = Size(width, boxH),
+                                cornerRadius = shapeRadius
+                            )
+                        AnnualDayKind.REST -> {
+                            drawRoundRect(
+                                color = cell.restColor.copy(alpha = .12f),
+                                topLeft = Offset(left, top),
+                                size = Size(width, boxH),
+                                cornerRadius = radius3
+                            )
+                            drawRoundRect(
+                                color = cell.restColor,
+                                topLeft = Offset(left + stroke1 / 2f, top + stroke1 / 2f),
+                                size = Size(width - stroke1, boxH - stroke1),
+                                cornerRadius = radius3,
+                                style = Stroke(width = stroke1)
+                            )
+                        }
+                        AnnualDayKind.EMPTY -> Unit
+                    }
+                    if (cell.isToday) {
+                        drawRoundRect(
+                            color = todayBorder,
+                            topLeft = Offset(left + strokeToday / 2f, top + strokeToday / 2f),
+                            size = Size(width - strokeToday, boxH - strokeToday),
+                            cornerRadius = shapeRadius,
+                            style = Stroke(width = strokeToday)
                         )
                     }
+                    if (cell.kind == AnnualDayKind.STRENGTH_AND_AEROBIC) {
+                        drawCircle(
+                            color = cell.dotColor,
+                            radius = dotRadius,
+                            center = Offset(left + width - dotRadius, top + dotRadius)
+                        )
+                    }
+                    val layout = if (cell.isToday) todayBoldLayout else digitLayouts.getValue(cell.number)
+                    drawText(
+                        textLayoutResult = layout,
+                        color = cell.textColor,
+                        topLeft = Offset(
+                            center.x - layout.size.width / 2f,
+                            center.y - layout.size.height / 2f
+                        )
+                    )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun AnnualDayCell(day: AnnualDay?, today: LocalDate, modifier: Modifier = Modifier) {
-    if (day == null) {
-        Box(modifier.height(16.dp))
-        return
-    }
-    val isToday = day.date == today
-    val scheme = MaterialTheme.colorScheme
-    val defaultStrength = colorFromHex(CalendarDayColor.DEFAULT_STRENGTH)
-    val defaultAerobic = colorFromHex(CalendarDayColor.DEFAULT_AEROBIC)
-    val aerobicColor = day.secondaryColorHex.takeIf { it.isNotBlank() }
-        ?.let { colorFromHex(it, defaultAerobic) } ?: defaultAerobic
-    val fill = when (day.kind) {
-        AnnualDayKind.STRENGTH, AnnualDayKind.STRENGTH_AND_AEROBIC ->
-            day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, defaultStrength) } ?: defaultStrength
-        AnnualDayKind.AEROBIC ->
-            day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, defaultAerobic) } ?: defaultAerobic
-        AnnualDayKind.REST, AnnualDayKind.EMPTY -> null
-    }
-    val shape = if (day.kind == AnnualDayKind.AEROBIC) CircleShape else RoundedCornerShape(3.dp)
-    val restColor = day.colorHex.takeIf { it.isNotBlank() }?.let { colorFromHex(it, scheme.tertiary) }
-        ?: scheme.tertiary
-    val textColor = when (day.kind) {
-        AnnualDayKind.STRENGTH, AnnualDayKind.AEROBIC, AnnualDayKind.STRENGTH_AND_AEROBIC ->
-            if ((fill ?: defaultStrength).luminance() > .52f) Color(0xFF172033) else Color.White
-        AnnualDayKind.REST -> scheme.onSurface
-        AnnualDayKind.EMPTY -> scheme.onSurfaceVariant.copy(alpha = .55f)
-    }
-    Box(
-        modifier = modifier
-            .padding(1.dp)
-            .height(16.dp)
-            .then(
-                when (day.kind) {
-                    AnnualDayKind.REST -> Modifier
-                        .background(restColor.copy(alpha = .12f), RoundedCornerShape(3.dp))
-                        .border(1.dp, restColor, RoundedCornerShape(3.dp))
-                    AnnualDayKind.EMPTY -> Modifier
-                    else -> Modifier.clip(shape).background(fill ?: defaultStrength)
-                }
-            )
-            .then(
-                if (isToday) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            day.date.dayOfMonth.toString(),
-            fontSize = 7.sp,
-            lineHeight = 7.sp,
-            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-            color = if (isToday && day.kind == AnnualDayKind.EMPTY) MaterialTheme.colorScheme.primary else textColor,
-            maxLines = 1
-        )
-        if (day.kind == AnnualDayKind.STRENGTH_AND_AEROBIC) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .size(3.dp)
-                    .background(aerobicColor, CircleShape)
-            )
         }
     }
 }

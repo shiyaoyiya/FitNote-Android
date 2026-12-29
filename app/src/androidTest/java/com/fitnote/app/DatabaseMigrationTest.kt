@@ -60,7 +60,12 @@ class DatabaseMigrationTest {
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
             .addMigrations(
                 FitNoteMigrations.MIGRATION_1_2,
-                FitNoteMigrations.MIGRATION_2_3
+                FitNoteMigrations.MIGRATION_2_3,
+                FitNoteMigrations.MIGRATION_3_4,
+                FitNoteMigrations.MIGRATION_4_5,
+                FitNoteMigrations.MIGRATION_5_6,
+                FitNoteMigrations.MIGRATION_6_7,
+                FitNoteMigrations.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()

@@ -1,6 +1,10 @@
 package com.fitnote.app.planshare
 import androidx.compose.ui.graphics.graphicsLayer
 import com.fitnote.app.ui.components.CompactPullRefreshIndicator
+import com.fitnote.app.ui.components.ContainerSourceShape
+import com.fitnote.app.ui.components.containerSource
+import com.fitnote.app.ui.components.rememberContainerSource
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.UnderlineTextTabs
 
 import androidx.activity.compose.BackHandler
@@ -40,13 +44,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fitnote.app.ui.components.fitInkSecondary
+import com.fitnote.app.ui.components.fitInkTertiary
+import com.fitnote.app.ui.components.fitSoftFill
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.account.AccountUiState
@@ -92,6 +104,7 @@ fun PlanSquareRoute(
     header: @Composable () -> Unit = {},
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
     chromeState: TopChromeState = rememberTopChromeState(),
+    tabBar: (@Composable () -> Unit)? = null,
     vm: PlanSquareViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -135,7 +148,8 @@ fun PlanSquareRoute(
         onSelectTab = onSelectTab,
         header = header,
         contentBackdrop = contentBackdrop,
-        chromeState = chromeState
+        chromeState = chromeState,
+        tabBar = tabBar
     )
 }
 
@@ -168,18 +182,24 @@ fun PlanSquareScreen(
     onSelectTab: (Int) -> Unit = {},
     header: @Composable () -> Unit = {},
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
-    chromeState: TopChromeState = rememberTopChromeState()
+    chromeState: TopChromeState = rememberTopChromeState(),
+    tabBar: (@Composable () -> Unit)? = null
 ) {
     val focusManager = LocalFocusManager.current
     var searchInput by rememberSaveable { mutableStateOf(state.query.keyword) }
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
+    // 记录被点卡片的窗口坐标，V1 液滴从这个卡片的位置吐出来；深链直接打开时为空，回退普通弹窗。
+    var detailAnchor by remember { mutableStateOf(Rect.Zero) }
     // 详情/导入确认/导入完成弹窗打开时，系统返回键先关弹窗而不是退出页面（与模板广场一致）。
     BackHandler(enabled = state.reportTargetId != null || state.importPreview != null || state.importMessage != null || state.detail != null) {
         when {
             state.reportTargetId != null -> onCancelReport()
             state.importPreview != null -> onCancelImport()
             state.importMessage != null -> onDismissImportMessage()
-            state.detail != null -> onCloseDetail()
+            state.detail != null -> {
+                detailAnchor = Rect.Zero
+                onCloseDetail()
+            }
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -190,6 +210,11 @@ fun PlanSquareScreen(
     val bottomInset = LocalBottomContentInset.current
     val listState: LazyListState = rememberLazyListState()
     ResetListOnTabEnter(listState)
+    // 切换标签 / 搜索词后把列表拉回顶部（与模板广场一致）：避免 LazyColumn 锚定原首个可见项，
+    // 把新排到前面的卡片顶进顶栏下方。
+    LaunchedEffect(state.query.tagId, state.query.keyword) {
+        listState.scrollToItem(0)
+    }
     val overscrollEffect = rememberSpringVerticalOverscrollEffect()
     val enterGate = remember { StaggerEnterGate() }
     ReplayStaggerOnTabEnter(enterGate)
@@ -258,7 +283,10 @@ fun PlanSquareScreen(
                             PlanSquareCard(
                                 plan = plan,
                                 onReport = { if (signedIn) onRequestReport(plan.id, plan.name) else onLogin() },
-                                onClick = { onOpenDetail(plan.id) }
+                                onClick = { bounds ->
+                                    detailAnchor = bounds
+                                    onOpenDetail(plan.id)
+                                }
                             )
                         }
                     }
@@ -332,15 +360,20 @@ fun PlanSquareScreen(
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 if (embedded) header()
-                UnderlineTextTabs(
-                    options = listOf("本地模板", "模板广场", "计划广场"),
-                    selectedIndex = selectedTab,
-                    onSelect = onSelectTab,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                )
+                if (embedded && tabBar != null) {
+                    tabBar()
+                } else {
+                    UnderlineTextTabs(
+                        options = listOf("本地模板", "模板广场", "计划广场"),
+                        selectedIndex = selectedTab,
+                        onSelect = onSelectTab,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
+                }
                 // 顶部唯一功能行：标签下拉 | 搜索框 | 我的分享（三者同一行，与模板广场「标签下拉 + 搜索框」同高 44dp）。
                 // 标签下拉固定宽度（长标签名在胶囊内省略），搜索框吃掉剩余宽度，「我的分享」按内容定宽；
                 // 窄屏 / 长标签下都不溢出、不换行。
+                val shareSource = rememberContainerSource("plan-sharing", ContainerSourceShape.Capsule)
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -385,9 +418,15 @@ fun PlanSquareScreen(
                     )
                     LiquidGlassButton(
                         text = "我的分享",
-                        onClick = onManageSharing,
+                        onClick = {
+                            shareSource.record()
+                            onManageSharing()
+                        },
                         compact = true,
-                        modifier = Modifier.height(44.dp).testTag("plan-manage-sharing")
+                        modifier = Modifier
+                            .height(44.dp)
+                            .containerSource(shareSource)
+                            .testTag("plan-manage-sharing")
                     )
                 }
                 if (state.tagsError != null) {
@@ -446,10 +485,14 @@ fun PlanSquareScreen(
             else -> state.detail?.let { detail ->
                 PlanDetailDialog(
                     detail = detail,
+                    sourceBounds = detailAnchor,
                     importing = state.importing,
                     importError = state.importError,
                     signedIn = signedIn,
-                    onClose = onCloseDetail,
+                    onClose = {
+                        detailAnchor = Rect.Zero
+                        onCloseDetail()
+                    },
                     onRetry = onRetryDetail,
                     onLogin = onLogin,
                     onRequestImport = onRequestImport,
@@ -473,24 +516,31 @@ fun PlanSquareScreen(
 }
 
 @Composable
-private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: () -> Unit) {
+private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: (Rect) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    GlassPanel(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag("plan-square-item-${plan.id}")) {
+    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    GlassPanel(onClick = { onClick(cardCoords?.boundsInWindow() ?: Rect.Zero) }, modifier = Modifier.fillMaxWidth().onGloballyPositioned { cardCoords = it }.testTag("plan-square-item-${plan.id}")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(12.dp)
-                    .background(colorFromHex(plan.coverColor, Color(0xFF378BFF)), RoundedCornerShape(6.dp))
+                    .size(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(colorFromHex(plan.coverColor, Color(0xFF378BFF)))
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                plan.name,
-                Modifier.weight(1f),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            FitMarqueeText(
+                text = plan.name,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             )
-            Text(plan.modeLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(fitSoftFill(), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(plan.modeLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = fitInkSecondary())
+            }
             Spacer(Modifier.width(2.dp))
             ReportMenuButton(
                 onReport = onReport,
@@ -501,18 +551,18 @@ private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: () 
         if (plan.description.isNotBlank()) {
             Text(
                 plan.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+                fontSize = 14.sp,
+                color = fitInkSecondary(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(plan.authorLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Text(plan.authorLabel, fontSize = 13.sp, color = fitInkSecondary())
         PlanStrip(plan.dayStrip)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("动作 ${plan.actionCount} · 组数 ${plan.totalSets}", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("动作 ${plan.actionCount} · 组数 ${plan.totalSets}", fontSize = 13.sp, color = fitInkSecondary())
             Spacer(Modifier.weight(1f))
-            Text("下载 ${plan.downloadCount}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Text("下载 ${plan.downloadCount}", fontSize = 12.sp, color = fitInkTertiary())
         }
     }
 }

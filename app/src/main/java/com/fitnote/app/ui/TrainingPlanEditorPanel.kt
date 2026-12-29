@@ -1,6 +1,8 @@
 package com.fitnote.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,42 +11,92 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.R
+import com.fitnote.app.data.PlanSlotEntity
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
 import com.fitnote.app.planexchange.PlanExchangeDialog
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.ContainerSourceShape
+import com.fitnote.app.ui.components.containerSource
+import com.fitnote.app.ui.components.rememberContainerSource
+import com.fitnote.app.ui.components.FitIconDropdown
+import com.fitnote.app.ui.components.FitListSection
+import com.fitnote.app.ui.components.FitMenuItem
+import com.fitnote.app.ui.components.FitSegmentedControl
+import com.fitnote.app.ui.components.FitToastBus
+import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.GlassMorphDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.fitGlassCardSurface
-import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import kotlinx.coroutines.delay
+import ui.feice.mochi.list.MochiListRow
 
 private val WEEKDAY_LABELS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+/** 自动保存前的抖动窗口：步进器长按连发、连续操作只落一次库、只弹一次撤销提示。 */
+private const val AUTO_SAVE_DEBOUNCE_MS = 320L
+private const val PLAN_AUTOSAVE_TOAST_TAG = "plan-autosave"
+
+/**
+ * 分化计划页的编辑草稿：模式 + 循环长度 + 当前模式的「第几天 → 模板」映射。
+ * 每次改动先在本地草稿上即时生效，抖动结束后自动写入数据库并弹「撤销」提示。
+ */
+private data class PlanDraft(
+    val mode: String,
+    val cycleLength: Int,
+    val slots: Map<Int, String>
+)
+
+/** 从槽位表里取某一模式下已启用且模板仍可用的「天 → 模板」映射。 */
+private fun slotsForMode(
+    slots: List<PlanSlotEntity>,
+    mode: String,
+    activeIds: Set<String>
+): Map<Int, String> =
+    slots.asSequence()
+        .filter { TrainingPlanRules.normalizeMode(it.mode) == mode && it.enabled }
+        .mapNotNull { slot -> slot.templateId?.takeIf { it in activeIds }?.let { slot.dayIndex to it } }
+        .toMap()
 
 @Composable
 internal fun TrainingPlanEditorPanel(
@@ -58,80 +110,208 @@ internal fun TrainingPlanEditorPanel(
     // 导出计划文本时在正文里展示每天模板的动作与目标组数（只用于人读展示，不参与导入匹配）。
     val allActions by vm.actions.collectAsStateWithLifecycle()
     val allTemplateActions by vm.templateActions.collectAsStateWithLifecycle()
-    // 每次进入分化计划页都重新核对导入前备份是否存在：从计划广场导入后无需重启即可「恢复导入前的计划」。
+    // 每次进入分化计划页都重新核对导入前备份是否存在。
     LaunchedEffect(Unit) { vm.refreshImportBackup() }
     var showTextExchange by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
     var pickerIndex by remember { mutableStateOf<Int?>(null) }
+    var pickerAnchor by remember { mutableStateOf(Rect.Zero) }
+    val pickerRowBounds = remember { mutableStateMapOf<Int, Rect>() }
+    // 按天数循环里删除「有训练安排的那天」前的二次确认目标。
+    var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
     val active = remember(templates) {
         templates.filter { it.deletedAt == null }.sortedWith(
             compareBy<TemplateEntity> { it.position }.thenBy { it.id }
         )
     }
     val activeIds = remember(active) { active.mapTo(mutableSetOf()) { it.id } }
-    var mode by remember(savedPlan?.mode) {
-        mutableStateOf(TrainingPlanRules.normalizeMode(savedPlan?.mode.orEmpty()))
+
+    fun draftFromDb(): PlanDraft {
+        val m = TrainingPlanRules.normalizeMode(savedPlan?.mode.orEmpty())
+        return PlanDraft(
+            m,
+            TrainingPlanRules.planLength("cycle", savedPlan?.cycleLength ?: 3),
+            slotsForMode(savedSlots, m, activeIds)
+        )
     }
-    var length by remember(savedPlan?.cycleLength) {
-        mutableIntStateOf(TrainingPlanRules.planLength("cycle", savedPlan?.cycleLength ?: 3))
+
+    val initial = remember { draftFromDb() }
+    var mode by remember { mutableStateOf(initial.mode) }
+    var cycleLength by remember { mutableIntStateOf(initial.cycleLength) }
+    val cycleSlots = remember {
+        mutableStateMapOf<Int, String>().apply { putAll(slotsForMode(savedSlots, "cycle", activeIds)) }
     }
-    val slots = remember(mode, savedSlots, activeIds) {
-        mutableStateMapOf<Int, String>().apply {
-            savedSlots.asSequence()
-                .filter { TrainingPlanRules.normalizeMode(it.mode) == mode && it.enabled }
-                .forEach { slot ->
-                    slot.templateId?.takeIf { it in activeIds }?.let { put(slot.dayIndex, it) }
-                }
+    val weeklySlots = remember {
+        mutableStateMapOf<Int, String>().apply { putAll(slotsForMode(savedSlots, "weekly", activeIds)) }
+    }
+    // 最近一次已落库（或已知的库内版本）的草稿；撤销就回到它。
+    var committed by remember { mutableStateOf(initial) }
+
+    val activeSlots = if (mode == "cycle") cycleSlots else weeklySlots
+    val count = TrainingPlanRules.planLength(mode, cycleLength)
+    val draft = PlanDraft(mode, cycleLength, activeSlots.filterKeys { it in 0 until count })
+
+    fun persist(d: PlanDraft) {
+        vm.savePlan(d.mode, d.cycleLength, d.slots.toList(), announce = false)
+    }
+
+    fun applyToLocal(d: PlanDraft) {
+        mode = d.mode
+        cycleLength = d.cycleLength
+        if (d.mode == "cycle") {
+            cycleSlots.clear()
+            cycleSlots.putAll(d.slots)
+        } else {
+            weeklySlots.clear()
+            weeklySlots.putAll(d.slots)
         }
     }
-    val count = TrainingPlanRules.planLength(mode, length)
-    val savedMode = TrainingPlanRules.normalizeMode(savedPlan?.mode.orEmpty())
-    val savedMap = savedSlots.asSequence()
-        .filter { TrainingPlanRules.normalizeMode(it.mode) == savedMode && it.enabled }
-        .mapNotNull { slot -> slot.templateId?.takeIf { it in activeIds }?.let { slot.dayIndex to it } }
-        .toMap()
-    val currentMap = slots.filterKeys { it in 0 until count }.toMap()
-    val dirty = mode != savedMode ||
-        (mode == "cycle" && count != TrainingPlanRules.planLength("cycle", savedPlan?.cycleLength ?: 3)) ||
-        currentMap != savedMap
+
+    fun undoTo(target: PlanDraft) {
+        applyToLocal(target)
+        committed = target
+        persist(target)
+        FitToastBus.show("已撤销")
+    }
+
+    fun commitNow() {
+        val d = draft
+        if (d == committed) return
+        val prev = committed
+        committed = d
+        persist(d)
+        FitToastBus.showUndo("分化计划已保存", tag = PLAN_AUTOSAVE_TOAST_TAG) { undoTo(prev) }
+    }
+
+    // 数据库里的计划被外部改写（导入计划文本、恢复导入前备份）时，本地草稿跟随刷新。
+    val dbMode = TrainingPlanRules.normalizeMode(savedPlan?.mode.orEmpty())
+    val dbCycleLength = TrainingPlanRules.planLength("cycle", savedPlan?.cycleLength ?: 3)
+    val dbCycleSlots = remember(savedSlots, activeIds) { slotsForMode(savedSlots, "cycle", activeIds) }
+    val dbWeeklySlots = remember(savedSlots, activeIds) { slotsForMode(savedSlots, "weekly", activeIds) }
+    val dbDraft = PlanDraft(dbMode, dbCycleLength, if (dbMode == "cycle") dbCycleSlots else dbWeeklySlots)
+    LaunchedEffect(dbDraft) {
+        if (dbDraft == committed) return@LaunchedEffect
+        cycleSlots.clear()
+        cycleSlots.putAll(dbCycleSlots)
+        weeklySlots.clear()
+        weeklySlots.putAll(dbWeeklySlots)
+        mode = dbDraft.mode
+        cycleLength = dbDraft.cycleLength
+        committed = dbDraft
+    }
+
+    // 自动保存：草稿变化后等抖动窗口结束再落库。
+    LaunchedEffect(draft) {
+        if (draft == committed) return@LaunchedEffect
+        delay(AUTO_SAVE_DEBOUNCE_MS)
+        commitNow()
+    }
+
+    // 没等到抖动结束就离开页面时，把最后一份草稿补写进库，避免改动丢失。
+    val latestDraft by rememberUpdatedState(draft)
+    val latestCommitted by rememberUpdatedState(committed)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestDraft != latestCommitted) {
+                vm.savePlan(
+                    latestDraft.mode,
+                    latestDraft.cycleLength,
+                    latestDraft.slots.toList(),
+                    announce = false
+                )
+            }
+        }
+    }
 
     fun useMode(next: String) {
+        if (next == mode) return
+        // 切模式前先把上一批未落盘的改动写入，避免被切换吞掉。
+        commitNow()
         mode = next
-        if (next == "cycle") {
-            length = TrainingPlanRules.planLength("cycle", savedPlan?.cycleLength ?: 3)
+    }
+
+    /**
+     * 步进调整循环长度（±1）。缩短时如果被裁掉的最后一天已经安排了训练模板，直接拦住：
+     * 必须先把那天设为休息日，才能缩短循环长度。
+     */
+    fun stepLength(delta: Int) {
+        val target = (count + delta).coerceIn(1, TrainingPlanRules.MAX_CYCLE_DAYS)
+        if (target == count) return
+        if (target < count) {
+            val blocked = (target until count).firstOrNull { cycleSlots[it] != null }
+            if (blocked != null) {
+                FitToastBus.show("第 ${blocked + 1} 天已安排训练，先把它设为休息日才能缩短循环长度")
+                return
+            }
         }
+        cycleLength = target
     }
 
     fun removeCycleDay(index: Int) {
-        if (count <= 1) return
+        if (mode != "cycle" || count <= 1) return
         for (position in index until count - 1) {
-            val next = slots[position + 1]
-            if (next == null) slots.remove(position) else slots[position] = next
+            val next = cycleSlots[position + 1]
+            if (next == null) cycleSlots.remove(position) else cycleSlots[position] = next
         }
-        slots.remove(count - 1)
-        length = count - 1
-    }
-
-    fun restore() {
-        mode = savedMode
-        length = TrainingPlanRules.planLength("cycle", savedPlan?.cycleLength ?: 3)
-        slots.clear()
-        slots.putAll(savedMap)
+        cycleSlots.remove(count - 1)
+        cycleLength = count - 1
     }
 
     fun dayLabel(index: Int): String =
         if (mode == "weekly") WEEKDAY_LABELS.getOrElse(index) { "周 ${index + 1}" } else "第 ${index + 1} 天"
 
-    // 整张面板随页面滚动：用轻量的渐变玻璃卡片底（不采样背景做实时模糊/折射），
-    // 否则整块大面板每帧都要重算一次全尺寸模糊+折射，页面滑动掉帧明显。
+    fun storedSlot(index: Int): PlanSlotEntity? = savedSlots.firstOrNull {
+        TrainingPlanRules.normalizeMode(it.mode) == mode && it.dayIndex == index
+    }
+
+    val menuItems = buildList {
+        add(FitMenuItem("exchange", "复制 / 导入计划文本"))
+        add(FitMenuItem("share", "分享当前计划"))
+        if (hasBackup) add(FitMenuItem("restoreImport", "恢复导入前的计划", divider = true))
+    }
+    val planShareSource = rememberContainerSource("plan-sharing", ContainerSourceShape.Circle)
+    val createTemplateSource = rememberContainerSource("template/_new", ContainerSourceShape.Capsule)
+
+    // 整张面板随页面滚动：用扁平纯色卡片底（浅 #FFFFFF / 深 #1C1C1C），不采样背景做实时模糊/折射。
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("training-plan-panel")
             .fitGlassCardSurface(RoundedCornerShape(28.dp))
             .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("分化计划", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "分化计划",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            FitIconDropdown(
+                expanded = menuExpanded,
+                onExpandedChange = { menuExpanded = it },
+                items = menuItems,
+                onItemClick = { index ->
+                    menuExpanded = false
+                    when (menuItems.getOrNull(index)?.key) {
+                        "exchange" -> showTextExchange = true
+                        "share" -> {
+                            planShareSource.record()
+                            nav.navigate("plan-sharing?autoPublish=true")
+                        }
+                        "restoreImport" -> vm.restoreImportedPlan()
+                    }
+                },
+                iconRes = R.drawable.ic_more_vertical,
+                modifier = Modifier.containerSource(planShareSource).testTag("plan-more-menu"),
+                contentDescription = "更多计划操作"
+            )
+        }
         Text("设置循环或按周计划，首页会依据最近训练记录推断当前建议。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         savedPlan?.let {
             Text(
@@ -140,288 +320,271 @@ internal fun TrainingPlanEditorPanel(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LiquidGlassFilterChip(
-                selected = mode == "cycle",
-                onClick = { useMode("cycle") },
-                label = "按天数",
-                modifier = Modifier.weight(1f).testTag("plan-mode-cycle")
-            )
-            LiquidGlassFilterChip(
-                selected = mode == "weekly",
-                onClick = { useMode("weekly") },
-                label = "按周",
-                modifier = Modifier.weight(1f).testTag("plan-mode-week")
-            )
-        }
+        FitSegmentedControl(
+            selectedIndex = if (mode == "weekly") 1 else 0,
+            onSelect = { useMode(if (it == 1) "weekly" else "cycle") },
+            items = listOf("按天数", "按周"),
+            modifier = Modifier.fillMaxWidth().testTag("plan-mode-segmented")
+        )
         if (mode == "cycle") {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("循环长度 $length 天", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                LiquidGlassButton(
-                    text = "添加一天",
-                    onClick = {
-                        if (count < TrainingPlanRules.MAX_CYCLE_DAYS) length = count + 1
-                    },
-                    enabled = count < TrainingPlanRules.MAX_CYCLE_DAYS,
-                    compact = true,
-                    modifier = Modifier.testTag("plan-cycle-add")
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "循环长度",
+                    Modifier.weight(1f),
+                    fontWeight = FontWeight.SemiBold
                 )
-                LiquidGlassButton(
-                    text = "删除末天",
-                    onClick = { removeCycleDay(count - 1) },
-                    enabled = count > 1,
-                    compact = true,
-                    modifier = Modifier.testTag("plan-cycle-remove")
-                )
+                // 普通圆形 − / + 按钮，天数居中显示。
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RoundStepButton(
+                        plus = false,
+                        enabled = cycleLength > 1,
+                        onClick = { stepLength(-1) },
+                        description = "缩短循环长度",
+                        modifier = Modifier.testTag("plan-cycle-minus")
+                    )
+                    Text(
+                        "$cycleLength 天",
+                        Modifier.widthIn(min = 52.dp).testTag("plan-cycle-value"),
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    RoundStepButton(
+                        plus = true,
+                        enabled = cycleLength < TrainingPlanRules.MAX_CYCLE_DAYS,
+                        onClick = { stepLength(1) },
+                        description = "增加循环长度",
+                        modifier = Modifier.testTag("plan-cycle-plus")
+                    )
+                }
             }
         }
         if (active.isEmpty()) {
             Text("当前没有可用模板；可先保存休息计划，或创建模板后安排训练。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             LiquidGlassButton(
                 text = "去创建模板",
-                onClick = { nav.navigate("template/_new") },
+                onClick = {
+                    createTemplateSource.record()
+                    nav.navigate("template/_new")
+                },
                 tint = MaterialTheme.colorScheme.primary,
-                compact = true
+                compact = true,
+                modifier = Modifier.containerSource(createTemplateSource)
             )
         }
-        repeat(count) { index ->
-            val current = slots[index]?.let { id -> active.firstOrNull { it.id == id } }
-            val stored = savedSlots.firstOrNull {
-                TrainingPlanRules.normalizeMode(it.mode) == mode && it.dayIndex == index
-            }
-            val missing = current == null && stored?.enabled == true &&
-                (stored.templateId == null || stored.templateId !in activeIds)
-            val dayShape = RoundedCornerShape(18.dp)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag("plan-day-$index")
-                    .fitLiquidGlassSurface(
-                        shape = dayShape,
-                        blurRadius = 3.dp,
-                        refractionHeight = 12.dp,
-                        refractionAmount = 20.dp,
-                        depthEffect = true,
-                        shadowRadius = 8.dp,
-                        shadowOffsetY = 2.dp,
-                        shadowAlpha = 0.10f,
-                        surfaceColor = if (current != null) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
+        // 每天压成一行：点开后再选模板 / 设休息 / 删除此日，二级操作不再常驻页面。
+        // 列表不加底色，只保留行间分隔线，像导航列表一样贴在卡片上。
+        FitListSection(
+            modifier = Modifier.fillMaxWidth().testTag("plan-day-list")
+        ) {
+            repeat(count) { index ->
+                val current = activeSlots[index]?.let { id -> active.firstOrNull { it.id == id } }
+                val stored = storedSlot(index)
+                val missing = current == null && stored?.enabled == true &&
+                    (stored.templateId == null || stored.templateId !in activeIds)
+                MochiListRow(
+                    title = dayLabel(index),
+                    value = when {
+                        current != null -> current.name
+                        missing -> "原模板不可用"
+                        else -> "休息日"
+                    },
+                    leading = {
+                        if (current != null) {
+                            Box(
+                                Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(colorFromHex(current.color, MaterialTheme.colorScheme.primary))
+                            )
                         } else {
-                            null
-                        }
-                    )
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        dayLabel(index),
-                        Modifier.weight(1f),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    LiquidGlassFilterChip(
-                        selected = current != null,
-                        onClick = {
-                            if (active.isNotEmpty()) pickerIndex = index
-                        },
-                        label = "训练日",
-                        enabled = active.isNotEmpty(),
-                        modifier = Modifier.testTag("plan-day-$index-training")
-                    )
-                    LiquidGlassFilterChip(
-                        selected = current == null,
-                        onClick = { slots.remove(index) },
-                        label = "休息日",
-                        modifier = Modifier.testTag("plan-day-$index-rest")
-                    )
-                }
-                if (current != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "模板：${current.name}",
-                            Modifier.weight(1f).testTag("plan-day-$index-template-name"),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
-                        LiquidGlassButton(
-                            text = "更换模板",
-                            onClick = { pickerIndex = index },
-                            compact = true,
-                            modifier = Modifier.testTag("plan-day-$index-template")
-                        )
-                        if (mode == "cycle" && count > 1) {
-                            LiquidGlassButton(
-                                text = "删除此日",
-                                onClick = { removeCycleDay(index) },
-                                compact = true,
-                                modifier = Modifier.testTag("plan-day-$index-remove")
+                            // 休息 / 缺模板也占一个空心圆，保证各行标题左对齐。
+                            Box(
+                                Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        1.5.dp,
+                                        if (missing) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f),
+                                        CircleShape
+                                    )
                             )
                         }
-                    }
-                } else if (missing) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "原模板“${stored.templateName.ifBlank { "已缺失" }}”不可用；请选择训练模板或保存为休息。",
-                            modifier = Modifier.weight(1f).testTag("plan-day-$index-missing"),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (mode == "cycle" && count > 1) {
-                            LiquidGlassButton(
-                                text = "删除此日",
-                                onClick = { removeCycleDay(index) },
-                                compact = true,
-                                modifier = Modifier.testTag("plan-day-$index-remove")
-                            )
-                        }
-                    }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            if (mode == "weekly") "按周计划本日休息" else "本日为休息，不计入力量训练容量",
-                            Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (mode == "cycle" && count > 1) {
-                            LiquidGlassButton(
-                                text = "删除此日",
-                                onClick = { removeCycleDay(index) },
-                                compact = true,
-                                modifier = Modifier.testTag("plan-day-$index-remove")
-                            )
-                        }
-                    }
-                }
+                    },
+                    chevron = true,
+                    destructive = missing,
+                    onClick = {
+                        pickerAnchor = pickerRowBounds[index] ?: Rect.Zero
+                        pickerIndex = if (pickerIndex == index) null else index
+                    },
+                    modifier = Modifier
+                        .onGloballyPositioned { pickerRowBounds[index] = it.boundsInWindow() }
+                        .testTag("plan-day-$index")
+                )
             }
         }
         Text(
-            if (dirty) "有未保存的更改" else "计划已保存",
-            color = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.testTag("plan-save-state")
+            "点某一天可更换模板、设为休息或删除；改动会自动保存。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            LiquidGlassButton(
-                text = "保存计划",
-                onClick = {
-                    vm.savePlan(
-                        mode,
-                        length,
-                        slots.filterKeys { it in 0 until count }.map { it.key to it.value }
-                    )
-                },
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f).testTag("plan-save")
-            )
-            LiquidGlassButton(
-                text = "还原",
-                onClick = { restore() },
-                compact = true,
-                modifier = Modifier.testTag("plan-restore")
-            )
-        }
-        LiquidGlassButton(
-            text = "复制 / 导入计划文本",
-            onClick = { showTextExchange = true },
-            modifier = Modifier.fillMaxWidth().testTag("plan-exchange-open")
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LiquidGlassButton(
-                text = "分享当前计划",
-                onClick = { nav.navigate("plan-sharing?autoPublish=true") },
-                modifier = Modifier.weight(1f).testTag("plan-share-current")
-            )
-            LiquidGlassButton(
-                text = "恢复导入前的计划",
-                onClick = { vm.restoreImportedPlan() },
-                enabled = hasBackup,
-                modifier = Modifier.weight(1f).testTag("plan-restore-import")
-            )
-        }
     }
+
     pickerIndex?.let { index ->
-        val current = slots[index]?.let { id -> active.firstOrNull { it.id == id } }
-        GlassDialog(visible = true, onDismissRequest = { pickerIndex = null }) {
+        val current = activeSlots[index]?.let { id -> active.firstOrNull { it.id == id } }
+        val stored = storedSlot(index)
+        val missing = current == null && stored?.enabled == true &&
+            (stored.templateId == null || stored.templateId !in activeIds)
+        val canDelete = mode == "cycle" && count > 1
+        GlassMorphDialog(
+            visible = true,
+            sourceBounds = pickerAnchor,
+            onDismissRequest = { pickerIndex = null },
+            maxWidth = 560.dp,
+            verticalMargin = 24.dp,
+            contentPadding = 0.dp,
+            panelCornerRadius = 30.dp,
+            anchorCornerRadius = 0.dp
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(18.dp)
                     .testTag("plan-template-picker"),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 标题行：标题 + 右上角 × 关闭（原底部「取消」文字按钮不再保留；选中某个模板即生效并关闭）。
+                // 标题行：标题 + 右上角 × 关闭；点某一项立即生效并关闭。
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "选择模板 · ${dayLabel(index)}",
+                        dayLabel(index),
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     DialogCloseIcon(onClick = { pickerIndex = null }, modifier = Modifier.testTag("plan-template-picker-close"))
                 }
-                Text(
-                    current?.let { "当前：${it.name}" } ?: "请选择一个本地模板",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                active.forEach { template ->
-                    val selected = current?.id == template.id
-                    val shape = RoundedCornerShape(18.dp)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("plan-template-option-${template.id}")
-                            .fitLiquidGlassSurface(
-                                shape = shape,
-                                blurRadius = 3.dp,
-                                refractionHeight = 12.dp,
-                                refractionAmount = 20.dp,
-                                shadowEnabled = false,
-                                surfaceColor = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                                } else {
-                                    null
-                                }
+                if (missing) {
+                    Text(
+                        "原模板“${stored.templateName.ifBlank { "已缺失" }}”不可用；请选择训练模板或设为休息。",
+                        modifier = Modifier.testTag("plan-day-$index-missing"),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                FitListSection(
+                    modifier = Modifier.fillMaxWidth().testTag("plan-template-picker-list")
+                ) {
+                    MochiListRow(
+                        title = "休息日",
+                        subtitle = if (mode == "weekly") "按周计划本日休息" else "本日为休息，不计入力量训练容量",
+                        leading = {
+                            Box(
+                                Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f), CircleShape)
                             )
-                            .clip(shape)
-                            .clickable {
-                                slots[index] = template.id
+                        },
+                        checked = current == null && !missing,
+                        onClick = {
+                            activeSlots.remove(index)
+                            pickerIndex = null
+                        },
+                        modifier = Modifier.testTag("plan-day-$index-rest-option")
+                    )
+                    active.forEach { template ->
+                        MochiListRow(
+                            title = template.name,
+                            leading = {
+                                Box(
+                                    Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(colorFromHex(template.color, MaterialTheme.colorScheme.primary))
+                                )
+                            },
+                            checked = current?.id == template.id,
+                            onClick = {
+                                activeSlots[index] = template.id
                                 pickerIndex = null
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            },
+                            modifier = Modifier.testTag("plan-template-option-${template.id}")
+                        )
+                    }
+                }
+                if (canDelete) {
+                    FitListSection(
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(
-                            Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(colorFromHex(template.color, MaterialTheme.colorScheme.primary))
+                        MochiListRow(
+                            title = "删除此日",
+                            destructive = true,
+                            onClick = {
+                                // 带计划（已有模板或原模板不可用）的那天删除前要二次确认；纯休息日直接删。
+                                if (current != null || missing) {
+                                    pendingDeleteIndex = index
+                                } else {
+                                    removeCycleDay(index)
+                                }
+                                pickerIndex = null
+                            },
+                            modifier = Modifier.testTag("plan-day-$index-remove")
                         )
-                        Text(
-                            template.name,
-                            Modifier.weight(1f),
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                        )
-                        if (selected) {
-                            Icon(
-                                painter = painterResource(com.fitnote.app.R.drawable.ic_check),
-                                contentDescription = "当前模板",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
                     }
                 }
             }
         }
+    }
+    // 删除有训练安排的那一天：二次确认（纯休息日不走这里）。
+    pendingDeleteIndex?.let { index ->
+        val targetName = activeSlots[index]?.let { id -> active.firstOrNull { it.id == id }?.name }
+        val storedName = storedSlot(index)?.templateName?.ifBlank { null } ?: "已缺失"
+        val nextCount = (count - 1).coerceAtLeast(1)
+        GlassAlert(
+            onDismissRequest = { pendingDeleteIndex = null },
+            modifier = Modifier.testTag("plan-delete-day-dialog"),
+            title = { Text("删除${dayLabel(index)}？") },
+            text = {
+                Text(
+                    buildString {
+                        if (targetName != null) {
+                            append("${dayLabel(index)}已安排「$targetName」训练")
+                        } else {
+                            append("${dayLabel(index)}的原模板“$storedName”不可用")
+                        }
+                        append("，删除后后面几天会依次前移，循环长度变为 $nextCount 天。")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteIndex = null
+                        removeCycleDay(index)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("plan-delete-day-confirm")
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteIndex = null },
+                    modifier = Modifier.testTag("plan-delete-day-cancel")
+                ) { Text("取消") }
+            }
+        )
     }
     if (showTextExchange) {
         PlanExchangeDialog(
@@ -436,5 +599,50 @@ internal fun TrainingPlanEditorPanel(
                 showTextExchange = false
             }
         )
+    }
+}
+
+/** 普通圆形 − / + 步进按钮：纯色圆底 + 居中线条图标，不用液态玻璃和 Mochi 胶囊按钮。 */
+@Composable
+private fun RoundStepButton(
+    plus: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    description: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val glyph = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.3f)
+    Box(
+        modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(if (enabled) colors.surfaceVariant else colors.surfaceVariant.copy(alpha = 0.5f))
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.size(14.dp)) {
+            val stroke = 2.dp.toPx()
+            drawLine(
+                glyph,
+                Offset(0f, size.height / 2f),
+                Offset(size.width, size.height / 2f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+            if (plus) {
+                drawLine(
+                    glyph,
+                    Offset(size.width / 2f, 0f),
+                    Offset(size.width / 2f, size.height),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
     }
 }

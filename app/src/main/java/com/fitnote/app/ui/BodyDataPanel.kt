@@ -1,5 +1,12 @@
 package com.fitnote.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -11,10 +18,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import com.fitnote.app.ui.components.FitRadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,6 +44,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.FitNoteViewModel
+import com.fitnote.app.ui.components.LiquidButtonGroup
+import com.fitnote.app.ui.components.LiquidButtonGroupOption
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LiquidGlassToggle
@@ -162,7 +170,21 @@ internal fun BodyDataPanel(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            if (!collapsed) {
+            AnimatedVisibility(
+                visible = !collapsed,
+                enter = expandVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 430f),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(tween(190)),
+                exit = shrinkVertically(
+                    animationSpec = spring(dampingRatio = 0.9f, stiffness = 520f),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Text(
                     "档案与体重只保存在本地，并随备份导出。公式采用 Mifflin-St Jeor 与活动系数。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -226,7 +248,7 @@ internal fun BodyDataPanel(
                             .clickable { factor = formatBodyInput(option.value) },
                         verticalAlignment = Alignment.Top
                     ) {
-                        RadioButton(selected = selected, onClick = { factor = formatBodyInput(option.value) })
+                        FitRadioButton(selected = selected, onClick = { factor = formatBodyInput(option.value) })
                         Column(Modifier.weight(1f)) {
                             Text("${option.name} · ${formatBodyInput(option.value)}", fontWeight = FontWeight.SemiBold)
                             Text(
@@ -272,6 +294,7 @@ internal fun BodyDataPanel(
                         modifier = Modifier.testTag("body-profile-error")
                     )
                 }
+                }
             }
         }
 
@@ -311,24 +334,23 @@ private fun WeightHistorySection(
 
     Text("体重趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     if (history.isNotEmpty()) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            WeightRange.entries.forEach { range ->
-                LiquidGlassFilterChip(
-                    selected = activeRange == range,
-                    onClick = {
-                        activeRange = range
-                        selectedIndex = null
-                    },
+        LiquidButtonGroup(
+            options = WeightRange.entries.map { range ->
+                LiquidButtonGroupOption(
+                    key = range.name,
                     label = range.label,
-                    modifier = Modifier.weight(1f).testTag("body-weight-range-${range.name}"),
-                    role = Role.RadioButton
+                    testTag = "body-weight-range-${range.name}"
                 )
-            }
-        }
+            },
+            selectedKey = activeRange.name,
+            onSelect = { key ->
+                activeRange = WeightRange.valueOf(key)
+                selectedIndex = null
+            },
+            modifier = Modifier.testTag("body-weight-range-group"),
+            compact = true,
+            height = 40.dp
+        )
     }
 
     when {

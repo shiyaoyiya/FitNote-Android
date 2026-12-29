@@ -1,5 +1,8 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.ContainerProgressHandle
+import com.fitnote.app.ui.components.ContainerTransitionState
+import com.fitnote.app.ui.components.LocalContainerTransitionState
 import com.fitnote.app.ui.components.GlassAlert
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -40,8 +43,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.coroutines.resume
@@ -51,7 +57,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +68,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
@@ -91,6 +100,12 @@ import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
 import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.GlassDialogHost
+import com.fitnote.app.ui.components.GlassDialogHostState
+import com.fitnote.app.ui.components.GlassBubbleDialog
+import com.fitnote.app.ui.components.GlassBubbleDialogHost
+import com.fitnote.app.ui.components.GlassMorphDialogHost
+import com.fitnote.app.ui.components.GlassMorphDialogHostState
+import com.fitnote.app.ui.components.GlassMenuOverlayHost
 import com.fitnote.app.ui.components.GlassSheetHost
 import com.fitnote.app.ui.components.LocalWorkoutShare
 import com.fitnote.app.ui.components.ShareSession
@@ -100,15 +115,22 @@ import com.fitnote.app.ui.components.GlassTabBarInset
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassBackdrop
 import com.fitnote.app.ui.components.LocalGlassDialogHost
+import com.fitnote.app.ui.components.LocalGlassBubbleDialog
+import com.fitnote.app.ui.components.LocalGlassMorphDialog
+import com.fitnote.app.ui.components.LocalGlassMenuOverlay
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LiquidBottomBar
+import ui.feice.mochi.navigation.mochiGuideAnchor
 import com.fitnote.app.ui.components.LiquidTab
 import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.LocalVisualEffects
 import com.fitnote.app.ui.components.ProgressiveBlurFade
 import com.fitnote.app.ui.components.rememberGlassDialogHostState
+import com.fitnote.app.ui.components.rememberGlassBubbleDialogHostState
+import com.fitnote.app.ui.components.rememberGlassMorphDialogHostState
+import com.fitnote.app.ui.components.rememberGlassMenuOverlayState
 import com.fitnote.app.ui.components.rememberGlassSheetHostState
 import com.fitnote.app.ui.theme.*
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -236,6 +258,8 @@ internal class PagePushSlideHost {
     var claimSeq: Long = 0L
     /** 当前仍处于 NavHost 组合里的沉浸页数量：预测性返回要等旧子页真正被移除后再恢复实时层。 */
     var immersiveComposed by mutableIntStateOf(0)
+    /** 预测性返回落定出栈瞬间：立刻卸载所有沉浸页内容，旧页哪怕还留在 NavHost 过渡里也画不出、点不到。 */
+    var suppressContent by mutableStateOf(false)
 
     fun syncStack(ids: List<String>, topRoute: String?, motion: Boolean, suppressSlide: Boolean = false): Boolean {
         if (ids == lastIds) return false
@@ -459,7 +483,9 @@ private fun TopTabPagesHost(
     onRequestedTabConsumed: () -> Unit,
     workoutShare: WorkoutShareState,
     covered: Boolean,
-    predictiveReveal: () -> Float = { 0f }
+    predictiveReveal: () -> Float = { 0f },
+    /** 容器子页返回出栈后、返回封面接管前的两帧：冻结来源快照已铺在底层，顶部页不能再盖在它上面画。 */
+    underlaySnapshotShown: Boolean = false
 ) {
     // 首屏稳定后把两个轻量本地顶部页依次在后台预组合（隐藏页只测量/组合、不绘制，不预热 Shader）：
     // 首次点进模板/动作时不再承担整页首次组合与布局的长帧。
@@ -511,8 +537,10 @@ private fun TopTabPagesHost(
                     } else Modifier
                 )
                 .drawWithContent {
-                    // 预测性返回预览期间即使沉浸页已完全盖住，也要把顶部页露出来垫在缩小的卡片后面。
-                    if (covered && predictiveReveal() <= 0.001f && route !in topLevelRoutes) return@drawWithContent
+                    // 预测性返回预览期间只有训练页要把顶部日历露出来垫在缩小的卡片后面；
+                    // 容器变换子页已有来源页位图快照垫底，日历再画就会和来源页叠在一起。
+                    if (covered && (route != "workout/{date}" || predictiveReveal() <= 0.001f || underlaySnapshotShown) &&
+                        (route !in topLevelRoutes || underlaySnapshotShown)) return@drawWithContent
                     drawContent()
                 }
         ) {
@@ -672,11 +700,27 @@ private fun rememberFitNoteNavHostController(): FitNoteNavHostController {
  * 的 AmbientBackground），底下的日历顶栏、月历和底栏就会整页透出来闪一下。铺一层不透明
  * 背景后过渡帧里只会看到完整的旧页，下一帧直接切回日历，不再出现叠影。
  */
+/** 走通用容器变换引擎的 NavHost 子页路由（统一由 ContainerRoutes 路由表维护）。 */
+private fun isContainerChildRoute(route: String): Boolean =
+    com.fitnote.app.ui.components.ContainerRoutes.isContainerRoute(route)
+
+private enum class ContainerDialogScene { None, LabDialog, MePanel }
+
+/** 每个容器子页路由对应的一帧“来源页”冻结快照 + 来源页上是否有需要静态复刻的弹窗场景 + 来源页所在的顶部 tab。 */
+private data class ContainerUnderlayFrame(
+    val image: ImageBitmap,
+    val dialogScene: ContainerDialogScene,
+    val sourceRoute: String? = null
+)
+
 @Composable
 private fun ImmersivePage(
     dark: Boolean,
     selfManagedTopChrome: Boolean = false,
     backdropAlpha: (() -> Float)? = null,
+    // 容器变换页（模板详情/动作历史）：不铺整屏环境底、不加状态栏/导航栏内边距，
+    // 让页面本身从来源卡片矩形内展开，底层列表在展开过程中一直露在卡片外；内边距由页面内容自己处理。
+    containerTransform: Boolean = false,
     content: @Composable () -> Unit
 ) {
     // 由 FitNoteRoot 在重组体里按返回栈登记（push 时）；只有新组合出来的这个页面会领取到滑入。
@@ -698,7 +742,8 @@ private fun ImmersivePage(
             pushSlide.offset.animateTo(0f, Motion.spec(Motion.Present))
         }
     }
-    Box(
+    val bodySuppressed = pushHost?.suppressContent == true
+    if (!bodySuppressed) Box(
         Modifier
             .fillMaxSize()
             .then(
@@ -717,24 +762,27 @@ private fun ImmersivePage(
                 }
             )
     ) {
-        AmbientBackground(
-            dark,
-            Modifier.fillMaxSize().then(
-                if (backdropAlpha != null) Modifier.graphicsLayer { alpha = backdropAlpha().coerceIn(0f, 1f) }
-                else Modifier
+        if (!containerTransform) {
+            AmbientBackground(
+                dark,
+                Modifier.fillMaxSize().then(
+                    if (backdropAlpha != null) Modifier.graphicsLayer { alpha = backdropAlpha().coerceIn(0f, 1f) }
+                    else Modifier
+                )
             )
-        )
+        }
         Box(
             Modifier
                 .fillMaxSize()
                 .then(
-                    if (selfManagedTopChrome) Modifier.navigationBarsPadding()
+                    if (containerTransform) Modifier
+                    else if (selfManagedTopChrome) Modifier.navigationBarsPadding()
                     else Modifier.statusBarsPadding().navigationBarsPadding()
                 )
         ) {
             content()
         }
-    }
+    } else Box(Modifier.fillMaxSize())
 }
 
 /** Top bar title per bottom tab; calendar keeps the FitNote brand name. */
@@ -808,16 +856,64 @@ fun FitNoteRoot(
     val autoBackup by vm.autoBackupState.collectAsStateWithLifecycle()
     // 五页共用的「我的」面板与自动备份弹窗、备份页初始分段请求。
     var showMePanel by remember { mutableStateOf(false) }
+    // 弹窗进入子页期间真实宿主会临时隐藏，把滚动位置提升到根布局，返回时菜单停在原来那一屏。
+    val mePanelScrollState = androidx.compose.foundation.rememberScrollState()
+    // 从更多弹窗点菜单行进入子页后，弹窗保持打开并冻结成来源场景垫在容器页下面；
+    // 返回后弹窗仍在原处，并短暂高亮刚才点的行。
+    var mePanelFrozen by remember { mutableStateOf(false) }
+    var mePanelHighlightKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(mePanelHighlightKey) {
+        if (mePanelHighlightKey != null) {
+            kotlinx.coroutines.delay(900)
+            mePanelHighlightKey = null
+        }
+    }
+    LaunchedEffect(showMePanel) {
+        if (!showMePanel) {
+            mePanelFrozen = false
+            mePanelHighlightKey = null
+            // 每次重新打开「我的」菜单都从顶部开始；进入子页时 showMePanel 仍为 true，不会重置。
+            mePanelScrollState.scrollTo(0)
+        }
+    }
     var showAutoBackupDialog by remember { mutableStateOf(false) }
+    var headerMeBounds by remember { mutableStateOf(Rect.Zero) }
+    var autoBackupAnchor by remember { mutableStateOf(Rect.Zero) }
     // 第一次训练新手指引弹窗：没有完整训练记录且未勾选「不再提示」时，每次进入前台都提醒。
     var showFirstWorkoutGuide by rememberSaveable { mutableStateOf(false) }
     var guideDontShowAgain by rememberSaveable { mutableStateOf(false) }
+    // 首页三步分步引导（MochiGuideHost）：-1 隐藏，0 今日训练按钮，1 日历，2 底栏。
+    var homeTourStep by rememberSaveable { mutableIntStateOf(-1) }
+    val homeTourSteps = remember {
+        listOf(
+            ui.feice.mochi.navigation.MochiGuideStep(
+                anchorKey = "guide-today",
+                title = "开始今天的训练",
+                message = "点这里选模板或添加动作，练完这里会显示今天的训练量。"
+            ),
+            ui.feice.mochi.navigation.MochiGuideStep(
+                anchorKey = "guide-calendar",
+                title = "翻看每一天",
+                message = "左右滑切换月份，点日期格查看或补记当天的训练。"
+            ),
+            ui.feice.mochi.navigation.MochiGuideStep(
+                anchorKey = "guide-tabs",
+                title = "底栏切换功能",
+                message = "模板、动作、统计和「我的」都在底栏。轻点空白处看下一步。"
+            )
+        )
+    }
     var guideForegroundEntry by remember { mutableIntStateOf(0) }
     var guideHandledEntry by remember { mutableIntStateOf(-1) }
     val updateDialogVisible by com.fitnote.app.update.UpdateCenter.dialogVisible.collectAsStateWithLifecycle()
     val closeFirstWorkoutGuide: () -> Unit = {
         if (guideDontShowAgain) vm.dismissFirstWorkoutGuideForever()
         showFirstWorkoutGuide = false
+        // 看完图文说明后，若没勾「不再提示」且从没看过首页分步引导，就在真实首页上走一遍三步引导。
+        if (!guideDontShowAgain && !vm.hasHomeTourSeen()) {
+            vm.markHomeTourSeen()
+            homeTourStep = 0
+        }
     }
     var backupTabRequest by rememberSaveable { mutableIntStateOf(-1) }
     val feedbackIdentity = (accountState.session as? SessionState.Authenticated)
@@ -828,12 +924,12 @@ fun FitNoteRoot(
     }
     LaunchedEffect(accountState.serverUrl, accountState.session, notificationVm) {
         notificationVm.bindAccount(accountState.serverUrl, accountState.session) { expected, reason ->
-            accountVm.invalidateCloudSession(expected, reason)
+            accountVm.revalidateCloudSession(expected, reason)
         }
     }
     LaunchedEffect(accountState.serverUrl, accountState.session, vm) {
         vm.bindAutoBackupAccount(accountState.serverUrl, accountState.session) { expected, reason ->
-            accountVm.invalidateCloudSession(expected, reason)
+            accountVm.revalidateCloudSession(expected, reason)
         }
     }
     val entry by nav.currentBackStackEntryAsState()
@@ -847,11 +943,73 @@ fun FitNoteRoot(
             withFrameNanos { }
             chromeRoute = route
         }
+        if (route.isNotEmpty() && route != "calendar") homeTourStep = -1
     }
     val backdrop = rememberLayerBackdrop()
     val ambientBackdrop = rememberLayerBackdrop()
+    // 整屏根图层：把「页面 + 底栏 + 弹窗/暗幕」整层录下来。容器子页进入/返回期间垫在下面的来源页快照
+    // 必须包含底栏和菜单弹窗（与返回后的真实画面逐像素一致），这样收回落定和撤封面时才不会出现
+    // 弹窗先消失、底栏晚一拍补出来、或子页页头残影等任何闪动。
+    val rootSnapshotLayer = rememberGraphicsLayer()
+    // 容器变换子页的底层快照：进入子页前把“来源页”整页（组件调试页/模板中心/训练页等）拷成位图，
+    // 子页展开/预测性返回拖动/收回/返回按钮过渡期间都垫在子页下面，不再露出顶层日历造成闪断。
+    // 必须拷位图而不是引用 graphicsLayer：GraphicsLayer 里记录的仍是活的页面内容，子页一开就被重录成空页。
+    // 按 NavBackStackEntry id 保存每一层子页自己的来源快照：嵌套进入（如 更多弹窗→分化计划→我的分享）
+    // 返回外层时仍能取回外层自己的来源页快照，不会把内层快照当成外层背景。
+    val containerUnderlayFrames = remember { mutableStateMapOf<String, ContainerUnderlayFrame>() }
+    var holdUnderlayFrame by remember { mutableStateOf<ContainerUnderlayFrame?>(null) }
+    val underlayScope = rememberCoroutineScope()
+    // 更多弹窗点菜单行导航前同步打标：onDestinationChanged 回调发生在重组之前，不能依赖刚写入的 state。
+    val mePanelNavPending = remember { booleanArrayOf(false) }
+    DisposableEffect(nav, backdrop) {
+        val listener = object : NavController.OnDestinationChangedListener {
+            override fun onDestinationChanged(
+                controller: NavController,
+                destination: NavDestination,
+                arguments: android.os.Bundle?,
+            ) {
+                val destEntry = controller.currentBackStackEntry
+                // 清掉已不在返回栈里的旧快照，避免整屏位图长期占用内存。
+                val aliveIds = controller.currentBackStack.value.mapTo(HashSet()) { it.id }
+                containerUnderlayFrames.keys.toList().forEach { id ->
+                    if (id !in aliveIds) containerUnderlayFrames.remove(id)
+                }
+                val destRoute = destination.route.orEmpty()
+                if (!isContainerChildRoute(destRoute)) return
+                val destId = destEntry?.id ?: return
+                // 出栈回到已存在的容器子页时保留它进入时抓好的快照，不能被弹出页的画面覆盖。
+                if (containerUnderlayFrames.containsKey(destId)) return
+                val sourceRoute = controller.previousBackStackEntry?.destination?.route.orEmpty()
+                val dialogScene = when {
+                    destRoute == "lab/container/{key}" &&
+                        sourceRoute == "component-lab" &&
+                        ContainerLabDialogState.open -> ContainerDialogScene.LabDialog
+                    mePanelNavPending[0] -> ContainerDialogScene.MePanel
+                    else -> ContainerDialogScene.None
+                }
+                mePanelNavPending[0] = false
+                val layer = rootSnapshotLayer
+                // API 28+ 的 toImageBitmap 是同步的（Picture→Bitmap），UNDISPATCHED 在 navigate 当帧立刻抓，
+                // 此时根图层里还是上一帧完整的整屏来源画面（含底栏、暗幕和打开的菜单弹窗）。
+                underlayScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { layer.toImageBitmap() }.getOrNull()?.let { bitmap ->
+                        val frame = ContainerUnderlayFrame(bitmap, dialogScene, sourceRoute.takeIf { it.isNotEmpty() })
+                        containerUnderlayFrames[destId] = frame
+                        holdUnderlayFrame = frame
+                    }
+                }
+            }
+        }
+        nav.addOnDestinationChangedListener(listener)
+        onDispose { nav.removeOnDestinationChangedListener(listener) }
+    }
     val sheetHost = rememberGlassSheetHostState()
     val dialogHost = rememberGlassDialogHostState()
+    val morphDialogHost = rememberGlassMorphDialogHostState()
+    // 更多弹窗专用宿主：与页面内其他 GlassMorphDialog 隔离，容器变换期间才能单独冻结到来源场景层。
+    val mePanelMorphHost = rememberGlassMorphDialogHostState()
+    val bubbleDialogHost = rememberGlassBubbleDialogHostState()
+    val menuOverlayHost = rememberGlassMenuOverlayState()
     val colors = MaterialTheme.colorScheme
     val snackbar = remember { SnackbarHostState() }
     val pending by vm.pendingImport.collectAsStateWithLifecycle()
@@ -898,7 +1056,8 @@ fun FitNoteRoot(
         ids = backStackNow.map { it.id },
         topRoute = backStackNow.lastOrNull()?.destination?.route,
         motion = transitionMotion,
-        suppressSlide = workoutShare.shouldSuppressPushSlide(backStackNow.lastOrNull()?.destination?.route) || backStackNow.lastOrNull()?.destination?.route == "template/{id}"
+        suppressSlide = workoutShare.shouldSuppressPushSlide(backStackNow.lastOrNull()?.destination?.route) ||
+            isContainerChildRoute(backStackNow.lastOrNull()?.destination?.route.orEmpty())
     )
     if (pushedImmersiveNow) {
         // 占位过渡期间接管返回请求（见 FitNoteNavHostController 注释）：默认立刻自绘向右滑出，不等占位结束。
@@ -1024,12 +1183,27 @@ fun FitNoteRoot(
     // 沉浸页完全盖住顶部页之前，保活的顶部页仍需垫在底下（共享元素等待起飞、整宽滑入进行中）；
     // 盖住后停止整块绘制，节沉浸页的绘制开销。
     var topPagesCovered by remember { mutableStateOf(false) }
+    val containerTransition = remember { ContainerTransitionState() }
     LaunchedEffect(route, pushSlideHost) {
         if (route in topLevelRoutes) {
             topPagesCovered = false
             return@LaunchedEffect
         }
         if (topPagesCovered) return@LaunchedEffect
+        if (isContainerChildRoute(route)) {
+            // 卡片→详情容器变换：展开期间底层列表必须继续绘制，等窗口铺满/动画结束再停画。
+            withFrameNanos { }
+            withFrameNanos { }
+            if (containerTransition.keepUnderlying) {
+                withTimeoutOrNull(1500) {
+                    snapshotFlow { containerTransition.keepUnderlying }.first { !it }
+                }
+            } else {
+                delay(520)
+            }
+            topPagesCovered = true
+            return@LaunchedEffect
+        }
         if (route == "workout/{date}") {
             val s = workoutShare.session
             if (s != null) {
@@ -1385,6 +1559,9 @@ fun FitNoteRoot(
     // Top-level tabs keep the floating glass bar and the FitNote header; every secondary page
     // (workout, template detail, account, feedback, reminders, ...) is full-screen.
     val immersive = chromeRoute.isNotEmpty() && chromeRoute !in topLevelRoutes
+    // route 比 chromeRoute 早一帧切到子页：进入沉浸页当帧就要按子页处理底栏显隐和底部留白，
+    // 否则真实底栏会在新页第一帧露出来，还会按旧的 fade+slide 退出动画往下动一下。
+    val enteringImmersive = route.isNotEmpty() && route !in topLevelRoutes
     val appContext = LocalContext.current.applicationContext
     val signedInNow by rememberUpdatedState(accountState.session is SessionState.Authenticated)
     // 顶栏重构：左侧标题不变，右侧五个主页面共用一个「我的」头像圆钮，
@@ -1402,7 +1579,11 @@ fun FitNoteRoot(
                 Text(
                     title,
                     color = colors.onBackground,
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = if (title == "FitNote") {
+                        MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp)
+                    } else {
+                        MaterialTheme.typography.headlineMedium
+                    },
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.clickable {
                         requestTopTab("calendar")
@@ -1412,7 +1593,10 @@ fun FitNoteRoot(
                 MeHeaderButton(
                     accountState = accountState,
                     hasRedDot = notificationUnreadCount > 0L,
-                    onClick = { showMePanel = true }
+                    onClick = { bounds ->
+                        headerMeBounds = bounds
+                        showMePanel = !showMePanel
+                    }
                 )
             }
         }
@@ -1429,8 +1613,18 @@ fun FitNoteRoot(
             if (foreground) {
                 guideForegroundEntry++
                 com.fitnote.app.update.UpdateCenter.onAppForeground(appContext)
-                if (signedInNow) notificationVm.refresh()
+                // 进程存活期间令牌可能已超过 2 小时有效期：回前台先续期/恢复待验证会话，
+                // 再刷新通知与自动备份，避免拿过期令牌请求收到 401 后把用户登出。
+                accountVm.ensureSessionFresh()
+                if (accountVm.state.value.session is SessionState.Authenticated) notificationVm.refresh()
             }
+        }
+    }
+    // 长时间停留在前台时定期检查令牌到期时间，临期自动续期；后台不联网（协程随帧时钟暂停）。
+    LaunchedEffect(accountVm) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            accountVm.ensureSessionFresh()
         }
     }
     // 没有完整训练记录时，每次进入前台都弹出 5 步快速开始；更新弹窗占用同一玻璃弹窗宿主时先让路。
@@ -1454,24 +1648,50 @@ fun FitNoteRoot(
         LocalTopLevelSwitch provides requestTopTab,
         LocalPagePushSlide provides pushSlideHost,
         LocalPageAnimatorScale provides systemAnimatorScale,
+        com.fitnote.app.ui.components.LocalContainerAnimatorScale provides systemAnimatorScale,
         LocalBackgroundResultCache provides backgroundCache,
         LocalGlassBackdrop provides backdrop,
         LocalSurfaceBackdrop provides ambientBackdrop,
         LocalGlassSheetHost provides sheetHost,
         LocalGlassDialogHost provides dialogHost,
-        LocalBottomContentInset provides if (immersive) 0.dp else GlassTabBarInset,
-        LocalWorkoutShare provides workoutShare
+        LocalGlassMorphDialog provides morphDialogHost,
+        LocalGlassBubbleDialog provides bubbleDialogHost,
+        LocalGlassMenuOverlay provides menuOverlayHost,
+        LocalBottomContentInset provides if (immersive || enteringImmersive) 0.dp else GlassTabBarInset,
+        LocalWorkoutShare provides workoutShare,
+        LocalContainerTransitionState provides containerTransition
     ) {
-    Box(Modifier.fillMaxSize()) {
+    com.fitnote.app.ui.components.FitNoteMochiTheme {
+    ui.feice.mochi.navigation.MochiGuideHost(
+        step = homeTourSteps.getOrNull(homeTourStep),
+        onDismiss = {
+            homeTourStep = if (homeTourStep >= homeTourSteps.lastIndex) -1 else homeTourStep + 1
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+    Box(
+        Modifier.fillMaxSize().drawWithContent {
+            rootSnapshotLayer.record { this@drawWithContent.drawContent() }
+            drawLayer(rootSnapshotLayer)
+        }
+    ) {
         // The whole page layer (ambient background + header + current screen) is recorded as the
         // backdrop, so the floating glass tab bar above it refracts live page content.
         // 预测性返回（#86/#88）：只走系统手势回调，不再自绘全屏右滑——避免拖动滑杆/按钮时误触发返回。
         // 返回过程中当前子页缩成圆角卡片（mochi 同款 86%），底层顶部页铺满露出。
+        // 预测性返回是每个页面返回的必经之路：统一走根布局（与训练页同款浮层，左右边缘触发偏移方向不同）；
+        // 容器变换页松手后由根布局沿同一条路径收回到来源元素。
         val swipeBackEnabled = transitionMotion && route.isNotEmpty() && route !in topLevelRoutes
         val swipeBack = remember { Animatable(0f) }
         // 松手后沿预测性返回卡片继续收回到“进入来源”的位置（日历日期格 / 模板卡片）。
         val predictiveReturn = remember { Animatable(0f) }
         var predictiveClosing by remember { mutableStateOf(false) }
+        // 松手收回落定、已经调用出栈后：在旧子页真正从组合树移除前把 NavHost 实时层藏起来，
+        // 避免它在变换复位的那一帧以整屏重新露出来（随后再侧滑/原地闪掉）。
+        var predictivePopped by remember { mutableStateOf(false) }
+        // 返回落定后的短暂冻结封面：目标页在下面先把首帧（尤其液态玻璃 backdrop）画稳，
+        // 上面用来源页冻结快照盖住 3~4 帧再撤，避免旧页刚移除时目标页首帧花屏闪一下。
+        var containerReturnHold by remember { mutableStateOf(false) }
         var predictiveTarget by remember { mutableStateOf<PredictiveReturnOrigin?>(null) }
         // 松手瞬间抓下的静态卡片图：之后只移动这张图回来源位置，不再逐帧重绘整张子页。
         var predictiveSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -1483,25 +1703,83 @@ fun FitNoteRoot(
         var swipeFromRight by remember { mutableStateOf(false) }
         var suppressPredictiveExitRoute by remember { mutableStateOf<String?>(null) }
         var suppressPredictiveExitEntryId by remember { mutableStateOf<String?>(null) }
+        val immediateContainerPop: () -> Unit = {
+            val cur = nav.currentBackStackEntry
+            val curId = cur?.id
+            val curRoute = cur?.destination?.route
+            val frozenUnderlay = curId?.let { containerUnderlayFrames[it] }
+            suppressPredictiveExitRoute = curRoute
+            suppressPredictiveExitEntryId = curId
+            skipNextReturnDelay = true
+            // 收回已落到 p=0（来源页快照 + 弹窗场景正在屏幕上），出栈当帧立刻把同一份冻结快照
+            // 提到最上层做“返回封面”，全程连续覆盖，绝不在出栈后先露出未画稳的目标页、再盖回快照。
+            // 封面下方放真实目标页照常组合/绘制（AmbientBackground、顶部页、真实弹窗宿主与 backdrop），
+            // 等它画稳几帧后再一次性撤掉封面，只发生一次“冻结画面 → 真实页面”的无缝交接。
+            if (frozenUnderlay != null) {
+                holdUnderlayFrame = frozenUnderlay
+                containerReturnHold = true
+            } else {
+                holdUnderlayFrame = null
+            }
+            nav.popBackStack()
+            if (curId != null) {
+                pageScope.launch {
+                    // 保持 suppress 标记直到返回栈切到来源页、且 NavHost 有两帧时间把旧子页移出组合；
+                    // 不再等 immersiveComposed 计数变小：来源页自己的 ImmersivePage 会同时重新组合，
+                    // 计数一减一增始终不小于出栈前的值，会白等满超时。
+                    withTimeoutOrNull(400) {
+                        snapshotFlow { nav.currentBackStackEntry?.id }.first { it != curId }
+                    }
+                    if (frozenUnderlay != null) {
+                        // 封面期间真实目标页已经在下面完整绘制：等它（尤其弹窗玻璃 backdrop）稳定几帧再交接。
+                        repeat(4) { withFrameNanos { } }
+                        containerReturnHold = false
+                    } else {
+                        repeat(2) { withFrameNanos { } }
+                    }
+                    if (nav.currentBackStackEntry?.id != curId) {
+                        if (suppressPredictiveExitRoute == curRoute) suppressPredictiveExitRoute = null
+                        if (suppressPredictiveExitEntryId == curId) suppressPredictiveExitEntryId = null
+                    }
+                    containerTransition.returning = false
+                    holdUnderlayFrame = null
+                }
+            } else {
+                pushSlideHost.suppressContent = false
+                containerTransition.returning = false
+                containerReturnHold = false
+                holdUnderlayFrame = null
+            }
+        }
         if (swipeBackEnabled) {
             androidx.activity.compose.PredictiveBackHandler { backEvents ->
                 try {
                     backEvents.collect { event ->
                         if (!predictiveClosing) {
+                            predictivePopped = false
+                            // 拖动阶段（未松手）：子页缩成 86% 圆角浮层卡片、背景压暗，底层页面实时露出，
+                            // 和训练页预测性返回同款；此时不往来源卡片收，只有松手才收回去。
+                            containerTransition.keepUnderlying = true
                             swipeFromRight = event.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
                             swipeBack.snapTo(event.progress.coerceIn(0f, 1f))
                         }
                     }
                     val exitingRoute = route
                     val exitingEntry = nav.currentBackStackEntry
-                    val origin: PredictiveReturnOrigin? = when (exitingRoute) {
-                        "template/{id}" -> {
-                            val id = exitingEntry?.arguments?.getString("id")
-                            id?.let { TemplateShareOrigin.rectFor(it) }
-                                ?.takeIf { it.width > 1f && it.height > 1f }
-                                ?.let { PredictiveReturnOrigin(it, with(rootDensity) { 18.dp.toPx() }) }
+                    // 记录出栈前仍在组合里的沉浸页数量（可能不止本页，例如训练页上再开动作历史）：
+                    // 出栈后数量变少才算本页真正从组合里移除。
+                    val baseImmersive = pushSlideHost.immersiveComposed
+                    // 该路由对应的容器来源 key：松手收回到来源后要用它触发“回到现场”动作（如重开弹窗并高亮来源行）。
+                    val exitingSourceKey: String? =
+                        com.fitnote.app.ui.components.ContainerRoutes.sourceKey(exitingRoute, exitingEntry?.arguments)
+                    val origin: PredictiveReturnOrigin? = when {
+                        exitingSourceKey != null -> {
+                            com.fitnote.app.ui.components.ContainerSourceRegistry
+                                .resolveOrigin(exitingSourceKey)
+                                ?.takeIf { it.bounds.width > 1f && it.bounds.height > 1f }
+                                ?.let { PredictiveReturnOrigin(it.bounds, it.cornerPx) }
                         }
-                        "workout/{date}" -> workoutShare.session?.source?.container
+                        exitingRoute == "workout/{date}" -> workoutShare.session?.source?.container
                             ?.takeIf { it.bounds.width > 1f && it.bounds.height > 1f }
                             ?.let { PredictiveReturnOrigin(it.bounds, it.cornerPx) }
                         else -> null
@@ -1509,86 +1787,134 @@ fun FitNoteRoot(
                     suppressPredictiveExitRoute = exitingRoute
                     suppressPredictiveExitEntryId = exitingEntry?.id
                     predictiveTarget = origin
+                    val containerExit = isContainerChildRoute(exitingRoute)
                     predictiveClosing = true
-                    val releaseP = swipeBack.value.coerceIn(0f, 1f)
-                    val releaseFromRight = swipeFromRight
                     pageScope.launch {
-                        // 第二段：从松手时的缩小预览卡直接收拢/飞回来源位置（若没有来源则原地淡出），
-                        // 全程保持缩小态，绝不弹回整屏；收完再真正出栈，避免子页残留在底栏上。
-                        // 先抓下当前这一帧预览卡：抓到了就用静态图做飞行（帧率稳），抓失败才退回实时图层缩放。
-                        val full = captureWindowBitmapForPredictive(predictiveContext)
-                        if (full != null) {
-                            val w = full.width.toFloat()
-                            val h = full.height.toFloat()
-                            val s0 = 1f - 0.14f * releaseP
-                            val dir = if (releaseFromRight) -1f else 1f
-                            val leftPx = w * (1f - s0) / 2f + w * 0.03f * releaseP * dir
-                            val topPx = h * (1f - s0) / 2f
-                            val rightPx = w * (1f + s0) / 2f + w * 0.03f * releaseP * dir
-                            val bottomPx = h * (1f + s0) / 2f
-                            val l = kotlin.math.floor(leftPx.toDouble()).toInt().coerceIn(0, (full.width - 1).coerceAtLeast(0))
-                            val tpx = kotlin.math.floor(topPx.toDouble()).toInt().coerceIn(0, (full.height - 1).coerceAtLeast(0))
-                            val r = kotlin.math.ceil(rightPx.toDouble()).toInt().coerceIn(l + 1, full.width.coerceAtLeast(l + 1))
-                            val b = kotlin.math.ceil(bottomPx.toDouble()).toInt().coerceIn(tpx + 1, full.height.coerceAtLeast(tpx + 1))
-                            if (r > l && b > tpx) {
-                                val cropped = android.graphics.Bitmap.createBitmap(full, l, tpx, r - l, b - tpx).asImageBitmap()
-                                predictiveSnapFrom = Rect(leftPx, topPx, rightPx, bottomPx)
-                                predictiveSnapCorner = with(rootDensity) { 36.dp.toPx() } * releaseP * s0
-                                predictiveSnapshot = cropped
+                        try {
+                            // 松手阶段：从松手时的浮层卡片位置直接收拢回来源卡片（没有来源则原地缩小淡出）；
+                            // 实时图层缩放，不抓窗口截图，松手后立刻开始动画。
+                            predictiveReturn.snapTo(0f)
+                            val duration = if (origin != null) 280 else 150
+                            predictiveReturn.animateTo(
+                                1f,
+                                tween(duration, easing = androidx.compose.animation.core.CubicBezierEasing(0.35f, 0f, 0.2f, 1f))
+                            )
+                            // 卡片已落到来源位置：立刻把 NavHost 实时层藏起来 + 卸载旧页内容再出栈。
+                            // 旧子页随后会留在 NavHost 里直到退出过渡结束，这期间既看不见（图层隐藏+内容卸载）
+                            // 也点不到（没有子页交互节点），彻底避免卡片收好后子页又整屏闪一下。
+                            predictivePopped = true
+                            holdUnderlayFrame = exitingEntry?.id?.let { containerUnderlayFrames[it] }
+                            // 容器子页已由 predictivePopped 整层隐藏，不再销毁重建其内容，避免返回时重播展开动画闪一下。
+                            if (!containerExit) pushSlideHost.suppressContent = true
+                            skipNextReturnDelay = true
+                            nav.completeEarlyPop()
+                            // 容器已收回来源位置：恢复现场（如弹窗行来源 → 无动画重开弹窗并高亮该行）。
+                            exitingSourceKey?.let {
+                                com.fitnote.app.ui.components.ContainerSourceRegistry.invokeReturnAction(it)
                             }
-                            full.recycle()
+                            // 等返回栈切到来源页，并给 NavHost 两帧时间把旧页移出组合（不按沉浸页计数判断：
+                            // 来源页自己的 ImmersivePage 同时重新组合，计数一减一增不会变小）。
+                            withTimeoutOrNull(400) {
+                                snapshotFlow { nav.currentBackStackEntry?.destination?.route }.first { it != exitingRoute }
+                            }
+                            repeat(2) { withFrameNanos { } }
+                            if (exitingRoute == "workout/{date}") {
+                                val s = workoutShare.session
+                                if (s != null) workoutShare.clear(s)
+                            }
+                            // 同一帧先用冻结封面盖住上层，再恢复底层页、卸载标记与各动画状态，最后才撤掉 NavHost 隐藏；
+                            // 目标页在封面下面画稳 4 帧再撤封面，避免目标页首帧花屏闪一下。
+                            containerReturnHold = true
+                            topPagesCovered = false
+                            containerTransition.keepUnderlying = false
+                            predictiveSnapshot = null
+                            predictiveClosing = false
+                            predictiveTarget = null
+                            swipeBack.snapTo(0f)
+                            predictiveReturn.snapTo(0f)
+                            if (!containerExit) pushSlideHost.suppressContent = false
+                            if (suppressPredictiveExitRoute == exitingRoute) suppressPredictiveExitRoute = null
+                            if (suppressPredictiveExitEntryId == exitingEntry?.id) suppressPredictiveExitEntryId = null
+                            predictivePopped = false
+                            repeat(4) { withFrameNanos { } }
+                            // 更多弹窗的玻璃宿主在容器子页打开时被卸载，返回时才重新挂载：
+                            // 刚挂载的前几帧只有空白玻璃或透明文字（玻璃层/内容层还没画齐），
+                            // 等宿主真正画稳几帧再撤封面，避免撤封面瞬间闪一下透明菜单。
+                            if (mePanelMorphHost.entry != null && mePanelMorphHost.drawnFrames < 4) {
+                                withTimeoutOrNull(400) {
+                                    while (mePanelMorphHost.drawnFrames < 4) {
+                                        mePanelMorphHost.warmTick++
+                                        withFrameNanos { }
+                                    }
+                                }
+                            }
+                            containerReturnHold = false
+                            holdUnderlayFrame = null
+                        } finally {
+                            // 异常路径也不能把底层页面一直锁在隐藏/屏蔽状态。
+                            if (nav.currentBackStackEntry?.destination?.route != exitingRoute) {
+                                topPagesCovered = false
+                                containerTransition.keepUnderlying = false
+                                predictiveClosing = false
+                                pushSlideHost.suppressContent = false
+                                predictivePopped = false
+                                containerReturnHold = false
+                                holdUnderlayFrame = null
+                            }
                         }
-                        if (predictiveSnapshot != null) {
-                            // 等静态卡片图真正上屏并替换掉实时子页，再开始计时飞行。
-                            withFrameNanos { }
-                            withFrameNanos { }
-                        }
-                        predictiveReturn.snapTo(0f)
-                        val duration = if (origin != null) 300 else 160
-                        predictiveReturn.animateTo(
-                            1f,
-                            tween(duration, easing = androidx.compose.animation.core.CubicBezierEasing(0.35f, 0f, 0.2f, 1f))
-                        )
-                        skipNextReturnDelay = true
-                        nav.completeEarlyPop()
-                        withTimeoutOrNull(1200) {
-                            snapshotFlow { nav.currentBackStackEntry?.destination?.route }.first { it != exitingRoute }
-                        }
-                        // 不能靠固定 delay 猜退出过渡时长：必须等旧子页真正从 NavHost 组合里 dispose 掉
-                        // （退出过渡彻底结束）再恢复实时层，否则底栏已经出来时旧子页会再露出来闪一帧甚至停几帧。
-                        withTimeoutOrNull(1500) {
-                            snapshotFlow { pushSlideHost.immersiveComposed }.first { it == 0 }
-                        }
-                        withFrameNanos { }
-                        withFrameNanos { }
-                        if (exitingRoute == "workout/{date}") {
-                            val s = workoutShare.session
-                            if (s != null) workoutShare.clear(s)
-                        }
-                        // 旧页已经从组合中移除：同一帧里撤掉静态卡片并恢复实时层。
-                        // 不能先 snapTo(0) 再清 snapshot——那样卡片会以 t=0、alpha=1 回弹到松手位置闪一帧（慢时停几帧）。
-                        predictiveSnapshot = null
-                        predictiveClosing = false
-                        predictiveTarget = null
-                        swipeBack.snapTo(0f)
-                        predictiveReturn.snapTo(0f)
-                        if (suppressPredictiveExitRoute == exitingRoute) suppressPredictiveExitRoute = null
-                        if (suppressPredictiveExitEntryId == exitingEntry?.id) suppressPredictiveExitEntryId = null
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     if (!predictiveClosing) {
-                        swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease))
+                        // 取消：浮层卡片用弹簧回到整屏；预测性返回协程已被取消，放进 NonCancellable 才能播完回弹。
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            swipeBack.animateTo(0f, Motion.spec(Motion.PressRelease))
+                            containerTransition.keepUnderlying = false
+                        }
                     }
                     throw e
                 }
             }
         }
+        // 容器变换子页打开期间、以及预测性返回/返回按钮收回过渡期间：底层画“来源页”整页冻结快照，
+        // 而不是 NavHost 下面那层顶层日历；等来源页重新上屏（suppressContent 解除、子页关闭）才撤掉。
+        val containerUnderlay = isContainerChildRoute(route) || predictiveClosing ||
+            predictivePopped || pushSlideHost.suppressContent || containerReturnHold
+        val currentUnderlayFrame = entry?.id?.let { containerUnderlayFrames[it] }
+        val underlayFrame = when {
+            containerReturnHold -> holdUnderlayFrame
+            containerUnderlay -> currentUnderlayFrame ?: holdUnderlayFrame
+            else -> null
+        }
+        // 冻结封面（containerReturnHold）盖在最上层期间，下面不再画快照场景，而是露出真实目标页：
+        // 环境底、顶部常驻页、真实弹窗宿主全部正常组合绘制，玻璃 backdrop 也在这几帧里录好，
+        // 撤封面时直接露出已经画稳的真实页面，不再有“快照→空页→快照→真实页”的闪动。
+        val snapshotSceneDrawn = containerUnderlay && !containerReturnHold
+        // 底栏跟着容器收回交接：非弹窗来源（直接页面进入的子页）在收回后段随容器缩回淡入，
+        // 并在封面期继续显示在快照上方，不能让底栏等页面切回后才突然补出场。
+        val containerReturning = containerTransition.returning
+        val returnSceneFrame = if (containerReturnHold) holdUnderlayFrame else (currentUnderlayFrame ?: holdUnderlayFrame)
+        val canShowBottomBarOnReturn =
+            containerReturning && returnSceneFrame?.dialogScene == ContainerDialogScene.None
+        // 组件调试页弹窗 / 更多弹窗 → 子页：弹窗不消失，而是作为冻结来源场景留在容器页下面；
+        // 返回落定后由返回封面短暂承接，再无缝交还给根布局顶层的真实弹窗宿主。
+        val labDialogSceneActive = snapshotSceneDrawn && underlayFrame?.dialogScene == ContainerDialogScene.LabDialog
+        val mePanelSceneActive = snapshotSceneDrawn && underlayFrame?.dialogScene == ContainerDialogScene.MePanel
         // 底部抽屉全屏时底页会缩小下沉，露出来的底层固定为纯黑，深浅色模式一致。
         Box(
             Modifier.fillMaxSize().drawBehind {
                 if (sheetHost.pageShrink > 0.001f) drawRect(Color.Black)
             }
         )
+        if (containerUnderlay) {
+            // 来源页整页冻结位图：画在页面层（会被录进 backdrop 的那层）之外，
+            // 本帧先于页面层绘制，子页内容透明处、预测性返回缩卡、返回到来源的飞行途中看到的都是来源页。
+            val frame = underlayFrame
+            if (frame != null && !containerReturnHold) {
+                // 整屏快照已包含来源页上的菜单弹窗/暗幕/底栏，直接整张铺底即可；
+                // 若再叠加一层合成弹窗，会和快照里的弹窗/暗幕形成两层（多一重压暗、层次错位）。
+                Box(Modifier.fillMaxSize().drawBehind { drawImage(frame.image) })
+            }
+        }
         Box(Modifier.fillMaxSize().graphicsLayer {
             val shrink = sheetHost.pageShrink.coerceIn(0f, 1f)
             if (shrink > 0.001f) {
@@ -1605,7 +1931,9 @@ fun FitNoteRoot(
                 clip = true
             }
         }.layerBackdrop(backdrop)) {
-            AmbientBackground(dark, Modifier.fillMaxSize().layerBackdrop(ambientBackdrop))
+            if (!containerUnderlay || containerReturnHold) {
+                AmbientBackground(dark, Modifier.fillMaxSize().layerBackdrop(ambientBackdrop))
+            }
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     TopTabPagesHost(
@@ -1622,8 +1950,12 @@ fun FitNoteRoot(
                         onRequestedTabConsumed = { backupTabRequest = -1 },
                         workoutShare = workoutShare,
                         // 训练页（workout/{date}）常驻保留日历在底下：预测性返回缩卡时直接露出完整日历，不做整块停画。
-                        covered = topPagesCovered && route != "workout/{date}" && swipeBack.value <= 0.001f,
-                        predictiveReveal = { swipeBack.value.coerceIn(0f, 1f) }
+                        covered = (containerUnderlay && !containerReturnHold) || (topPagesCovered && route != "workout/{date}" &&
+                            swipeBack.value <= 0.001f && !containerTransition.keepUnderlying),
+                        predictiveReveal = { swipeBack.value.coerceIn(0f, 1f) },
+                        // 训练页也直接用冻结来源快照：快照里自带底栏，若继续画实时日历（底栏被隐藏）会盖掉快照里的底栏，
+                        // 返回收缩全程底部缺一块，直到落定撤封面才补出来。
+                        underlaySnapshotShown = containerUnderlay && !containerReturnHold && underlayFrame != null
                     )
                     // 日历→训练页容器表面（Container Transform 的「面」）：画在日历之上、训练页内容之下，
                     // 随 containerProgress 从源日期格/今日胶囊展开到全屏并淡出交还环境底；
@@ -1639,6 +1971,7 @@ fun FitNoteRoot(
                             val close = if (predictiveClosing) predictiveReturn.value.coerceIn(0f, 1f) else 0f
                             val dim = 0.22f * p * (1f - close)
                             if (dim > 0.001f) {
+                                // 全屏均匀压暗，不挖空底栏、不裁底部区域。
                                 drawRect(Color.Black.copy(alpha = dim))
                             }
                         }
@@ -1647,6 +1980,16 @@ fun FitNoteRoot(
                         navController = nav,
                         startDestination = "calendar",
                         modifier = Modifier.fillMaxSize().graphicsLayer {
+                            if (predictivePopped) {
+                                // 已出栈但旧页还没从组合里移除：整层隐藏，避免卡片收好后旧子页又整屏露出来。
+                                alpha = 0f
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                                translationY = 0f
+                                clip = false
+                                return@graphicsLayer
+                            }
                             if (predictiveClosing && predictiveSnapshot != null) {
                                 // 松手后的飞行阶段由静态卡片图接管，实时子页隐藏，只把它当已被移除处理。
                                 alpha = 0f
@@ -1701,6 +2044,11 @@ fun FitNoteRoot(
                                             layerAlpha = 1f - t
                                         }
                                     }
+                                    // 训练页占位来源是又宽又扁的今日胶囊：实时页面收后半程会被压成一道细条，
+                                    // 在收拢后段把实时内容淡掉，露出 canvas 里同底色卡片继续收回胶囊。
+                                    if (closing && route == "workout/{date}") {
+                                        layerAlpha = ((0.72f - t) / 0.32f).coerceIn(0f, 1f)
+                                    }
                                     val sx = (right - left) / w
                                     val sy = (bottom - top) / h
                                     if (sx > 0.001f && sy > 0.001f) {
@@ -1730,6 +2078,9 @@ fun FitNoteRoot(
                         enterTransition = {
                             when {
                                 !transitionMotion -> EnterTransition.None
+                                // 容器变换子页：来源页冻结快照（弹窗来源则是快照+弹窗场景）已经垫在底层，
+                                // 旧来源页必须立刻移除，不能再按占位保留在 NavHost 里盖住底层场景（否则弹窗先消失）。
+                                isContainerChildRoute(targetState.destination.route.orEmpty()) -> EnterTransition.None
                                 targetState.destination.isTopLevelRoute() -> {
                                     if (tabSlide.active && initialState.destination.isTopLevelRoute()) {
                                         // 正向轻推 from→to：长占位让旧页陪完整段滑动；收尾回退（to→from）只短占位，
@@ -1756,8 +2107,11 @@ fun FitNoteRoot(
                         popEnterTransition = { EnterTransition.None },
                         popExitTransition = {
                             if (initialState.id == suppressPredictiveExitEntryId ||
-                                initialState.destination.route == suppressPredictiveExitRoute
+                                initialState.destination.route == suppressPredictiveExitRoute ||
+                                isContainerChildRoute(initialState.destination.route.orEmpty())
                             ) {
+                                // 容器变换子页的收回动画由 ContainerTransformPage 自己按同一进度画完，
+                                // 出栈后不能再让 NavHost 把整张子页横向滑出盖在来源页上，否则落定后会再闪一下。
                                 ExitTransition.None
                             } else {
                             val shareReverse = initialState.destination.route == "workout/{date}" &&
@@ -1783,12 +2137,19 @@ fun FitNoteRoot(
                         "year/{year}",
                         arguments = listOf(navArgument("year") { type = NavType.IntType })
                     ) { back ->
-                        ImmersivePage(dark, selfManagedTopChrome = true) {
-                            YearCalendarScreen(
-                                vm = vm,
-                                nav = nav,
-                                initialYear = back.arguments?.getInt("year") ?: java.time.LocalDate.now().year
-                            )
+                        val initialYear = back.arguments?.getInt("year") ?: java.time.LocalDate.now().year
+                        ImmersivePage(dark, selfManagedTopChrome = true, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "year/$initialYear",
+                                onPopBack = immediateContainerPop,
+                                insets = com.fitnote.app.ui.components.ContainerTransformInsets.NavigationBarsOnly
+                            ) {
+                                YearCalendarScreen(
+                                    vm = vm,
+                                    nav = nav,
+                                    initialYear = initialYear
+                                )
+                            }
                         }
                     }
                     composable("templates") { TopTabPlaceholder() }
@@ -1804,59 +2165,104 @@ fun FitNoteRoot(
                             )
                         }
                     }
-                    composable("profile-body") { ImmersivePage(dark) { BodyDataScreen(vm, nav) } }
-                    composable("profile-anniversaries") { ImmersivePage(dark) { AnniversariesScreen(vm, nav) } }
-                    composable("profile-plan") { ImmersivePage(dark) { TrainingPlanScreen(vm, nav) } }
-                    composable("profile-settings") { ImmersivePage(dark) { SettingsScreen(vm, nav) } }
+                    composable("profile-body") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "profile-body",
+                                onPopBack = immediateContainerPop
+                            ) { BodyDataScreen(vm, nav) }
+                        }
+                    }
+                    composable("profile-anniversaries") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "profile-anniversaries",
+                                onPopBack = immediateContainerPop
+                            ) { AnniversariesScreen(vm, nav) }
+                        }
+                    }
+                    composable("profile-plan") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "profile-plan",
+                                onPopBack = immediateContainerPop
+                            ) { TrainingPlanScreen(vm, nav) }
+                        }
+                    }
+                    composable("profile-settings") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "profile-settings",
+                                onPopBack = immediateContainerPop
+                            ) { SettingsScreen(vm, nav) }
+                        }
+                    }
                     composable("profile-rest-overlay") {
-                        ImmersivePage(dark) { FloatingTimerSettingsScreen(onBack = { nav.popBackStack() }) }
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "profile-rest-overlay",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                FloatingTimerSettingsScreen(onBack = back)
+                            }
+                        }
                     }
                     composable("account") {
-                        ImmersivePage(dark) {
-                            AccountConnectionScreen(
-                                accountVm,
-                                onBack = { nav.popBackStack() },
-                                onOpenCloudBackup = {
-                                    backupTabRequest = 1
-                                    nav.navigate("profile") {
-                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true; restoreState = true
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "account",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                AccountConnectionScreen(
+                                    accountVm,
+                                    onBack = back,
+                                    onOpenCloudBackup = {
+                                        backupTabRequest = 1
+                                        nav.navigate("profile") {
+                                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                            launchSingleTop = true; restoreState = true
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                     composable("notifications") {
-                        ImmersivePage(dark) {
-                            NotificationInboxRoute(
-                                session = accountState.session,
-                                vm = notificationVm,
-                                onBack = { nav.popBackStack() },
-                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                                onNavigate = { target ->
-                                    when (target) {
-                                        is NotificationTarget.TemplateShare -> nav.navigate(
-                                            "template-sharing?focus=${target.recordId}" +
-                                                "&label=${android.net.Uri.encode(target.label.orEmpty())}"
-                                        ) { launchSingleTop = true }
-                                        is NotificationTarget.PlanShare -> nav.navigate(
-                                            "plan-sharing?focus=${target.recordId}" +
-                                                "&label=${android.net.Uri.encode(target.label.orEmpty())}"
-                                        ) { launchSingleTop = true }
-                                        is NotificationTarget.Feedback -> nav.navigate(
-                                            "feedback?focus=${target.feedbackId}"
-                                        ) { launchSingleTop = true }
-                                        is NotificationTarget.CloudBackup -> {
-                                            backupTabRequest = 1
-                                            nav.navigate("profile") {
-                                                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                                launchSingleTop = true; restoreState = true
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "notifications",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                NotificationInboxRoute(
+                                    session = accountState.session,
+                                    vm = notificationVm,
+                                    onBack = back,
+                                    onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                    onNavigate = { target ->
+                                        when (target) {
+                                            is NotificationTarget.TemplateShare -> nav.navigate(
+                                                "template-sharing?focus=${target.recordId}" +
+                                                    "&label=${android.net.Uri.encode(target.label.orEmpty())}"
+                                            ) { launchSingleTop = true }
+                                            is NotificationTarget.PlanShare -> nav.navigate(
+                                                "plan-sharing?focus=${target.recordId}" +
+                                                    "&label=${android.net.Uri.encode(target.label.orEmpty())}"
+                                            ) { launchSingleTop = true }
+                                            is NotificationTarget.Feedback -> nav.navigate(
+                                                "feedback?focus=${target.feedbackId}"
+                                            ) { launchSingleTop = true }
+                                            is NotificationTarget.CloudBackup -> {
+                                                backupTabRequest = 1
+                                                nav.navigate("profile") {
+                                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                                    launchSingleTop = true; restoreState = true
+                                                }
                                             }
+                                            NotificationTarget.InboxFallback -> Unit
                                         }
-                                        NotificationTarget.InboxFallback -> Unit
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                     composable(
@@ -1866,14 +2272,20 @@ fun FitNoteRoot(
                             navArgument("label") { type = NavType.StringType; defaultValue = "" }
                         )
                     ) { back ->
-                        ImmersivePage(dark, selfManagedTopChrome = true) {
-                            TemplateSharingRoute(
-                                accountState = accountState,
-                                onBack = { nav.popBackStack() },
-                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                                initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
-                                initialFocusLabel = back.arguments?.getString("label").orEmpty()
-                            )
+                        ImmersivePage(dark, selfManagedTopChrome = true, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "template-sharing",
+                                onPopBack = immediateContainerPop,
+                                insets = com.fitnote.app.ui.components.ContainerTransformInsets.NavigationBarsOnly
+                            ) { pop ->
+                                TemplateSharingRoute(
+                                    accountState = accountState,
+                                    onBack = pop,
+                                    onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                    initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
+                                    initialFocusLabel = back.arguments?.getString("label").orEmpty()
+                                )
+                            }
                         }
                     }
                     composable(
@@ -1884,15 +2296,21 @@ fun FitNoteRoot(
                             navArgument("label") { type = NavType.StringType; defaultValue = "" }
                         )
                     ) { back ->
-                        ImmersivePage(dark, selfManagedTopChrome = true) {
-                            com.fitnote.app.planshare.PlanSharingRoute(
-                                accountState = accountState,
-                                onBack = { nav.popBackStack() },
-                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                                autoPublish = back.arguments?.getBoolean("autoPublish") == true,
-                                initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
-                                initialFocusLabel = back.arguments?.getString("label").orEmpty()
-                            )
+                        ImmersivePage(dark, selfManagedTopChrome = true, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "plan-sharing",
+                                onPopBack = immediateContainerPop,
+                                insets = com.fitnote.app.ui.components.ContainerTransformInsets.NavigationBarsOnly
+                            ) { pop ->
+                                com.fitnote.app.planshare.PlanSharingRoute(
+                                    accountState = accountState,
+                                    onBack = pop,
+                                    onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                    autoPublish = back.arguments?.getBoolean("autoPublish") == true,
+                                    initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L },
+                                    initialFocusLabel = back.arguments?.getString("label").orEmpty()
+                                )
+                            }
                         }
                     }
                     composable(
@@ -1901,47 +2319,143 @@ fun FitNoteRoot(
                             navArgument("focus") { type = NavType.LongType; defaultValue = -1L }
                         )
                     ) { back ->
-                        ImmersivePage(dark) {
-                            FeedbackRoute(
-                                accountState = accountState.session,
-                                vm = feedbackVm,
-                                onBack = { nav.popBackStack() },
-                                onLogin = { nav.navigate("account") { launchSingleTop = true } },
-                                initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
-                            )
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "feedback",
+                                onPopBack = immediateContainerPop
+                            ) { pop ->
+                                FeedbackRoute(
+                                    accountState = accountState.session,
+                                    vm = feedbackVm,
+                                    onBack = pop,
+                                    onLogin = { nav.navigate("account") { launchSingleTop = true } },
+                                    initialFocusId = back.arguments?.getLong("focus")?.takeIf { it > 0L }
+                                )
+                            }
                         }
                     }
                     composable("reminders") {
-                        ImmersivePage(dark) {
-                            TrainingReminderScreen(reminderVm, vm, onBack = { nav.popBackStack() })
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "reminders",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                TrainingReminderScreen(reminderVm, vm, onBack = back)
+                            }
                         }
                     }
-                    composable("guide") { ImmersivePage(dark) { HelpGuideScreen(onBack = { nav.popBackStack() }) } }
+                    composable("guide") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "guide",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                HelpGuideScreen(onBack = back)
+                            }
+                        }
+                    }
                     composable("motion-demo") { ImmersivePage(dark) { MotionDemoScreen(onBack = { nav.popBackStack() }) } }
+                    composable("ui-hierarchy-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "ui-hierarchy-lab",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                UiHierarchyDemoScreen(onBack = back)
+                            }
+                        }
+                    }
+                    composable("dark-readability-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "dark-readability-lab",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                DarkReadabilityDemoScreen(onBack = back)
+                            }
+                        }
+                    }
+                    composable("light-highlight-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "light-highlight-lab",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                LightHighlightDemoScreen(onBack = back)
+                            }
+                        }
+                    }
+                    composable("component-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "component-lab",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                ComponentLabScreen(
+                                    onBack = back,
+                                    onNavigate = { target -> nav.navigate(target) { launchSingleTop = true } }
+                                )
+                            }
+                        }
+                    }
+                    composable(
+                        "lab/container/{key}",
+                        arguments = listOf(androidx.navigation.navArgument("key") {
+                            type = androidx.navigation.NavType.StringType
+                            defaultValue = ""
+                        })
+                    ) { back ->
+                        val labKey = back.arguments?.getString("key").orEmpty()
+                        // 组件调试页的容器变换测试子页：慢放倍率由调试页滑杆写入 ContainerLabMotion.scale，
+                        // 业务页不包这层 Provider（恒 1×）；测试页与业务页共用同一个 ContainerTransformPage 引擎。
+                        CompositionLocalProvider(
+                            com.fitnote.app.ui.components.LocalContainerMotionScale provides ContainerLabMotion.scale
+                        ) {
+                            ImmersivePage(dark, containerTransform = true) {
+                                LabContainerPage(
+                                    sourceKey = labKey.takeIf { it.isNotEmpty() && it != "none" },
+                                    onBack = immediateContainerPop
+                                )
+                            }
+                        }
+                    }
                     composable("day/{date}") { back ->
                         ImmersivePage(dark) {
                             DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty())
                         }
                     }
                     composable("workout/{date}") { back ->
+                        val workoutDate = back.arguments?.getString("date").orEmpty()
                         ImmersivePage(
                             dark,
                             selfManagedTopChrome = true,
-                            backdropAlpha = { workoutShare.session?.backdropAlpha?.value ?: 1f }
+                            containerTransform = true
                         ) {
-                            WorkoutScreen(vm, nav, back.arguments?.getString("date").orEmpty())
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "workout/$workoutDate",
+                                onPopBack = immediateContainerPop,
+                                insets = com.fitnote.app.ui.components.ContainerTransformInsets.NavigationBarsOnly,
+                                solidReverse = true
+                            ) {
+                                WorkoutScreen(vm, nav, workoutDate)
+                            }
                         }
                     }
                     composable("template/{id}") { back ->
-                        ImmersivePage(dark, selfManagedTopChrome = true) {
-                            TemplateDetailScreen(vm, nav, back.arguments?.getString("id").orEmpty())
+                        ImmersivePage(dark, selfManagedTopChrome = true, containerTransform = true) {
+                            TemplateDetailScreen(
+                                vm = vm,
+                                nav = nav,
+                                id = back.arguments?.getString("id").orEmpty(),
+                                onBack = immediateContainerPop
+                            )
                         }
                     }
                     composable("action-history/{actionId}") { back ->
-                        ImmersivePage(dark) {
+                        ImmersivePage(dark, containerTransform = true) {
                             ActionHistoryScreen(
                                 actionId = back.arguments?.getString("actionId").orEmpty(),
-                                onBack = { nav.popBackStack() }
+                                onBack = immediateContainerPop
                             )
                         }
                     }
@@ -1949,25 +2463,37 @@ fun FitNoteRoot(
             }
         }
         }
-        // 进入占位接管系统返回：交给带闸门的 nav（占位期内按返回会立刻自绘向右滑出，滑完再出栈；
-        // 只有离占位结束太近时才暂存到占位结束再出栈）。
-        // 只在占位窗口内启用，别的时刻仍是 NavHost 自己的返回处理；窗口内若页面上有弹层，弹层自身的
-        // BackHandler 会先于此处注册（组合更晚）而优先，不受影响。
-        // 底栏改用淡出+轻微下滑：进入详情页/训练页时 NavHost 的新页面从右滑入，
-        // 若底栏在同一帧直接消失，会看到“底栏突然没了、日历顶栏还在”的空档；淡出期间新页面已经盖上来。
-        // 返回时等沉浸页向右滑出完（returningFromImmersive）再淡入并滑回。
+        // 返回封面统一画在最顶层（见文件末尾 UpdateDialogHost 之后），这里不再画非弹窗封面。
+        // 底栏在容器子页打开/收回过程中由整屏来源快照里的底栏呈现，真实底栏不叠在快照上；
+        // 返回落定进入封面期时（containerReturnHold）真实底栏无动画直接到位，被最顶层同一张封面盖住，
+        // 等下面真实页面+真实底栏/弹窗都画稳后一次性撤封面，不会先缺底栏再补出来。
+        // 进入子页当帧也直接无动画隐藏：不能用底栏默认的 fadeOut + slideOutVertically 退出动画，
+        // 那会让底栏连同玻璃阴影整体往下挪一下再消失（从阴影位置能看出底栏在动）。
+        val barSnap = containerUnderlay || containerReturnHold || enteringImmersive
+        val barVisibleNow = ((!immersive && !enteringImmersive) || containerReturnHold) &&
+            !returningFromImmersive && !predictivePopped
         AnimatedVisibility(
-            visible = !immersive && !returningFromImmersive,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 6 },
-            exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 6 },
+            visible = barVisibleNow,
+            enter = if (barSnap) EnterTransition.None else fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 6 },
+            exit = if (barSnap) ExitTransition.None else fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 6 },
+            // ExitTransition.None 仍会多保留一帧内容绘制：底栏显隐改为外层 graphicsLayer alpha 立即归零，
+            // 多出的那一帧真实底栏不会叠到快照底栏上（否则那一帧底栏玻璃/阴影双画、从菜单来时还不带菜单暗幕）。
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().graphicsLayer {
-                // 底栏跟着容器表面交接：前进时等容器铺到 75% 后再在最后 25% 淡出，返回时随容器收缩回到 75% 重新淡入；
-                // 都不再在起飞当帧突然消失。
-                val s = workoutShare.session
-                alpha = if (s != null && (s.forwardStarted || s.reversing) && !s.reversedDone) {
-                    val p = s.containerProgress.value.coerceIn(0f, 1f)
-                    ((1f - p) / 0.25f).coerceIn(0f, 1f)
-                } else 1f
+                if (!barVisibleNow) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
+                if (containerReturnHold) {
+                    alpha = 1f
+                } else {
+                    // 底栏跟着容器表面交接：前进时等容器铺到 75% 后再在最后 25% 淡出，返回时随容器收缩回到 75% 重新淡入；
+                    // 都不再在起飞当帧突然消失。容器子页返回改由整屏快照承接底栏，这里只处理训练页共享元素会话。
+                    val s = workoutShare.session
+                    if (s != null && (s.forwardStarted || s.reversing) && !s.reversedDone) {
+                        val p = s.containerProgress.value.coerceIn(0f, 1f)
+                        alpha = ((1f - p) / 0.25f).coerceIn(0f, 1f)
+                    } else alpha = 1f
+                }
             }
         ) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
@@ -1989,6 +2515,7 @@ fun FitNoteRoot(
                     selectedIndex = selectedTabIndex,
                     onSelect = onTabSelect,
                     modifier = Modifier.navigationBarsPadding()
+                        .mochiGuideAnchor("guide-tabs")
                         .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp).height(72.dp),
                     // The bubble-pill look is now fixed on; the 气泡填充 preference only controls the
                     // training-page "上次第 N 组" history bubble.
@@ -2019,6 +2546,53 @@ fun FitNoteRoot(
                     }
                 }
             )
+        }
+        // 训练页预测性返回松手后：不压扁实时页面，只画一块与训练页底色一致的圆角卡片从浮层位置收回今日胶囊。
+        if (predictiveClosing && route == "workout/{date}") {
+            val cardColor = MaterialTheme.colorScheme.background
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                if (w > 1f && h > 1f) {
+                    val p = swipeBack.value.coerceIn(0f, 1f)
+                    val dir = if (swipeFromRight) -1f else 1f
+                    val s0 = 1f - 0.14f * p
+                    var left = w * (1f - s0) / 2f + w * 0.03f * p * dir
+                    var top = h * (1f - s0) / 2f
+                    var right = w * (1f + s0) / 2f + w * 0.03f * p * dir
+                    var bottom = h * (1f + s0) / 2f
+                    var corner = 36.dp.toPx() * p
+                    val t = predictiveReturn.value.coerceIn(0f, 1f)
+                    val target = predictiveTarget
+                    if (target != null) {
+                        left += (target.bounds.left - left) * t
+                        top += (target.bounds.top - top) * t
+                        right += (target.bounds.right - right) * t
+                        bottom += (target.bounds.bottom - bottom) * t
+                        corner += (target.cornerPx - corner) * t
+                    } else {
+                        val cx = (left + right) / 2f
+                        val cy = (top + bottom) / 2f
+                        val k = 1f - 0.18f * t
+                        val hw = (right - left) / 2f * k
+                        val hh = (bottom - top) / 2f * k
+                        left = cx - hw
+                        right = cx + hw
+                        top = cy - hh
+                        bottom = cy + hh
+                    }
+                    val cardAlpha = if (target != null) ((1f - t) / 0.18f).coerceIn(0f, 1f) else 1f - t
+                    if (cardAlpha > 0.001f && right - left > 1f && bottom - top > 1f) {
+                        val rr = CornerRadius(corner.coerceAtLeast(0f), corner.coerceAtLeast(0f))
+                        drawRoundRect(
+                            color = cardColor.copy(alpha = cardAlpha),
+                            topLeft = Offset(left, top),
+                            size = Size(right - left, bottom - top),
+                            cornerRadius = rr
+                        )
+                    }
+                }
+            }
         }
         // 预测性返回松手后的静态卡片图：从松手位置平滑收回到来源卡片/日历格（或淡出），避免重绘整张子页卡顿。
         val predictiveSnapNow = predictiveSnapshot
@@ -2083,41 +2657,84 @@ fun FitNoteRoot(
                 }
             }
         }
-        GlassDialogHost(dialogHost)
+        // 组件调试页“弹窗菜单行”弹窗：挂在根布局，跨测试页路由保持同一份组成（不再随调试页销毁而消失）。
+        if (ContainerLabDialogState.open) {
+            GlassDialog(
+                visible = true,
+                onDismissRequest = { ContainerLabDialogState.open = false },
+                maxWidth = 340.dp
+            ) {
+                LabContainerRowDialogContent(onNavigate = { target ->
+                    nav.navigate(target) { launchSingleTop = true }
+                })
+            }
+            // 点行进入测试页时把 entry 标成 instant，返回后宿主重新接管时直接落终态，不重播进场动画。
+            SideEffect {
+                if (ContainerLabDialogState.instant) dialogHost.markInstant()
+            }
+        }
+        // 弹窗作为冻结来源场景时由底层/返回封面里的场景宿主绘制，这里不再叠一层顶层宿主。
+        if (!labDialogSceneActive) GlassDialogHost(dialogHost)
+        GlassMorphDialogHost(morphDialogHost)
+        if (!mePanelSceneActive) GlassMorphDialogHost(mePanelMorphHost)
+        GlassBubbleDialogHost(bubbleDialogHost)
+        GlassMenuOverlayHost(menuOverlayHost)
         GlassSheetHost(sheetHost)
         com.fitnote.app.ui.components.FitToastHost()
         if (showMePanel) {
-            MePanelDialog(
-                accountState = accountState,
-                dark = dark,
-                settings = settings,
-                autoBackupState = autoBackup,
-                notificationUnreadCount = notificationUnreadCount,
-                onDismiss = { showMePanel = false },
-                onNavigate = { target ->
-                    showMePanel = false
-                    nav.navigate(target) { launchSingleTop = true }
-                },
-                onUpdateSettings = { transform -> vm.updateSettings(transform) },
-                onOpenAutoBackup = {
-                    showMePanel = false
-                    showAutoBackupDialog = true
-                },
-                onCheckUpdate = {
-                    showMePanel = false
-                    com.fitnote.app.update.UpdateCenter.manualCheck(appContext)
-                }
-            )
-        }
-        if (showAutoBackupDialog) {
-            GlassDialog(visible = true, onDismissRequest = { showAutoBackupDialog = false }) {
-                AutoBackupSettingsDialogContent(
-                    state = autoBackup,
-                    onEnabledChange = { vm.setAutoBackupEnabled(it) },
-                    onRetry = { vm.retryAutoBackupNow() },
-                    onDismiss = { showAutoBackupDialog = false }
+            CompositionLocalProvider(LocalGlassMorphDialog provides mePanelMorphHost) {
+                MePanelDialog(
+                    accountState = accountState,
+                    dark = dark,
+                    settings = settings,
+                    autoBackupState = autoBackup,
+                    notificationUnreadCount = notificationUnreadCount,
+                    sourceBounds = headerMeBounds,
+                    highlightedKey = null,
+                    scrollState = mePanelScrollState,
+                    onDismiss = { showMePanel = false },
+                    onNavigate = { target ->
+                        // 弹窗保持打开：导航后由根布局冻结成来源场景垫在容器页下面，返回时恢复原菜单现场（不加重启高亮标记）。
+                        mePanelMorphHost.markInstant()
+                        mePanelFrozen = true
+                        mePanelHighlightKey = null
+                        mePanelNavPending[0] = true
+                        nav.navigate(target) { launchSingleTop = true }
+                    },
+                    onUpdateSettings = { transform -> vm.updateSettings(transform) },
+                    onOpenAutoBackup = { rowBounds ->
+                        autoBackupAnchor = rowBounds
+                        showMePanel = false
+                        showAutoBackupDialog = true
+                    },
+                    onCheckUpdate = {
+                        showMePanel = false
+                        com.fitnote.app.update.UpdateCenter.manualCheck(appContext)
+                    }
                 )
             }
+        }
+        if (showAutoBackupDialog) {
+            GlassBubbleDialog(
+                visible = true,
+                sourceBounds = autoBackupAnchor,
+                onDismissRequest = { showAutoBackupDialog = false },
+                title = "",
+                iconRes = null,
+                maxWidth = 560.dp,
+                verticalMargin = 24.dp,
+                panelCornerRadius = 30.dp,
+                anchorCornerRadius = 14.dp,
+                anchorHole = false,
+                content = {
+                    AutoBackupSettingsDialogContent(
+                        state = autoBackup,
+                        onEnabledChange = { vm.setAutoBackupEnabled(it) },
+                        onRetry = { vm.retryAutoBackupNow() },
+                        onDismiss = { showAutoBackupDialog = false }
+                    )
+                }
+            )
         }
         if (showFirstWorkoutGuide) {
             GlassDialog(visible = true, onDismissRequest = closeFirstWorkoutGuide) {
@@ -2129,6 +2746,25 @@ fun FitNoteRoot(
             }
         }
         UpdateDialogHost()
+        // 容器变换返回落定后的冻结封面：必须画在所有页面/底栏/弹窗宿主之上，且直接用整屏来源快照
+        // （含底栏、暗幕、菜单弹窗）盖住。下面真实目标页已经带着同一套底栏/弹窗先画稳几帧，
+        // 撤封面时是“同一张画面 → 同一张真实画面”的逐像素交接，不再闪弹窗、闪底栏或透出子页页头。
+        if (containerReturnHold) {
+            val holdFrame = holdUnderlayFrame
+            if (holdFrame != null) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .drawBehind { drawImage(holdFrame.image) }
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                )
+            }
+        }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (immersive) 16.dp else 100.dp))
         // 共享元素飞行文字：绘制在 NavHost、底栏、弹层之上，从日历源文字一路变形到训练页顶栏标题。
         val flyingSession = workoutShare.session
@@ -2142,7 +2778,109 @@ fun FitNoteRoot(
         }
     }
     }
+    }
+    }
     if (pending != null) ImportDialog(vm, busy)
+}
+
+/**
+ * 容器变换的“弹窗来源场景”层：用来源页冻结快照铺底并录制为独立 backdrop，
+ * 再把同一份玻璃弹窗以非交互、无进场动画的静态终态画在上面；
+ * 容器页在它上面展开/收回时，弹窗始终留在底下自然被盖住和露出，不会先消失再出现。
+ */
+@Composable
+private fun LabDialogSceneOverlay(
+    snapshot: ImageBitmap,
+    dialogHost: GlassDialogHostState,
+    modifier: Modifier = Modifier,
+    blockInput: Boolean = false
+) {
+    val sceneBackdrop = rememberLayerBackdrop()
+    Box(modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(sceneBackdrop)) {
+            // 快照必须作为 layerBackdrop 的子节点绘制，才会被录进 sceneBackdrop 供弹窗玻璃采样
+            // （写在同一个 Modifier 链的 drawBehind 里不会进入 backdrop）。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawBehind { drawImage(snapshot) }
+            )
+        }
+        CompositionLocalProvider(
+            LocalGlassBackdrop provides sceneBackdrop,
+            LocalSurfaceBackdrop provides sceneBackdrop
+        ) {
+            GlassDialogHost(
+                state = dialogHost,
+                modifier = Modifier.fillMaxSize(),
+                interactive = false,
+                skipIntro = true
+            )
+        }
+        if (blockInput) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            )
+        }
+    }
+}
+
+/**
+ * 更多弹窗（GlassMorphDialog）作为容器变换来源场景时的静态层：
+ * 用来源页冻结快照铺底并录成独立 backdrop，再把同一份液态滴出弹窗以非交互终态画在上面；
+ * 容器页在它上面展开/收回时弹窗全程留在底下，返回后再交还顶层真实宿主。
+ */
+@Composable
+private fun MePanelSceneOverlay(
+    snapshot: ImageBitmap,
+    morphDialogHost: GlassMorphDialogHostState,
+    modifier: Modifier = Modifier,
+    blockInput: Boolean = false
+) {
+    val sceneBackdrop = rememberLayerBackdrop()
+    Box(modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(sceneBackdrop)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawBehind { drawImage(snapshot) }
+            )
+        }
+        CompositionLocalProvider(
+            LocalGlassBackdrop provides sceneBackdrop,
+            LocalSurfaceBackdrop provides sceneBackdrop
+        ) {
+            GlassMorphDialogHost(
+                state = morphDialogHost,
+                modifier = Modifier.fillMaxSize(),
+                interactive = false,
+                skipIntro = true
+            )
+        }
+        if (blockInput) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            )
+        }
+    }
 }
 
 /** 根环境底的配色快照：AmbientBackground 与容器变换的展开表面共用同一份，保证两处逐像素同底。 */

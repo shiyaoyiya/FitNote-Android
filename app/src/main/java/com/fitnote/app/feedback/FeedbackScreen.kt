@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +36,10 @@ import com.fitnote.app.account.SessionState
 import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.UnderlineTextTabs
+import com.fitnote.app.ui.components.LiquidButtonGroup
+import com.fitnote.app.ui.components.LiquidButtonGroupOption
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
@@ -110,7 +113,7 @@ fun FeedbackScreen(
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                LiquidGlassButton(text = "返回", onClick = onBack, compact = true)
+                GlassBackButton(onClick = onBack, modifier = Modifier.testTag("feedback-back"))
             }
         }
         item {
@@ -128,24 +131,14 @@ fun FeedbackScreen(
             }
             is SessionState.Authenticated -> {
                 item {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LiquidGlassFilterChip(
-                            selected = tab == 0,
-                            onClick = { tab = 0 },
-                            label = "提交反馈",
-                            modifier = Modifier.weight(1f)
-                        )
-                        LiquidGlassFilterChip(
-                            selected = tab == 1,
-                            onClick = { tab = 1 },
-                            label = "我的反馈",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    UnderlineTextTabs(
+                        options = listOf("提交反馈", "我的反馈"),
+                        selectedIndex = tab.coerceIn(0, 1),
+                        onSelect = { tab = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagPrefix = "feedback-tab",
+                        barHeight = 44.dp
+                    )
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -329,20 +322,22 @@ private fun SubmissionPanel(
     val errors = state.validationErrors
     Panel(Modifier.fillMaxWidth().testTag("feedback-submit-panel")) {
         Text("反馈分类", fontWeight = FontWeight.SemiBold)
-        FeedbackCategory.entries.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { category ->
-                    LiquidGlassFilterChip(
-                        selected = state.form.category == category.code,
-                        onClick = { onCategoryChange(category.code) },
-                        label = category.label,
-                        enabled = !locked,
-                        modifier = Modifier.weight(1f).testTag("feedback-category-${category.code}"),
-                        role = Role.RadioButton
-                    )
-                }
-            }
-        }
+        LiquidButtonGroup(
+            options = FeedbackCategory.entries.map { category ->
+                LiquidButtonGroupOption(
+                    key = category.code.toString(),
+                    label = category.label,
+                    enabled = !locked,
+                    testTag = "feedback-category-${category.code}",
+                    emphasized = false
+                )
+            },
+            selectedKey = state.form.category.toString(),
+            onSelect = { key -> onCategoryChange(key.toInt()) },
+            modifier = Modifier.testTag("feedback-category-group"),
+            compact = true,
+            height = 42.dp
+        )
         if (state.showValidation && errors.category != null) {
             Text(errors.category, color = MaterialTheme.colorScheme.error)
         }

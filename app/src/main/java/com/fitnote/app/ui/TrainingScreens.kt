@@ -5,16 +5,18 @@ import com.fitnote.app.ui.components.AnimatedCardEnter
 import com.fitnote.app.ui.components.AnimatedSetRow
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
-import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.MochiDropdownSelector
 import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassBackdrop
 import com.fitnote.app.ui.components.LocalGlassDialogHost
+import com.fitnote.app.ui.components.LocalContainerTransformBack
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalVisualEffects
 import com.fitnote.app.ui.components.LocalWorkoutShare
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassSlider
 import com.fitnote.app.ui.components.Motion
@@ -38,9 +40,11 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.layout.onSizeChanged
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +72,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -83,6 +88,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -103,8 +112,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fitnote.app.ui.components.fitInkSecondary
+import com.fitnote.app.ui.components.fitInkTertiary
+import com.fitnote.app.ui.components.fitSoftFill
+import com.fitnote.app.ui.components.fitUiDark
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
@@ -200,9 +217,13 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             if (snapshot == null) shareHost?.abort(s)
         }
     }
+    val containerBack = LocalContainerTransformBack.current
     val handleWorkoutBack: () -> Unit = {
         val s = activeShare
-        if (s != null && !s.reversedDone && !s.reversing) {
+        if (containerBack != null) {
+            // 日历→训练页走统一容器变换：返回按钮与系统预测性返回共用同一条收回来源元素的路径。
+            containerBack()
+        } else if (s != null && !s.reversedDone && !s.reversing) {
             shareHost?.startReverse(s, shareScope) { nav.popBackStack() }
         } else if (s == null) {
             nav.popBackStack()
@@ -250,10 +271,10 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             // 所有动作卡共用一次历史事实扫描；逐卡各算一次会把全量组记录反复排序。
             // 这一大段主线程计算会拖慢训练页首帧（点击后先空白一下才出页面），先给空结果让首帧立刻画出来，
             // 再在后台线程算好后更新卡片里的历史提示。
-            var comparisons by remember(cardActionIds, date, entries, stages, actions, days, snapshots, settings.sideRestEnabled) {
+            var comparisons by remember(cardActionIds, date, entries, stages, actions, days, snapshots) {
                 mutableStateOf<Map<String, TrainingCardComparison>>(emptyMap())
             }
-            LaunchedEffect(cardActionIds, date, entries, stages, actions, days, snapshots, settings.sideRestEnabled) {
+            LaunchedEffect(cardActionIds, date, entries, stages, actions, days, snapshots) {
                 if (cardActionIds.isEmpty()) {
                     comparisons = emptyMap()
                 } else {
@@ -264,8 +285,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                             stages = stages,
                             actions = cardActionIds.map { id -> actions.firstOrNull { it.id == id } },
                             days = days,
-                            dayTemplates = snapshots,
-                            sideRestEnabled = settings.sideRestEnabled
+                            dayTemplates = snapshots
                         )
                     }
                     // 共享元素入场：等错峰入场播完再回填历史提示数据。否则卡片刚浮现时整列重组一次，
@@ -297,7 +317,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
             SideEffect { if (restTargets != currentRestTargets) restTargets = currentRestTargets }
             // 手动点“开始休息 / 重新计时 / 再来一组”时也要带上“下一组”的动作名（与录完一组自动开始休息一致），
             // 取当天按顺序第一个还没练满目标组数的动作；都练满了就取最后一个动作。
-            val nextActionLabel = remember(planned, extra, entries, actions, date, entryIdsWithStages, settings.sideRestEnabled, comparisons, effectiveTargets) {
+            val nextActionLabel = remember(planned, extra, entries, actions, date, entryIdsWithStages, comparisons, effectiveTargets) {
                 val validByAction = entries
                     .filter { it.date == date && !it.isPlaceholder && it.id in entryIdsWithStages }
                     .groupBy { it.actionId }
@@ -311,7 +331,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                 nextId?.let { id ->
                     val action = actions.firstOrNull { it.id == id }
                     val name = action?.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
-                    if (action.isUnilateral && settings.sideRestEnabled) {
+                    if (action.resolvedRecordMode() == ActionRecordMode.SIDE_SPLIT) {
                         "$name · ${nextSideFor(validByAction[id].orEmpty()).label}"
                     } else {
                         name
@@ -352,7 +372,6 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                     settings = settings,
                     date = date,
                     cardState = cardStateStore,
-                    sideRestEnabled = settings.sideRestEnabled,
                     // 当天训练页当前顺序里的最后一张动作卡：它收起（手动或自动）即视为今天的训练结束。
                     isLastCard = date == today && cardIndex == cardItems.lastIndex,
                     onLastCardCollapsed = { vm.finishTrainingOnLastCardCollapsed(date) },
@@ -404,19 +423,23 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                 Panel(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text(if (resolution.state == SessionState.ACTIVE) "训练进行中" else "本次训练已完成", fontWeight = FontWeight.SemiBold)
+                            Text(if (resolution.state == SessionState.ACTIVE) "训练进行中" else "本次训练已完成", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                if (resolution.state == SessionState.ACTIVE) "可手动结束；最后一张动作卡片收起（手动或自动）后自动标记完成，组间休息计时中也保持训练中。"
+                                if (resolution.state == SessionState.ACTIVE) "点「结束训练」手动完成，或收起最后一张动作卡片自动完成。"
                                 else "继续录入、修改或删除有效组会重新进入训练中。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = fitInkSecondary()
                             )
                         }
-                        Button(
+                        // 白底带阴影的蓝字按钮（与原版 LiquidGlassButton 风格一致）：不抢主行动，但明确可点。
+                        LiquidGlassButton(
+                            text = if (resolution.state == SessionState.ACTIVE) "结束训练" else "已结束",
                             onClick = { confirmFinish = true },
                             enabled = resolution.state == SessionState.ACTIVE,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.testTag("finish-training")
-                        ) { Text(if (resolution.state == SessionState.ACTIVE) "结束训练" else "已结束") }
+                        )
                     }
                 }
                 }
@@ -443,7 +466,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LiquidGlassButton(text = "返回", onClick = handleWorkoutBack, compact = true)
+                    GlassBackButton(onClick = handleWorkoutBack, modifier = Modifier.testTag("workout-back"))
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         val titleStyle = MaterialTheme.typography.titleLarge
                         val titleModifier = if (activeShare != null) {
@@ -581,6 +604,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                             vm.saveEntry(date, actionId, type, input, editing?.id, side = savedSide?.key, mode = savedModeParam)
                         }
                         vm.clearDraft(date)
+                        // 只有新增一组（含占位组转正）才自动开始休息；修改已有记录不动正在跑的计时。
                         if (isNewSet) {
                             val target = latestDayActions.firstOrNull {
                                 it.date == date && it.actionId == actionId && it.included
@@ -842,12 +866,44 @@ private fun RestTimerPanel(
     val timer by vm.timer.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    // 状态栏倒计时通知既需要通知权限，也需要“休息计时”渠道没被关掉，两处任一不满足都提示去开启。
+    var granted by remember { mutableStateOf(com.fitnote.app.platform.TimerScheduler.notificationsVisible(context)) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = com.fitnote.app.platform.TimerScheduler.notificationsVisible(context)
+    }
+    val openNotificationSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            )
+        }
+        Unit
+    }
+    // 从系统通知设置返回或系统弹窗关闭后重新读取真实状态。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = com.fitnote.app.platform.TimerScheduler.notificationsVisible(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val now by produceState(System.currentTimeMillis(), timer?.endAt) {
         while (true) { value = System.currentTimeMillis(); delay(1000) }
     }
     val running = timer?.running == true
+    // 保存一组后自动开始休息、“再来一组”等入口不走“开始休息”按钮，这里统一在计时开始且缺权限时补一次申请；
+    // 否则前台服务照跑，但状态栏不会出现倒计时通知。
+    LaunchedEffect(running) {
+        if (running && !granted &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val remaining = if (running) (((timer?.endAt ?: 0) - now).coerceAtLeast(0) / 1000).toInt() else 0
     var restDraft by remember(settings.defaultRestSeconds) {
         // 加载旧的非 5 倍数时先归到最近档位显示。
@@ -894,42 +950,100 @@ private fun RestTimerPanel(
     Panel(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    "组间休息",
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.graphicsLayer {
-                        val s = 1f + 0.08f * miniFinish
-                        scaleX = s
-                        scaleY = s
-                    }
-                )
                 if (running) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 左侧两行小字（组间休息 / 展开计时），右侧大号倒计时高度与两行文字总高对齐；
+                    // 点时间或点「展开计时」都打开休息倒计时弹窗。
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text(
+                                "组间休息",
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
+                                color = fitInkSecondary(),
+                                maxLines = 1,
+                                modifier = Modifier.graphicsLayer {
+                                    val s = 1f + 0.06f * miniFinish
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            )
+                            Text(
+                                "展开计时",
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clickable(role = Role.Button) { onOverlayOpenChange(true) }
+                                    .testTag("rest-timer-reopen")
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             "%02d:%02d".format(remaining / 60, remaining % 60),
-                            style = MaterialTheme.typography.headlineSmall,
+                            fontSize = 36.sp,
+                            lineHeight = 34.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier
                                 .graphicsLayer {
                                     scaleX = miniPulse
                                     scaleY = miniPulse
                                 }
+                                .clickable(role = Role.Button) { onOverlayOpenChange(true) }
                                 .testTag("rest-timer-mini")
                         )
-                        TextButton(
-                            onClick = { onOverlayOpenChange(true) },
-                            modifier = Modifier.testTag("rest-timer-reopen")
-                        ) { Text("展开计时") }
                     }
                 } else {
-                    Text("${restDraft.roundToInt()} 秒 · 可随时开始", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            "组间休息",
+                            fontSize = 13.sp,
+                            color = fitInkSecondary(),
+                            modifier = Modifier
+                                .padding(bottom = 3.dp)
+                                .graphicsLayer {
+                                    val s = 1f + 0.08f * miniFinish
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "${restDraft.roundToInt()}",
+                            fontSize = 22.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            " 秒 · 可随时开始",
+                            fontSize = 13.sp,
+                            color = fitInkSecondary(),
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
                 }
             }
-            if (running) OutlinedButton(
-                onClick = { restFinished = false; wasRunning = false; onOverlayOpenChange(false); vm.stopRest() },
-                modifier = Modifier.testTag("rest-timer-stop")
-            ) { Text("停止") }
+            if (running) Box(
+                Modifier
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(fitSoftFill())
+                    .clickable(role = Role.Button) {
+                        restFinished = false
+                        wasRunning = false
+                        onOverlayOpenChange(false)
+                        vm.stopRest()
+                    }
+                    .padding(horizontal = 14.dp)
+                    .testTag("rest-timer-stop"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("停止", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            }
             LiquidGlassButton(
                 text = if (running) "重新计时" else "开始休息",
                 onClick = {
@@ -938,7 +1052,6 @@ private fun RestTimerPanel(
                     vm.updateSettings { it.copy(defaultRestSeconds = seconds) }
                     vm.startRest(seconds, nextActionLabel, date)
                     onOverlayOpenChange(true)
-                    if (!granted) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
                 tint = MaterialTheme.colorScheme.primary
             )
@@ -963,7 +1076,17 @@ private fun RestTimerPanel(
                 }
             }
         }
-        if (!granted) Text("未授予通知权限：训练仍会保存，但应用被系统暂停或回收后无法保证到点提醒。", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        if (!granted) Column(Modifier.fillMaxWidth()) {
+            Text(
+                "通知未开启：计时照常运行，但状态栏不会显示倒计时通知。",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall
+            )
+            TextButton(
+                onClick = openNotificationSettings,
+                modifier = Modifier.testTag("rest-open-notification-settings")
+            ) { Text("去开启通知") }
+        }
     }
     if (overlayOpen && (running || restFinished)) {
         val dialogLabel = timer?.label?.takeIf {
@@ -974,6 +1097,8 @@ private fun RestTimerPanel(
             totalSeconds = (timer?.durationSeconds ?: lastDuration).coerceAtLeast(1),
             finished = restFinished,
             label = dialogLabel,
+            notificationsGranted = granted,
+            onOpenNotificationSettings = openNotificationSettings,
             onMinus10 = { vm.adjustRest(-10) },
             onPlus10 = { vm.adjustRest(10) },
             onAgain = {
@@ -1002,6 +1127,8 @@ private fun RestCountdownDialog(
     totalSeconds: Int,
     finished: Boolean,
     label: String?,
+    notificationsGranted: Boolean,
+    onOpenNotificationSettings: () -> Unit,
     onMinus10: () -> Unit,
     onPlus10: () -> Unit,
     onAgain: () -> Unit,
@@ -1018,7 +1145,21 @@ private fun RestCountdownDialog(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(if (finished) "休息结束" else "组间休息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            // 标题居中 + 右上角 × 关闭弹窗（只收起弹窗，不影响正在进行的休息计时）。
+            Box(Modifier.fillMaxWidth()) {
+                Text(
+                    if (finished) "休息结束" else "组间休息",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                DialogCloseIcon(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .testTag("rest-countdown-close")
+                )
+            }
             if (!label.isNullOrBlank()) {
                 Text(
                     "下一组：$label",
@@ -1030,18 +1171,12 @@ private fun RestCountdownDialog(
             }
             RestCountdownDial(remainingSeconds, totalSeconds, finished)
             if (finished) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onAgain,
-                        modifier = Modifier.weight(1f).testTag("rest-again"),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) { Text("再来一组") }
-                    OutlinedButton(
-                        onClick = onFinish,
-                        modifier = Modifier.weight(1f).testTag("rest-finish"),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) { Text("完成") }
-                }
+                // 结束态的“关闭”由右上角 ×（或点遮罩/返回键）负责，这里只保留“再来一组”。
+                Button(
+                    onClick = onAgain,
+                    modifier = Modifier.fillMaxWidth().testTag("rest-again"),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) { Text("再来一组") }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
@@ -1054,11 +1189,31 @@ private fun RestCountdownDialog(
                         modifier = Modifier.weight(1f).testTag("rest-plus-10"),
                         contentPadding = PaddingValues(vertical = 8.dp)
                     ) { Text("+10s") }
+                    // 文案写明会直接结束本次休息，避免被当成“关掉弹窗”。
                     Button(
                         onClick = onFinish,
                         modifier = Modifier.weight(1f).testTag("rest-finish"),
                         contentPadding = PaddingValues(vertical = 8.dp)
-                    ) { Text("完成") }
+                    ) { Text("结束休息") }
+                }
+            }
+            if (!notificationsGranted) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        "状态栏不会显示倒计时通知",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onOpenNotificationSettings,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("rest-dialog-open-notification-settings")
+                    ) { Text("开启通知", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
@@ -1185,7 +1340,6 @@ private fun ActionEntryCard(
     initialWeight: String, initialReps: String, settings: ThemeSettings,
     date: String,
     cardState: WorkoutCardStateStore,
-    sideRestEnabled: Boolean,
     isLastCard: Boolean,
     onLastCardCollapsed: () -> Unit,
     onHistory: () -> Unit,
@@ -1212,6 +1366,10 @@ private fun ActionEntryCard(
     var weight by remember(actionId) { mutableStateOf(if (isBodyweight) "" else initialWeight) }
     var reps by remember(actionId) { mutableStateOf(initialReps) }
     var touched by remember(actionId) { mutableStateOf(false) }
+    var historyBounds by remember(actionId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val historyCardLayer = rememberGraphicsLayer()
+    val historyCornerPx = with(androidx.compose.ui.platform.LocalDensity.current) { 20.dp.toPx() }
+    val historyCardColor = MaterialTheme.colorScheme.surface
     var filledKey by remember(actionId) { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<EntryEntity?>(null) }
     // 折叠状态按「训练日期 + 动作」持久化：返回日历或切到其他页面再回来仍保持折叠/展开。
@@ -1222,7 +1380,9 @@ private fun ActionEntryCard(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val validEntries = entries.filter { !it.isPlaceholder }
-    val sideFlow = action?.isUnilateral == true && sideRestEnabled
+    // 是否走左右分侧流程只由动作自己的记录方式决定（分侧训练），与全局设置无关。
+    val recordMode = action.resolvedRecordMode()
+    val sideFlow = recordMode == ActionRecordMode.SIDE_SPLIT
     val leftCount = validEntries.count { TrainingRules.normalizeSide(it.side) == SetSide.LEFT.key }
     val rightCount = validEntries.count { TrainingRules.normalizeSide(it.side) == SetSide.RIGHT.key }
     val effectiveCount = TrainingRules.recordedSetCount(validEntries.map { it.side })
@@ -1290,7 +1450,7 @@ private fun ActionEntryCard(
         val entryMode = entryModes.getValue(entry.id)
         val side = entrySides.getValue(entry.id)
         val domain = Entry(entry.id, entry.actionId, type, false, ss.map { Stage(it.id, it.position, it.reps, it.weightKg) }, side = side, mode = entryMode)
-        entry.id to TrainingRules.entryTotal(domain, libraryMode, action?.isUnilateral == true)
+        entry.id to TrainingRules.entryTotal(domain, libraryMode, recordMode.doublesWholeEntryVolume)
     }
     val actionTotalVolume = entryVolumes.values.sum()
     val totalReps = validEntries.sumOf { entry -> stages.filter { it.entryId == entry.id }.sumOf { it.reps.coerceAtLeast(0) } }
@@ -1358,7 +1518,16 @@ private fun ActionEntryCard(
     val previousEntryIds = remember(actionId, date) { mutableStateOf<Set<String>?>(null) }
     val freshEntryIds = previousEntryIds.value?.let { prev -> currentEntryIds - prev }.orEmpty()
     SideEffect { if (previousEntryIds.value != currentEntryIds) previousEntryIds.value = currentEntryIds }
-    Panel(Modifier.fillMaxWidth().testTag("workout-action-card-$actionId")) {
+    Panel(
+        Modifier
+            .fillMaxWidth()
+            .testTag("workout-action-card-$actionId")
+            .onGloballyPositioned { historyBounds = it.boundsInRoot() }
+            .drawWithContent {
+                historyCardLayer.record { this@drawWithContent.drawContent() }
+                drawLayer(historyCardLayer)
+            }
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 action?.name ?: "已删除动作（历史保留）",
@@ -1367,20 +1536,29 @@ private fun ActionEntryCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(onClick = onHistory)
+                    .clickable {
+                        com.fitnote.app.ui.components.ContainerSourceRegistry.record(
+                            "action-history/$actionId",
+                            historyBounds,
+                            historyCornerPx,
+                            historyCardColor,
+                            historyCardLayer
+                        )
+                        onHistory()
+                    }
                     .testTag("workout-action-history-$actionId")
             )
-            // 只有单边休息开关打开时，卡片才显示“单侧”标识与左右侧流程。
-            if (sideFlow) {
+            // 记录方式胶囊：只有单侧间歇显示「单侧间歇」，常规和单侧计重都不显示。
+            if (recordMode.capsule.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = .14f)
                 ) {
                     Text(
-                        "单侧",
+                        recordMode.capsule,
                         modifier = Modifier
                             .padding(horizontal = 8.dp, vertical = 3.dp)
-                            .testTag("workout-action-unilateral-$actionId"),
+                            .testTag("workout-action-record-mode-$actionId"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
@@ -1397,7 +1575,16 @@ private fun ActionEntryCard(
                     if (!next && isLastCard) onLastCardCollapsed()
                 },
                 modifier = Modifier.testTag("workout-action-toggle-$actionId")
-            ) { com.fitnote.app.ui.components.BlurReplacement(target = expanded) { isExpanded -> Text(if (isExpanded) "收起" else "展开") } }
+            ) {
+                com.fitnote.app.ui.components.BlurReplacement(target = expanded) { isExpanded ->
+                    Text(
+                        if (isExpanded) "收起" else "展开",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = fitInkSecondary()
+                    )
+                }
+            }
         }
         // 气泡填充只控制这条“上次第 N 组”快捷气泡；自动带入开启时两者互斥，不显示气泡。
         val bubbleSet = if (sideFlow && currentSide != null) {
@@ -1445,13 +1632,14 @@ private fun ActionEntryCard(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     listOf(SetSide.RIGHT, SetSide.LEFT).forEach { side ->
-                        FilterChip(
+                        LiquidGlassFilterChip(
                             selected = currentSide == side,
                             onClick = {
                                 sideManualRaw = side.key
                                 cardState.setSideOverride(date, actionId, side)
                             },
-                            label = { Text(side.label, style = MaterialTheme.typography.labelSmall) },
+                            label = side.label,
+                            role = Role.RadioButton,
                             modifier = Modifier.testTag("workout-side-${side.key}-$actionId")
                         )
                     }
@@ -1532,15 +1720,18 @@ private fun ActionEntryCard(
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "$rowLabel：",
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.testTag("workout-set-label-$actionId-$effectiveIndex")
                             )
                             Spacer(Modifier.width(10.dp))
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     recordSummary,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f, fill = false).testTag("workout-set-summary-$actionId-$effectiveIndex")
                                 )
                                 if (deltaText != null) {
@@ -1570,7 +1761,7 @@ private fun ActionEntryCard(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .62f),
+                        color = fitSoftFill(),
                         modifier = Modifier
                             .testTag("history-bubble-$actionId")
                             .clickable {
@@ -1596,8 +1787,8 @@ private fun ActionEntryCard(
                         Text(
                             "上次第${bubbleNumber}组$bubbleSideLabel ${historicalSetText(bubbleSet, bubbleSet.mode)}",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontSize = 12.sp,
+                            color = fitInkSecondary(),
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1678,7 +1869,7 @@ private fun ActionEntryCard(
                 }
                 // 自重类动作：下拉选择器放在输入框与确认按钮之间，逐组切换 自重 / 负重 / 辅助。
                 if (switchable) {
-                    GlassDropdown(
+                    MochiDropdownSelector(
                         label = "",
                         selectedLabel = selectedModeLabel,
                         selectedValue = activeMode.name,
@@ -1695,7 +1886,6 @@ private fun ActionEntryCard(
                             }
                         },
                         modifier = Modifier.width(82.dp).testTag("mode-dropdown-$actionId"),
-                        menuTestTag = "mode-menu-$actionId",
                         minMenuWidth = 120.dp
                     )
                 }
@@ -1718,9 +1908,9 @@ private fun ActionEntryCard(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 com.fitnote.app.ui.components.RollingNumberText(
                     value = progressText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.testTag("workout-action-progress-$actionId")
                 )
                 Spacer(Modifier.width(10.dp))
@@ -1732,11 +1922,20 @@ private fun ActionEntryCard(
                 )
                 Spacer(Modifier.weight(1f))
                 if (!isBodyweight) {
+                    // 与下方 48dp 确认按钮同宽并右对齐，文字中心线与蓝色 ✓ 圆钮中轴对齐。
                     TextButton(
                         onClick = { onComplex(listOf(reps to weight), activeMode, currentSide) },
-                        modifier = Modifier.testTag("complex-$actionId"),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) { Text("复合组", style = MaterialTheme.typography.labelMedium) }
+                        modifier = Modifier.width(48.dp).testTag("complex-$actionId"),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            "复合组",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
             }
@@ -1804,23 +2003,33 @@ private fun SetValueField(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(14.dp)
+    // 定稿微调：训练记录输入框改为中性灰底 + 1dp 细描边 + 20sp Bold 大字，聚焦时描边转主题蓝。
+    val neutralBorder = if (fitUiDark()) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
     val container = when {
-        filled -> if (focused) colors.primaryContainer.copy(alpha = .85f) else colors.primaryContainer.copy(alpha = .5f)
+        filled -> fitSoftFill()
         focused -> colors.surface
         else -> Color.Transparent
     }
     val borderColor = when {
         focused -> colors.primary
-        filled -> Color.Transparent
+        filled -> neutralBorder
         else -> colors.outlineVariant.copy(alpha = .7f)
     }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.height(48.dp).focusRequester(focusRequester).testTag(testTag),
+        modifier = modifier.height(if (filled) 52.dp else 48.dp).focusRequester(focusRequester).testTag(testTag),
         singleLine = true,
-        textStyle = MaterialTheme.typography.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
+        textStyle = if (filled) {
+            MaterialTheme.typography.titleMedium.copy(
+                fontSize = 20.sp,
+                color = colors.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+        } else {
+            MaterialTheme.typography.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold)
+        },
         cursorBrush = SolidColor(colors.primary),
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
@@ -1838,8 +2047,10 @@ private fun SetValueField(
                     if (value.isEmpty()) {
                         Text(
                             placeholder,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = if (filled) 17.sp else MaterialTheme.typography.bodyMedium.fontSize
+                            ),
+                            color = if (filled) fitInkTertiary() else colors.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
@@ -1871,9 +2082,9 @@ private fun LatestTrainingSummary(
         Text(
             if (comparison.latestDate == null) "最近一次有效训练：暂无有效历史"
             else "最近一次有效训练：${comparison.latestDate}",
-            color = if (comparison.latestDate == null) MaterialTheme.colorScheme.onSurfaceVariant
-            else MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold,
+            color = fitInkSecondary(),
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
             style = MaterialTheme.typography.bodySmall
         )
         comparison.latestSets.forEachIndexed { index, set ->
@@ -2214,7 +2425,7 @@ private fun startRestAfterSet(
     if (!settings.autoStartRest) return
     val action = vm.actions.value.firstOrNull { it.id == actionId }
     val actionName = action?.name?.trim().orEmpty()
-    val sideFlow = action?.isUnilateral == true && settings.sideRestEnabled && savedSide != null
+    val sideFlow = action.resolvedRecordMode() == ActionRecordMode.SIDE_SPLIT && savedSide != null
     if (sideFlow && savedSide != null) {
         val stageEntryIds = vm.stages.value.mapTo(mutableSetOf()) { it.entryId }
         val before = vm.entries.value.filter {
@@ -2285,7 +2496,7 @@ private fun nextLabelAfterFinishing(
     } ?: return null
     val action = vm.actions.value.firstOrNull { it.id == nextId } ?: return null
     val name = action.name.trim().takeIf { it.isNotEmpty() } ?: return null
-    return if (action.isUnilateral && settings.sideRestEnabled) {
+    return if (action.resolvedRecordMode() == ActionRecordMode.SIDE_SPLIT) {
         "$name · ${nextSideFor(validByAction[nextId].orEmpty()).label}"
     } else {
         name

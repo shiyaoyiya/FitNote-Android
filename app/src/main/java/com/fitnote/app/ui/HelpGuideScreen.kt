@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnote.app.R
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 internal enum class GuideArt { PICK_DAY, PICK_TEMPLATE, LOG_SET, REST, DONE }
@@ -99,7 +100,7 @@ private val quickTips = listOf(
     QuickTip("补记或改日期", "日历点日期 → 录入 / 编辑；长按日期可选有氧、休息，或删除当天记录。"),
     QuickTip("排序与删组", "训练页长按动作卡片拖动排序；长按某一组删除；展开 / 收起状态会自动记住。"),
     QuickTip("自重类动作", "自重类动作可在输入框旁的下拉里逐组切换：自重 / 负重 / 辅助。"),
-    QuickTip("单侧动作", "先在动作库勾选「单侧」；要左右侧分开记，再到设置里打开「启用单边休息」。"),
+    QuickTip("记录方式", "动作库编辑里三选一：常规（记总重量）；单侧计重（只填一侧重量、容量×2，不分左右、不用单边休息，双手同时做或单手轮流做都选这项）；单侧间歇（左右各记一组、换侧使用单边休息，如单臂下拉）。"),
     QuickTip("模板文本交换", "模板页左下角可按「模板名 + 每行 动作名×组数」导出或导入文本，导入前会先预览。"),
     QuickTip("分化计划文本交换", "分化计划页「复制 / 导入计划文本」导出的是中文可读排版：逐天列出模板、动作与目标组数（休息日单独一行），末尾只带一行识别信息；粘贴到另一台设备解析预览后确认替换即可，旧版 JSON 文本也能导入。"),
     QuickTip("备份", "底部「备份」分本地 / 云端 / 文本；开启自动备份后每天首次打开软件自动存一次。"),
@@ -118,9 +119,7 @@ fun HelpGuideScreen(onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = onBack, modifier = Modifier.testTag("help-guide-back")) {
-                Text("返回")
-            }
+            GlassBackButton(onClick = onBack, modifier = Modifier.testTag("help-guide-back"))
             Column(Modifier.padding(start = 12.dp)) {
                 Text(
                     "5 步开始第一次训练",

@@ -1,6 +1,11 @@
 package com.fitnote.app.community
 import androidx.compose.ui.graphics.graphicsLayer
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.ContainerSourceShape
+import com.fitnote.app.ui.components.containerSource
+import com.fitnote.app.ui.components.rememberContainerSource
 import com.fitnote.app.ui.components.CompactPullRefreshIndicator
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.UnderlineTextTabs
 
 import androidx.activity.compose.BackHandler
@@ -55,39 +60,71 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fitnote.app.ui.components.fitInkSecondary
+import com.fitnote.app.ui.components.fitInkTertiary
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.R
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.colorFromHex
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.DialogCloseIcon
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassMorphDialog
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDropdownOption
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassPanel
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSearchField
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.NoticeDialog
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ReportDialog
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ReportMenuButton
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TransientMessagePill
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import androidx.compose.ui.platform.LocalFocusManager
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ResetListOnTabEnter
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.StaggerEnterItem
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TopChromeState
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
-import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -110,6 +147,7 @@ fun TemplateSquareRoute(
     header: @Composable () -> Unit = {},
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
     chromeState: TopChromeState = rememberTopChromeState(),
+    tabBar: (@Composable () -> Unit)? = null,
     vm: TemplateSquareViewModel = viewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -155,7 +193,8 @@ fun TemplateSquareRoute(
         onSelectTab = onSelectTab,
         header = header,
         contentBackdrop = contentBackdrop,
-        chromeState = chromeState
+        chromeState = chromeState,
+        tabBar = tabBar
     )
 }
 
@@ -188,17 +227,23 @@ fun TemplateSquareScreen(
     onSelectTab: (Int) -> Unit = {},
     header: @Composable () -> Unit = {},
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
-    chromeState: TopChromeState = rememberTopChromeState()
+    chromeState: TopChromeState = rememberTopChromeState(),
+    tabBar: (@Composable () -> Unit)? = null
 ) {
     val focusManager = LocalFocusManager.current
     var searchInput by rememberSaveable { mutableStateOf(state.query.keyword) }
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
+    // 记录被点卡片的窗口坐标，V1 液滴从这个卡片的位置吐出来；深链直接打开时为空，回退普通弹窗。
+    var detailAnchor by remember { mutableStateOf(Rect.Zero) }
     BackHandler(
         enabled = state.importPreview != null || state.detail != null
     ) {
         when {
             state.importPreview != null -> onCancelImport()
-            state.detail != null -> onCloseDetail()
+            state.detail != null -> {
+                detailAnchor = Rect.Zero
+                onCloseDetail()
+            }
         }
     }
 
@@ -218,6 +263,11 @@ fun TemplateSquareScreen(
     val squareOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     val squareListState = rememberLazyListState()
     ResetListOnTabEnter(squareListState)
+    // 切换标签 / 搜索词后把列表拉回顶部：LazyColumn 在列表头部插入新条目时会锚定原来的首个可见项
+    // 保留滚动位置（例如从“腿”切回“全部”），新出现在前面的卡片会被顶进顶栏下方半透明遮住。
+    LaunchedEffect(state.query.tagId, state.query.keyword) {
+        squareListState.scrollToItem(0)
+    }
     // 模板广场列表错峰入场：模板可能异步加载（先转圈后出列表），闸门保持打开直到首批模板真正铺到列表并完成一帧布局；
     // 顶部页常驻保活后，从其他顶部页切回模板中心时重新打开闸门并重播一次。
     val squareEnterGate = remember { StaggerEnterGate() }
@@ -331,7 +381,10 @@ fun TemplateSquareScreen(
                                 TemplateSquareCard(
                                     template = template,
                                     onReport = { if (signedIn) onRequestReport(template.id, template.name) else onLogin() },
-                                    onClick = { onOpenDetail(template.id) }
+                                    onClick = { bounds ->
+                                        detailAnchor = bounds
+                                        onOpenDetail(template.id)
+                                    }
                                 )
                             }
                         }
@@ -398,22 +451,24 @@ fun TemplateSquareScreen(
             TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                 if (embedded) {
                     header()
-                    UnderlineTextTabs(
-                        options = listOf("本地模板", "模板广场", "计划广场"),
-                        selectedIndex = 1,
-                        onSelect = { if (it != 1) onSelectTab(it) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
-                    )
+                    if (tabBar != null) {
+                        tabBar()
+                    } else {
+                        UnderlineTextTabs(
+                            options = listOf("本地模板", "模板广场", "计划广场"),
+                            selectedIndex = 1,
+                            onSelect = { if (it != 1) onSelectTab(it) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                        )
+                    }
                 } else {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassButton(
-                            text = "返回",
+                        GlassBackButton(
                             onClick = onBack,
-                            compact = true,
                             modifier = Modifier.testTag("square-back")
                         )
                         Column(Modifier.weight(1f)) {
@@ -481,15 +536,20 @@ fun TemplateSquareScreen(
         // drawn above the card list so it floats over scrolling cards.
         // 同上：右下角悬浮按钮采样合成层，卡片滚到按钮下方时能透出玻璃折射。
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            val manageSource = rememberContainerSource("template-sharing", ContainerSourceShape.Circle)
             LiquidGlassIconButton(
                 iconRes = R.drawable.ic_upload,
                 contentDescription = "发布与管理",
-                onClick = onManageSharing,
+                onClick = {
+                    manageSource.record()
+                    onManageSharing()
+                },
                 tint = colors.primary,
                 size = 54.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 20.dp, bottom = bottomInset + 10.dp)
+                    .containerSource(manageSource)
                     .testTag("template-square-manage-sharing")
             )
         }
@@ -549,12 +609,16 @@ fun TemplateSquareScreen(
             state.detail?.let { detail ->
                 TemplateSquareDetailDialog(
                     state = detail,
+                    sourceBounds = detailAnchor,
                     importing = state.importing,
                     importError = state.importError,
                     importMessage = state.importMessage,
                     signedIn = signedIn,
                     onRetry = onRetryDetail,
-                    onClose = onCloseDetail,
+                    onClose = {
+                        detailAnchor = Rect.Zero
+                        onCloseDetail()
+                    },
                     onLogin = onLogin,
                     onRequestImport = onRequestImport,
                     onReport = {
@@ -604,10 +668,13 @@ private fun SquareTagDropdown(
 private const val ALL_TAGS_VALUE = "__all__"
 
 @Composable
-private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, onClick: () -> Unit) {
+private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, onClick: (Rect) -> Unit) {
+    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     GlassPanel(
-        modifier = Modifier.fillMaxWidth().testTag("square-item-${template.id}"),
-        onClick = onClick,
+        modifier = Modifier.fillMaxWidth()
+            .onGloballyPositioned { cardCoords = it }
+            .testTag("square-item-${template.id}"),
+        onClick = { onClick(cardCoords?.boundsInWindow() ?: Rect.Zero) },
         shape = RoundedCornerShape(24.dp),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -615,38 +682,30 @@ private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, o
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 Modifier
-                    .size(10.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(colorFromHex(template.coverColor))
             )
             Text(
                 template.name,
                 Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (template.isOfficial == 1) {
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .fitLiquidGlassSurface(
-                            shape = RoundedCornerShape(10.dp),
-                            blurRadius = 2.dp,
-                            refractionHeight = 8.dp,
-                            refractionAmount = 12.dp,
-                            depthEffect = false,
-                            shadowEnabled = false,
-                            surfaceColor = MaterialTheme.colorScheme.primary.copy(alpha = .45f)
-                        )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         "官方",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -658,32 +717,34 @@ private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, o
         }
         Text(
             template.description.ifBlank { "暂无说明" },
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
+            fontSize = 14.sp,
+            color = fitInkSecondary(),
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            "作者：${template.authorLabel} · ${template.actionCount} 个动作 · 目标 ${template.totalSets} 组",
-            style = MaterialTheme.typography.labelMedium
-        )
-        if (template.tags.isNotEmpty()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "标签：${template.tags.joinToString(" · ") { it.name }}",
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelMedium
+                "作者：${template.authorLabel} · ${template.actionCount} 个动作 · 目标 ${template.totalSets} 组",
+                fontSize = 13.sp,
+                color = fitInkSecondary(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "浏览 ${template.viewCount} · 下载 ${template.downloadCount}",
+                fontSize = 12.sp,
+                color = fitInkTertiary()
             )
         }
-        Text(
-            "浏览 ${template.viewCount} · 下载 ${template.downloadCount}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
 @Composable
 private fun TemplateSquareDetailDialog(
     state: TemplateSquareDetailState,
+    sourceBounds: Rect,
     importing: Boolean,
     importError: String?,
     importMessage: String?,
@@ -697,8 +758,8 @@ private fun TemplateSquareDetailDialog(
     val item = state.summary
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
-    val actionSurface = if (dark) Color.White.copy(alpha = .08f) else Color.White.copy(alpha = .48f)
-    GlassDialog(visible = true, onDismissRequest = onClose) {
+    val actionSurface = if (dark) Color(0xFF1C1C1C) else Color.White
+    val detailContent: @Composable () -> Unit = {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -723,15 +784,7 @@ private fun TemplateSquareDetailDialog(
                 if (item.isOfficial == 1) {
                     Box(
                         Modifier
-                            .fitLiquidGlassSurface(
-                                shape = RoundedCornerShape(10.dp),
-                                blurRadius = 2.dp,
-                                refractionHeight = 8.dp,
-                                refractionAmount = 12.dp,
-                                depthEffect = false,
-                                shadowEnabled = false,
-                                surfaceColor = colors.primary.copy(alpha = .45f)
-                            )
+                            .background(colors.primary, RoundedCornerShape(10.dp))
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text("官方", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -801,15 +854,7 @@ private fun TemplateSquareDetailDialog(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .fitLiquidGlassSurface(
-                                shape = RoundedCornerShape(14.dp),
-                                blurRadius = 2.dp,
-                                refractionHeight = 10.dp,
-                                refractionAmount = 14.dp,
-                                depthEffect = false,
-                                shadowEnabled = false,
-                                surfaceColor = actionSurface
-                            )
+                            .background(actionSurface, RoundedCornerShape(14.dp))
                             .semantics(mergeDescendants = true) {}
                             .testTag("square-detail-action-$index")
                             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -848,6 +893,20 @@ private fun TemplateSquareDetailDialog(
             )
         }
     }
+    if (sourceBounds.width > 0f && sourceBounds.height > 0f) {
+        GlassMorphDialog(
+            visible = true,
+            sourceBounds = sourceBounds,
+            onDismissRequest = onClose,
+            maxWidth = 560.dp,
+            verticalMargin = 24.dp,
+            contentPadding = 0.dp,
+            panelCornerRadius = 30.dp,
+            adaptiveMotion = true
+        ) { detailContent() }
+    } else {
+        GlassDialog(visible = true, onDismissRequest = onClose) { detailContent() }
+    }
 }
 
 @Composable
@@ -860,7 +919,7 @@ private fun CommunityImportPreviewDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
-    val rowSurface = if (dark) Color.White.copy(alpha = .08f) else Color.White.copy(alpha = .48f)
+    val rowSurface = if (dark) Color(0xFF1C1C1C) else Color.White
     GlassDialog(visible = true, onDismissRequest = { if (!importing) onCancel() }) {
         Column(
             Modifier
@@ -901,15 +960,7 @@ private fun CommunityImportPreviewDialog(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .fitLiquidGlassSurface(
-                                shape = RoundedCornerShape(12.dp),
-                                blurRadius = 2.dp,
-                                refractionHeight = 8.dp,
-                                refractionAmount = 12.dp,
-                                depthEffect = false,
-                                shadowEnabled = false,
-                                surfaceColor = rowSurface
-                            )
+                            .background(rowSurface, RoundedCornerShape(12.dp))
                             .testTag("square-import-map-$index")
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
@@ -977,14 +1028,7 @@ private fun SquareMessagePanel(
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .testTag(tag)
-            .fitLiquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
-                blurRadius = 3.dp,
-                refractionHeight = 14.dp,
-                refractionAmount = 22.dp,
-                shadowEnabled = false,
-                surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = .55f)
-            )
+            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

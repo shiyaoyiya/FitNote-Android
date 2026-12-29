@@ -39,13 +39,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** 一条 Toast：#74。普通提示约 2.2s，带撤销约 5s。 */
+/** 一条 Toast：#74。普通提示约 2.2s，带撤销约 5s。同 [tag] 的提示会替换掉队列里尚未显示的同类提示。 */
 data class FitToast(
     val id: Long,
     val message: String,
     val durationMs: Long,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    val tag: String? = null,
 )
 
 internal object ToastTiming {
@@ -72,13 +73,15 @@ object FitToastBus {
         durationMs: Long = ToastTiming.NORMAL_MS,
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
+        tag: String? = null,
     ) {
         if (message.isBlank()) return
-        queue.add(FitToast(nextId++, message, durationMs, actionLabel, onAction))
+        if (tag != null) queue.removeAll { it.tag == tag }
+        queue.add(FitToast(nextId++, message, durationMs, actionLabel, onAction, tag))
     }
 
-    fun showUndo(message: String, onUndo: () -> Unit) {
-        show(message, ToastTiming.UNDO_MS, actionLabel = "撤销", onAction = onUndo)
+    fun showUndo(message: String, tag: String? = null, onUndo: () -> Unit) {
+        show(message, ToastTiming.UNDO_MS, actionLabel = "撤销", onAction = onUndo, tag = tag)
     }
 
     internal fun removeFirst() {

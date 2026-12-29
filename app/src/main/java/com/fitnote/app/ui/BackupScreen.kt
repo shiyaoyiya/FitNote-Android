@@ -1,5 +1,7 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.FitWheelPicker
+import com.fitnote.app.ui.components.FitWheelPickerGroup
 import com.fitnote.app.ui.components.GlassAlert
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import android.content.ClipData
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.fitnote.app.ui.components.FitCheckbox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
@@ -78,6 +81,7 @@ import com.fitnote.app.data.StageEntity
 import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.domain.TrainingPlanRules
+import com.fitnote.app.domain.resolvedRecordMode
 import com.fitnote.app.platform.createBackupShareIntent
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.Motion
@@ -262,7 +266,7 @@ private fun CloudBackupTabRoute(
     val cloudState by cloudVm.state.collectAsStateWithLifecycle()
     LaunchedEffect(accountState.serverUrl, accountState.session, cloudVm) {
         cloudVm.syncAccount(accountState.serverUrl, accountState.session) { expected, reason ->
-            accountVm.invalidateCloudSession(expected, reason)
+            accountVm.revalidateCloudSession(expected, reason)
         }
     }
     // 自动备份在后台把新快照传上云端后，如果备份页正开着就刷新一次云端列表。
@@ -307,6 +311,19 @@ private fun TextBackupTabRoute(
     val dayTemplates by vm.dayTemplates.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
     val stages by vm.stages.collectAsStateWithLifecycle()
+    // 文本备份的可选日期区间：只允许落在实际数据记录（训练日/休息日/非占位组记录）最早到最晚一天之间。
+    val recordDateRange = remember(days, entries) {
+        val entryDates = entries.asSequence()
+            .filter { !it.isPlaceholder }
+            .map { it.date }
+            .toHashSet()
+        val dates = buildList {
+            days.forEach { day -> if (day.isRestDay || day.date in entryDates) add(day.date) }
+            addAll(entryDates)
+        }
+        val parsed = dates.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+        parsed.minOrNull() to parsed.maxOrNull()
+    }
     val context = LocalContext.current
     val sheetHost = LocalGlassSheetHost.current
 
@@ -373,6 +390,8 @@ private fun TextBackupTabRoute(
                 DateRangeSheetContent(
                     start = rangeStart,
                     end = rangeEnd,
+                    minDate = recordDateRange.first ?: LocalDate.now(),
+                    maxDate = recordDateRange.second ?: LocalDate.now(),
                     onStartChange = { rangeStart = it.take(10) },
                     onEndChange = { rangeEnd = it.take(10) },
                     onClear = {
@@ -1328,8 +1347,8 @@ private fun TextBackupTab(
                             },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(checked = templateIds.isNotEmpty() && selectedIds.size == templateIds.size, onCheckedChange = null)
-                            Text("全选", fontSize = 14.sp)
+                            FitCheckbox(checked = templateIds.isNotEmpty() && selectedIds.size == templateIds.size, onCheckedChange = null)
+                            Text("全选", fontSize = 16.sp)
                         }
                         templates.forEach { template ->
                             val checked = template.id in selectedIds
@@ -1338,22 +1357,17 @@ private fun TextBackupTab(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (checked) colors.primary.copy(alpha = .12f) else Color.Transparent)
-                                    .border(
-                                        1.dp,
-                                        if (checked) colors.primary.copy(alpha = .35f) else colors.outlineVariant.copy(alpha = .35f),
-                                        RoundedCornerShape(10.dp)
-                                    )
                                     .clickable {
                                         if (checked) selectedIds.remove(template.id) else selectedIds.add(template.id)
                                     }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked = checked, onCheckedChange = null)
-                                Text(template.name, Modifier.weight(1f), fontSize = 15.sp)
+                                FitCheckbox(checked = checked, onCheckedChange = null)
+                                Text(template.name, Modifier.weight(1f), fontSize = 17.sp)
                                 Text(
                                     "${actionCountByTemplate[template.id] ?: 0}个动作",
-                                    fontSize = 13.sp,
+                                    fontSize = 14.sp,
                                     color = colors.onSurfaceVariant.copy(alpha = .75f),
                                     modifier = Modifier.padding(end = 10.dp)
                                 )
@@ -1572,6 +1586,8 @@ private fun TextImportSheetContent(
 private fun DateRangeSheetContent(
     start: String,
     end: String,
+    minDate: LocalDate,
+    maxDate: LocalDate,
     onStartChange: (String) -> Unit,
     onEndChange: (String) -> Unit,
     onClear: () -> Unit,
@@ -1579,28 +1595,47 @@ private fun DateRangeSheetContent(
     onConfirm: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val today = remember { LocalDate.now() }
-    val startDate = remember(start) { runCatching { LocalDate.parse(start) }.getOrNull() }
-    val endDate = remember(end) { runCatching { LocalDate.parse(end) }.getOrNull() }
-    var activeStart by remember { mutableStateOf(true) }
-    var visibleMonth by remember {
-        mutableStateOf(YearMonth.from(startDate ?: endDate ?: today))
+    fun clampToRange(date: LocalDate): LocalDate = when {
+        date.isBefore(minDate) -> minDate
+        date.isAfter(maxDate) -> maxDate
+        else -> date
     }
-
-    fun focusTarget(startTarget: Boolean) {
-        activeStart = startTarget
-        val target = if (startTarget) startDate else endDate
-        if (target != null) visibleMonth = YearMonth.from(target)
+    val today = remember(minDate, maxDate) { clampToRange(LocalDate.now()) }
+    val startDate = remember(start, minDate, maxDate) {
+        runCatching { LocalDate.parse(start) }.getOrNull()?.let(::clampToRange)
     }
+    val endDate = remember(end, minDate, maxDate) {
+        runCatching { LocalDate.parse(end) }.getOrNull()?.let(::clampToRange)
+    }
+    var activeStart by remember { mutableStateOf(start.isNotBlank() || end.isBlank()) }
+    val targetDate = clampToRange(
+        when {
+            activeStart -> startDate ?: minDate
+            else -> endDate ?: startDate ?: maxDate
+        }
+    )
+    val minYear = minDate.year
+    val maxYear = maxDate.year
+    val years = remember(minYear, maxYear) { (minYear..maxYear).map { "${it}年" } }
+    val firstMonth = if (targetDate.year == minYear) minDate.monthValue else 1
+    val lastMonth = if (targetDate.year == maxYear) maxDate.monthValue else 12
+    val months = remember(firstMonth, lastMonth) { (firstMonth..lastMonth).map { "${it}月" } }
+    val firstDay = if (targetDate.year == minYear && targetDate.monthValue == minDate.monthValue) {
+        minDate.dayOfMonth
+    } else 1
+    val lastDay = if (targetDate.year == maxYear && targetDate.monthValue == maxDate.monthValue) {
+        maxDate.dayOfMonth
+    } else YearMonth.of(targetDate.year, targetDate.monthValue).lengthOfMonth()
+    val days = remember(firstDay, lastDay) { (firstDay..lastDay).map { "${it}日" } }
 
-    fun selectDate(date: LocalDate) {
-        val text = date.toString()
+    fun commit(date: LocalDate) {
+        val bounded = clampToRange(date)
+        val text = bounded.toString()
         if (activeStart) {
             onStartChange(text)
-            if (endDate != null && endDate.isBefore(date)) onEndChange("")
-            activeStart = false
+            if (endDate != null && endDate.isBefore(bounded)) onEndChange("")
         } else {
-            if (startDate != null && date.isBefore(startDate)) {
+            if (startDate != null && bounded.isBefore(startDate)) {
                 onStartChange(text)
                 onEndChange(startDate.toString())
             } else {
@@ -1610,12 +1645,12 @@ private fun DateRangeSheetContent(
     }
 
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("选择日期范围", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(
-            "点击日历选择开始和结束日期；留空表示不限制。复制的备份文本会按日期范围筛选训练数据。",
+            "可选范围限数据记录最早到最晚一天（${minDate} ~ ${maxDate}）；留空表示不限制。",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant
         )
@@ -1624,26 +1659,72 @@ private fun DateRangeSheetContent(
                 label = "开始日期",
                 value = start,
                 active = activeStart,
-                onClick = { focusTarget(true) },
+                onClick = { activeStart = true },
                 modifier = Modifier.weight(1f).testTag("range-start")
             )
             BackupDateTargetCard(
                 label = "结束日期",
                 value = end,
                 active = !activeStart,
-                onClick = { focusTarget(false) },
+                onClick = { activeStart = false },
                 modifier = Modifier.weight(1f).testTag("range-end")
             )
         }
-        BackupMonthCalendar(
-            month = visibleMonth,
-            startDate = startDate,
-            endDate = endDate,
-            today = today,
-            onPrevMonth = { visibleMonth = visibleMonth.minusMonths(1) },
-            onNextMonth = { visibleMonth = visibleMonth.plusMonths(1) },
-            onSelectDate = ::selectDate
-        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(if (colors.background.luminance() < 0.5f) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.42f))
+                .border(1.dp, colors.outlineVariant.copy(alpha = 0.36f), RoundedCornerShape(18.dp))
+                .padding(vertical = 4.dp)
+                .testTag("range-wheel-picker")
+        ) {
+            FitWheelPickerGroup(
+                modifier = Modifier.fillMaxWidth(),
+                itemHeight = 34.dp
+            ) {
+                FitWheelPicker(
+                    items = years,
+                    selectedIndex = (targetDate.year - minYear).coerceIn(0, years.lastIndex),
+                    onSelectedIndexChange = { i ->
+                        val y = minYear + i
+                        val m = targetDate.monthValue.coerceIn(1, 12)
+                        val maxDay = YearMonth.of(y, m).lengthOfMonth()
+                        commit(LocalDate.of(y, m, targetDate.dayOfMonth.coerceAtMost(maxDay)))
+                    },
+                    modifier = Modifier.weight(1.25f),
+                    visibleCount = 3,
+                    itemHeight = 34.dp,
+                    alignment = Alignment.CenterHorizontally
+                )
+                FitWheelPicker(
+                    items = months,
+                    selectedIndex = (targetDate.monthValue - firstMonth).coerceIn(0, months.lastIndex),
+                    onSelectedIndexChange = { i ->
+                        val m = firstMonth + i
+                        val maxDay = YearMonth.of(targetDate.year, m).lengthOfMonth()
+                        commit(LocalDate.of(targetDate.year, m, targetDate.dayOfMonth.coerceAtMost(maxDay)))
+                    },
+                    modifier = Modifier.weight(1f),
+                    cyclic = false,
+                    visibleCount = 3,
+                    itemHeight = 34.dp,
+                    alignment = Alignment.CenterHorizontally
+                )
+                FitWheelPicker(
+                    items = days,
+                    selectedIndex = (targetDate.dayOfMonth - firstDay).coerceIn(0, days.lastIndex),
+                    onSelectedIndexChange = { i ->
+                        commit(LocalDate.of(targetDate.year, targetDate.monthValue, firstDay + i))
+                    },
+                    modifier = Modifier.weight(1f),
+                    cyclic = false,
+                    visibleCount = 3,
+                    itemHeight = 34.dp,
+                    alignment = Alignment.CenterHorizontally
+                )
+            }
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1663,7 +1744,15 @@ private fun DateRangeSheetContent(
             )
             LiquidGlassButton(
                 text = "确定",
-                onClick = onConfirm,
+                onClick = {
+                    // 滚轮高亮的那一格就是当前选择：空着直接按确定时，把正在调整的这一端落成高亮日期。
+                    if (activeStart && startDate == null) {
+                        onStartChange(targetDate.toString())
+                    } else if (!activeStart && endDate == null) {
+                        onEndChange(targetDate.toString())
+                    }
+                    onConfirm()
+                },
                 compact = true,
                 tint = Color(0xFF2F7BFF),
                 modifier = Modifier.weight(1f).testTag("range-confirm")
@@ -2005,7 +2094,8 @@ private fun buildReadableBackupText(
         activeActions.sortedBy { it.name }.forEach { action ->
             val tags = buildList {
                 if (action.categoryName.isNotBlank()) add(action.categoryName)
-                if (action.isUnilateral) add("单侧")
+                val recordCapsule = action.resolvedRecordMode().capsule
+                if (recordCapsule.isNotEmpty()) add(recordCapsule)
                 if (action.bodyweightMode != "EXTERNAL") add("自重")
             }
             val suffix = if (tags.isEmpty()) "" else "（${tags.joinToString(" / ")}）"
@@ -2075,14 +2165,12 @@ private fun BackupCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminanceLessThanHalf()
+    val dark = MaterialTheme.colorScheme.background.luminanceLessThanHalf()
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier
             .clip(shape)
-            .background(if (dark) Color.White.copy(alpha = .065f) else Color.White.copy(alpha = .72f))
-            .border(1.dp, if (dark) Color.White.copy(alpha = .10f) else colors.outlineVariant.copy(alpha = .5f), shape)
+            .background(if (dark) Color(0xFF222225) else Color.White, shape)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content

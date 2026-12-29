@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
@@ -28,9 +29,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassMorphDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.ReportMenuButton
-import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.fitFlatCardSurface
 import com.fitnote.app.ui.colorFromHex
 
 /**
@@ -41,6 +43,7 @@ import com.fitnote.app.ui.colorFromHex
 @Composable
 fun PlanDetailDialog(
     detail: PlanSquareDetailState,
+    sourceBounds: Rect,
     importing: Boolean,
     importError: String?,
     signedIn: Boolean,
@@ -52,10 +55,10 @@ fun PlanDetailDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
-    val actionSurface = if (dark) Color.White.copy(alpha = .08f) else Color.White.copy(alpha = .48f)
+    val actionSurface = if (dark) Color(0xFF1C1C1C) else Color.White
     val summary = detail.summary
     val canImport = !detail.loading && detail.days.isNotEmpty() && !importing
-    GlassDialog(visible = true, onDismissRequest = onClose) {
+    val detailContent: @Composable () -> Unit = {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -86,15 +89,7 @@ fun PlanDetailDialog(
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .fitLiquidGlassSurface(
-                            shape = RoundedCornerShape(10.dp),
-                            blurRadius = 2.dp,
-                            refractionHeight = 8.dp,
-                            refractionAmount = 12.dp,
-                            depthEffect = false,
-                            shadowEnabled = false,
-                            surfaceColor = colors.primary.copy(alpha = .45f)
-                        )
+                        .background(colors.primary, RoundedCornerShape(10.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
@@ -220,6 +215,20 @@ fun PlanDetailDialog(
             )
         }
     }
+    if (sourceBounds.width > 0f && sourceBounds.height > 0f) {
+        GlassMorphDialog(
+            visible = true,
+            sourceBounds = sourceBounds,
+            onDismissRequest = onClose,
+            maxWidth = 560.dp,
+            verticalMargin = 24.dp,
+            contentPadding = 0.dp,
+            panelCornerRadius = 30.dp,
+            adaptiveMotion = true
+        ) { detailContent() }
+    } else {
+        GlassDialog(visible = true, onDismissRequest = onClose) { detailContent() }
+    }
 }
 
 /** 单天卡片：第一行「第 N 天 · 模板名 · N 个动作」，下面逐行动作名 + 目标组数。 */
@@ -229,14 +238,10 @@ private fun PlanDetailDayCard(day: PlanDetailDay, actionSurface: Color) {
     Column(
         Modifier
             .fillMaxWidth()
-            .fitLiquidGlassSurface(
+            .fitFlatCardSurface(
                 shape = RoundedCornerShape(14.dp),
-                blurRadius = 2.dp,
-                refractionHeight = 10.dp,
-                refractionAmount = 14.dp,
-                depthEffect = false,
-                shadowEnabled = false,
-                surfaceColor = actionSurface
+                color = actionSurface,
+                shadowElevation = 0.dp
             )
             .testTag("plan-detail-day-${day.day}")
             .padding(horizontal = 12.dp, vertical = 10.dp),

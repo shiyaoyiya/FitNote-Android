@@ -10,11 +10,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import com.fitnote.app.ui.components.FitCheckbox
+import androidx.compose.ui.semantics.Role
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import com.fitnote.app.ui.components.FitRadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -195,7 +196,7 @@ fun TrainingTextImportDialog(
                             Text(matchLabel, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                             action.candidates.forEach { candidate ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(
+                                    FitRadioButton(
                                         selected = creatingNew[action.key] != true &&
                                             selectedExisting[action.key] == candidate.actionId,
                                         onClick = {
@@ -235,19 +236,20 @@ fun TrainingTextImportDialog(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     categories.forEach { category ->
-                                        FilterChip(
+                                        LiquidGlassFilterChip(
                                             selected = newCategories[action.key] == category.id,
                                             onClick = {
                                                 newCategories[action.key] = category.id
                                                 newConfirmed[action.key] = false
                                             },
-                                            label = { Text(category.name) },
-                                            enabled = !busy
+                                            label = category.name,
+                                            enabled = !busy,
+                                            role = Role.RadioButton
                                         )
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(
+                                    FitCheckbox(
                                         checked = newConfirmed[action.key] == true,
                                         onCheckedChange = { newConfirmed[action.key] = it },
                                         enabled = !busy &&

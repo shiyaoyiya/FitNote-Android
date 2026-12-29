@@ -69,7 +69,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -156,14 +159,15 @@ private fun Modifier.glassSurface(
     onSurface: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit,
     layer: (androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit)? = null,
     shadowEnabled: Boolean = true,
-    exportedBackdrop: com.kyant.backdrop.backdrops.LayerBackdrop? = null
+    exportedBackdrop: com.kyant.backdrop.backdrops.LayerBackdrop? = null,
+    highlight: (() -> Highlight?)? = null
 ): Modifier {
     if (backdrop == null) return this
     return drawBackdrop(
         backdrop = backdrop,
         shape = shape,
         effects = effects,
-        highlight = { Highlight.Default },
+        highlight = highlight ?: { Highlight.Default },
         shadow = if (shadowEnabled) {
             { Shadow(radius = 12.dp, offset = DpOffset(0.dp, 3.dp), color = Color.Black.copy(alpha = shadowAlpha)) }
         } else null,
@@ -194,11 +198,21 @@ fun LiquidGlassButton(
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val insideDialog = LocalFitGlassInsideDialog.current
+    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
+    // 深色弹窗内按钮：保留模糊玻璃（drawBackdrop 模糊+折射），只把灰底调薄一点、取消键也垫一层半透明灰，
+    // 让按钮透出弹窗玻璃里的底图而不是整颗发蓝或完全透明。
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     val isSurface = tint != null
-    val surfaceColor = if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.3f)
-    val fallback = tint ?: MaterialTheme.colorScheme.surface
+    val dialogGlassAlpha = 0.42f
+    val surfaceColor = when {
+        dark && insideDialog -> FitDarkPalette.ButtonSurface.copy(alpha = dialogGlassAlpha)
+        dark -> FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha)
+        else -> Color.White.copy(alpha = 0.3f)
+    }
+    val fallback = tint ?: if (dark) FitDarkPalette.Tonal else MaterialTheme.colorScheme.surface
     val textColor = contentColor ?: when {
+        dark && insideDialog -> tint ?: MaterialTheme.colorScheme.onSurface
         !useGlass && tint != null -> Color.White
         tint != null -> tint
         else -> MaterialTheme.colorScheme.onSurface
@@ -218,34 +232,30 @@ fun LiquidGlassButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
+            highlight = { if (dark || previewLight) null else Highlight.Default },
             layerBlock = if (enabled) {
                 {
                     val width = size.width
                     val height = size.height
 
+                    // mochi 按钮手感：按下放大到 1.08（宽按钮每边最多长 6dp），朝手指方向吸附最多 4dp 并略微拉长。
                     val progress = interactiveHighlight.pressProgress
-                    val scale = utilLerp(1f, 1f + 4.dp.toPx() / size.height, progress)
-
-                    val maxOffset = size.minDimension
-                    val initialDerivative = 0.05f
-                    val offset = interactiveHighlight.offset
-                    translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
-                    translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
-
-                    val maxDragScale = 4.dp.toPx() / size.height
-                    val offsetAngle = atan2(offset.y, offset.x)
-                    scaleX = scale +
-                        maxDragScale * abs(cos(offsetAngle) * offset.x / size.maxDimension) *
-                        (width / height).coerceAtMost(1f)
-                    scaleY = scale +
-                        maxDragScale * abs(sin(offsetAngle) * offset.y / size.maxDimension) *
-                        (height / width).coerceAtMost(1f)
+                    val targetScale = minOf(1.08f, 1f + 2f * 6.dp.toPx() / width.coerceAtLeast(1f))
+                    val scale = utilLerp(1f, targetScale, progress)
+                    val finger = interactiveHighlight.finger
+                    val followPx = 4.dp.toPx()
+                    val shiftX = followPx * tanh((finger.x - width / 2f) / (width / 2f).coerceAtLeast(1f)) * progress
+                    val shiftY = followPx * tanh((finger.y - height / 2f) / (height / 2f).coerceAtLeast(1f)) * progress
+                    translationX = shiftX
+                    translationY = shiftY
+                    scaleX = scale * (1f + abs(shiftX) / width.coerceAtLeast(1f) * 0.6f)
+                    scaleY = scale * (1f + abs(shiftY) / height.coerceAtLeast(1f) * 0.6f)
                 }
             } else {
                 null
             },
             onDrawSurface = {
-                if (isSurface) {
+                if (isSurface || (dark && insideDialog)) {
                     drawRect(surfaceColor)
                 }
             }
@@ -267,6 +277,16 @@ fun LiquidGlassButton(
         modifier
             .alpha(if (enabled) 1f else 0.45f)
             .then(glass)
+            .then(
+                // 深色按钮：上下极浅内收高光；弹窗里的按钮不加高光
+                when {
+                    dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.26f)
+                    previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(
+                        Capsule(), alpha = 0.95f, light = true, lightShadowAlpha = 0.15f
+                    )
+                    else -> Modifier
+                }
+            )
             .clickable(
                 interactionSource = null,
                 indication = null,
@@ -315,19 +335,30 @@ fun LiquidGlassIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onCircleBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     enabled: Boolean = true,
     tint: Color? = null,
     contentColor: Color? = null,
-    size: Dp = 52.dp
+    size: Dp = 52.dp,
+    // 长按/悬停提示（MochiTooltip）。默认沿用无障碍描述，传 null 可关闭。
+    tooltip: String? = contentDescription
 ) {
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val insideDialog = LocalFitGlassInsideDialog.current
+    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     val isSurface = tint != null
-    val surfaceColor = if (dark) Color(0xFF121212).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.3f)
-    val fallback = tint ?: MaterialTheme.colorScheme.surface
+    val dialogGlassAlpha = 0.42f
+    val surfaceColor = when {
+        dark && insideDialog -> FitDarkPalette.ButtonSurface.copy(alpha = dialogGlassAlpha)
+        dark -> FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha)
+        else -> Color.White.copy(alpha = 0.3f)
+    }
+    val fallback = tint ?: if (dark) FitDarkPalette.Tonal else MaterialTheme.colorScheme.surface
     val iconColor = contentColor ?: when {
+        dark && insideDialog -> tint ?: MaterialTheme.colorScheme.onSurface
         !useGlass && tint != null -> Color.White
         tint != null -> tint
         else -> MaterialTheme.colorScheme.onSurface
@@ -336,6 +367,9 @@ fun LiquidGlassIconButton(
     val interactiveHighlight = remember(animationScope) {
         InteractiveHighlight(animationScope = animationScope)
     }
+    // onGloballyPositioned 只在布局变化时回调；页面转场/按压用的 graphicsLayer 变化不会重新布局，
+    // 缓存的窗口 bounds 可能是旧坐标。点按瞬间用 LayoutCoordinates 现取一次，保证弹窗液滴起点与按钮重合。
+    val circleCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     val glass = if (useGlass) {
         val bd = backdrop!!
@@ -347,18 +381,29 @@ fun LiquidGlassIconButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
+            highlight = { if (dark || previewLight) null else Highlight.Default },
             layerBlock = if (enabled) {
                 {
+                    // 与 LiquidGlassButton 同一套 mochi 按压手感：放大 + 朝手指方向吸附并略微拉长。
+                    val width = this.size.width
+                    val height = this.size.height
                     val progress = interactiveHighlight.pressProgress
-                    val scale = utilLerp(1f, 1f + 4.dp.toPx() / this.size.height, progress)
-                    scaleX = scale
-                    scaleY = scale
+                    val targetScale = minOf(1.08f, 1f + 2f * 6.dp.toPx() / width.coerceAtLeast(1f))
+                    val scale = utilLerp(1f, targetScale, progress)
+                    val finger = interactiveHighlight.finger
+                    val followPx = 4.dp.toPx()
+                    val shiftX = followPx * tanh((finger.x - width / 2f) / (width / 2f).coerceAtLeast(1f)) * progress
+                    val shiftY = followPx * tanh((finger.y - height / 2f) / (height / 2f).coerceAtLeast(1f)) * progress
+                    translationX = shiftX
+                    translationY = shiftY
+                    scaleX = scale * (1f + abs(shiftX) / width.coerceAtLeast(1f) * 0.6f)
+                    scaleY = scale * (1f + abs(shiftY) / height.coerceAtLeast(1f) * 0.6f)
                 }
             } else {
                 null
             },
             onDrawSurface = {
-                if (isSurface) {
+                if (isSurface || (dark && insideDialog)) {
                     drawRect(surfaceColor)
                 }
             }
@@ -376,36 +421,64 @@ fun LiquidGlassIconButton(
         Modifier.background(fallback, CircleShape)
     }
 
-    Box(
-        modifier
-            .size(size)
-            .alpha(if (enabled) 1f else 0.45f)
-            .then(glass)
-            .clickable(
-                interactionSource = null,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick
+    // 把调用方的布局修饰符（align/padding/weight 等）挂在提示容器这一层，否则会被 BasicTooltipBox 吞掉，
+    // 带 align(BottomEnd) 的悬浮按钮会掉到父布局左上角。
+    FitTooltip(text = tooltip.orEmpty(), enabled = tooltip != null, modifier = modifier) {
+        Box(
+            Modifier
+                .size(size)
+                .then(
+                    if (onCircleBoundsChanged != null) {
+                        Modifier.onGloballyPositioned { coords ->
+                            circleCoordsRef[0] = coords
+                            onCircleBoundsChanged.invoke(coords.boundsInWindow())
+                        }
+                    } else Modifier
+                )
+                .alpha(if (enabled) 1f else 0.45f)
+                .then(glass)
+                .then(
+                    // 深色圆形按钮：沿圆内壁两段弧的极浅高光；弹窗里的按钮不加高光
+                    when {
+                        dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true)
+                        previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(
+                            CircleShape, alpha = 0.95f, circular = true, light = true, lightShadowAlpha = 0.15f
+                        )
+                        else -> Modifier
+                    }
+                )
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = {
+                        // 点按瞬间现取一次当前窗口坐标，避免用页面转场期间缓存的旧 anchor。
+                        onCircleBoundsChanged?.let { notify ->
+                            circleCoordsRef[0]?.boundsInWindow()?.let(notify)
+                        }
+                        onClick()
+                    }
+                )
+                .semantics { this.contentDescription = contentDescription }
+                .then(
+                    if (enabled) {
+                        Modifier
+                            .then(interactiveHighlight.modifier)
+                            .then(interactiveHighlight.gestureModifier)
+                    } else {
+                        Modifier
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = iconColor,
+                modifier = Modifier.size(size * 0.44f)
             )
-            .semantics { this.contentDescription = contentDescription }
-            .then(
-                if (enabled) {
-                    Modifier
-                        .then(interactiveHighlight.modifier)
-                        .then(interactiveHighlight.gestureModifier)
-                } else {
-                    Modifier
-                }
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = iconColor,
-            modifier = Modifier.size(size * 0.44f)
-        )
+        }
     }
 }
 
@@ -454,6 +527,7 @@ fun LiquidGlassFilterChip(
     val visual = LocalVisualEffects.current
     val onGlass = LocalGlassOnGlass.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val accent = tint ?: if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -485,7 +559,8 @@ fun LiquidGlassFilterChip(
                 )
             },
             shadowAlpha = if (dark) 0.32f else 0.12f,
-            innerLight = if (dark) 0.18f else 0.5f,
+            // 深色只保留极弱的整体内光，避免整圈发亮；边缘高光交给外层 fitGlassEdgeHighlight
+            innerLight = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f,
             shadowEnabled = !onGlass,
             layer = {
                 scaleX = scale
@@ -499,7 +574,9 @@ fun LiquidGlassFilterChip(
                     drawRect(accent.copy(alpha = selection), blendMode = BlendMode.Hue)
                     drawRect(accent.copy(alpha = 0.78f * selection))
                 }
-            }
+            },
+            // 深色不用整圈高光描边，改由外层 fitGlassEdgeHighlight 画极浅内收高光环
+            highlight = { if (dark || previewLight) null else Highlight.Default }
         )
     } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
         Modifier
@@ -543,6 +620,16 @@ fun LiquidGlassFilterChip(
                 }
             )
             .then(glass)
+            // 深色选择芯片：与底栏/按钮/弹窗一致的极浅内收高光环（选中与未选中都加）
+            .then(
+                when {
+                    dark -> Modifier.fitGlassEdgeHighlight(GlassShape, alpha = 0.26f, circular = true)
+                    previewLight -> Modifier.fitGlassEdgeHighlight(
+                        GlassShape, alpha = 0.95f, circular = true, light = true, lightShadowAlpha = 0.15f
+                    )
+                    else -> Modifier
+                }
+            )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1135,6 +1222,14 @@ class GlassSheetHostState internal constructor() {
         pageShrink = 0f
     }
 
+    /** 立即关闭并丢弃内容、不播退场动画：容器变换从弹窗行起飞时用，避免旧弹窗行残影叠在展开的容器上。 */
+    fun hideImmediately() {
+        visible = false
+        dismissCallback = {}
+        pageShrink = 0f
+        content = null
+    }
+
     /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
     internal fun clear() {
         content = null
@@ -1185,6 +1280,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val backdrop = LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val sheetBackdrop = rememberLayerBackdrop()
     val shape: Shape = RoundedCornerShape(44.dp)
     val imeVisible = rememberImeVisible()
@@ -1494,11 +1590,11 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                                         depthEffect = true
                                     )
                                 },
-                                highlight = { Highlight.Default },
-                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
-                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)) },
+                                highlight = { if (dark || previewLight) null else Highlight.Default },
+                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = if (previewLight) Color(0xFF34405A).copy(alpha = 0.18f) else Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
+                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f)) },
                                 exportedBackdrop = sheetBackdrop,
-                                onDrawSurface = { drawRect(if (dark) Color(0xFF161616).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.5f)) }
+                                onDrawSurface = { drawRect(if (dark) FitDarkPalette.DialogTint.copy(alpha = FitDarkPalette.DialogTintAlpha) else Color.White.copy(alpha = 0.5f)) }
                             )
                         }
                         // 键盘展开期间不做实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
@@ -1517,12 +1613,22 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     MaterialTheme.colorScheme.surface.copy(alpha = 0.92f * detent.value.coerceIn(0f, 1f)),
                     shape
                 )
+                .then(
+                    when {
+                        dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
+                        previewLight -> Modifier.fitGlassEdgeHighlight(
+                            shape, alpha = 0.95f, light = true, lightShadowAlpha = 0.13f
+                        )
+                        else -> Modifier
+                    }
+                )
         ) {
             CompositionLocalProvider(
                 LocalGlassBackdrop provides (if (useGlass) sheetBackdrop else null),
                 LocalSurfaceBackdrop provides (if (useGlass) sheetBackdrop else null),
                 LocalGlassOnGlass provides useGlass,
-                LocalStaticGlassStyle provides imeDegraded
+                LocalStaticGlassStyle provides imeDegraded,
+                LocalFitGlassInsideDialog provides true
             ) {
                 Column(Modifier.fillMaxWidth().then(if (tallSheet) Modifier.fillMaxHeight() else Modifier)) {
                     if (tallSheet) {
@@ -1554,6 +1660,8 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
 enum class GlassDismissReason { CLOSE_BUTTON, OUTSIDE, SYSTEM_BACK }
 
 val LocalGlassDialogDismiss = compositionLocalOf<((GlassDismissReason) -> Unit)?> { null }
+/** true 表示弹窗正作为容器变换的冻结来源场景绘制（不可交互、不注册实时来源层）。 */
+val LocalGlassDialogStatic = compositionLocalOf { false }
 
 @Stable
 class GlassDialogHostState internal constructor() {
@@ -1563,6 +1671,7 @@ class GlassDialogHostState internal constructor() {
         val onDismissReason: ((GlassDismissReason) -> Unit)?,
         val maxWidth: Dp?,
         val maxHeightReduction: Dp,
+        val instant: Boolean,
         val content: @Composable () -> Unit
     )
 
@@ -1577,15 +1686,38 @@ class GlassDialogHostState internal constructor() {
         maxWidth: Dp? = null,
         maxHeightReduction: Dp = 0.dp,
         onDismissReason: ((GlassDismissReason) -> Unit)? = null,
+        instant: Boolean = false,
         content: @Composable () -> Unit
     ) {
-        entry = Entry(token, onDismissRequest, onDismissReason, maxWidth, maxHeightReduction, content)
+        entry = Entry(token, onDismissRequest, onDismissReason, maxWidth, maxHeightReduction, instant, content)
         visible = true
     }
 
     fun hide(token: Any? = null) {
         val current = entry ?: return
         if (token == null || current.token === token) visible = false
+    }
+
+    /** 把当前弹窗标记为 instant（常驻来源场景切换宿主时直接落终态，不再播一次进场动画）。 */
+    fun markInstant(token: Any? = null) {
+        val current = entry ?: return
+        if (token == null || current.token === token) {
+            if (!current.instant) {
+                entry = Entry(
+                    current.token, current.onDismissRequest, current.onDismissReason,
+                    current.maxWidth, current.maxHeightReduction, true, current.content
+                )
+            }
+        }
+    }
+
+    /** 不播退场动画，立即丢弃当前弹窗（容器变换页从弹窗行展开时用，避免弹窗残影盖在展开中的页面上）。 */
+    fun hideInstant(token: Any? = null) {
+        val current = entry ?: return
+        if (token == null || current.token === token) {
+            visible = false
+            entry = null
+        }
     }
 
     /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
@@ -1612,6 +1744,8 @@ fun GlassDialog(
     maxWidth: Dp? = null,
     maxHeightReduction: Dp = 0.dp,
     onDismissReason: ((GlassDismissReason) -> Unit)? = null,
+    instant: Boolean = false,
+    instantDismiss: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val host = LocalGlassDialogHost.current ?: return
@@ -1619,24 +1753,36 @@ fun GlassDialog(
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     val latestReason by rememberUpdatedState(onDismissReason)
     val latestContent by rememberUpdatedState(content)
+    val latestInstantDismiss by rememberUpdatedState(instantDismiss)
     androidx.compose.runtime.DisposableEffect(visible, host) {
         if (visible) {
-            host.show(token, { latestDismiss() }, maxWidth, maxHeightReduction, { reason -> latestReason?.invoke(reason) }) { latestContent() }
+            host.show(token, { latestDismiss() }, maxWidth, maxHeightReduction, { reason -> latestReason?.invoke(reason) }, instant) { latestContent() }
         }
-        onDispose { host.hide(token) }
+        onDispose {
+            if (latestInstantDismiss) host.hideInstant(token) else host.hide(token)
+        }
     }
 }
 
 @Composable
-fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) {
+fun GlassDialogHost(
+    state: GlassDialogHostState,
+    modifier: Modifier = Modifier,
+    /** false：作为冻结来源场景垫在容器变换页下面（不处理返回、不响应遮罩/卡片输入、内容按静态场景绘制）。 */
+    interactive: Boolean = true,
+    /** true：首次绘制直接落到完全展开态（冻结场景切换宿主时不重播进场动画）。 */
+    skipIntro: Boolean = false
+) {
     val entry = state.entry ?: return
     val motion = LocalMotionEnabled.current
     val visible = state.visible
     // 进场：遮罩淡入 + 卡片淡入并轻微上浮（只做位移与透明度，不缩放，阴影随卡片整体移动不抖动）；
-    // 退场：fast tween 淡出并回落 12dp。退场期间保留最后一份 entry，动画结束才清空；关闭动效时直接落到终态。
-    val progress = remember(entry.token) { Animatable(0f) }
-    LaunchedEffect(visible, motion, entry.token) {
-        if (!motion) {
+    // 退场：fast tween 淡出并回落 12dp。退场期间保留最后一份 entry，动画结束才清空；关闭动效或 instant 重开时直接落到终态。
+    val progress = remember(entry.token) { Animatable(if (entry.instant || skipIntro) 1f else 0f) }
+    LaunchedEffect(visible, motion, entry.token, skipIntro) {
+        if (visible && (entry.instant || skipIntro)) {
+            progress.snapTo(1f)
+        } else if (!motion) {
             progress.snapTo(if (visible) 1f else 0f)
             if (!visible) state.clear(entry.token)
         } else if (visible) {
@@ -1650,6 +1796,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
     val backdrop = LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val cardBackdrop = rememberLayerBackdrop()
     val shape: Shape = RoundedCornerShape(30.dp)
     val imeVisible = rememberImeVisible()
@@ -1668,19 +1815,23 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
             current.onDismissRequest()
         }
     }
-    BackHandler(enabled = true) { dismissWithReason(GlassDismissReason.SYSTEM_BACK) }
+    if (interactive) {
+        BackHandler(enabled = true) { dismissWithReason(GlassDismissReason.SYSTEM_BACK) }
+    }
 
-    Box(modifier.fillMaxSize().semantics { dialog() }) {
+    Box(modifier.fillMaxSize().semantics { if (interactive) dialog() }) {
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
                 .background(Color.Black.copy(alpha = if (dark) 0.45f else 0.28f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClickLabel = "关闭",
-                    onClick = { dismissWithReason(GlassDismissReason.OUTSIDE) }
+                .then(
+                    if (interactive) Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = "关闭",
+                        onClick = { dismissWithReason(GlassDismissReason.OUTSIDE) }
+                    ) else Modifier
                 )
         )
         BoxWithConstraints(
@@ -1698,7 +1849,7 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                     .imePadding()
                     // Consume taps inside the card so non-clickable gaps (labels, padding, text
                     // field chrome) never fall through to the dismiss scrim behind the dialog.
-                    .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                    .then(if (interactive) Modifier.pointerInput(Unit) { detectTapGestures(onTap = {}) } else Modifier)
                     .graphicsLayer {
                         val p = progress.value.coerceIn(0f, 1f)
                         alpha = p
@@ -1723,11 +1874,11 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                                             depthEffect = true
                                         )
                                     },
-                                    highlight = { Highlight.Default },
-                                    shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.42f else 0.18f)) },
-                                    innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.16f else 0.5f)) },
+                                    highlight = { if (dark || previewLight) null else Highlight.Default },
+                                    shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = if (previewLight) Color(0xFF34405A).copy(alpha = 0.18f) else Color.Black.copy(alpha = if (dark) 0.42f else 0.18f)) },
+                                    innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f)) },
                                     exportedBackdrop = cardBackdrop,
-                                    onDrawSurface = { drawRect(if (dark) Color(0xFF161616).copy(alpha = 0.58f) else Color.White.copy(alpha = 0.52f)) }
+                                    onDrawSurface = { drawRect(if (dark) FitDarkPalette.DialogTint.copy(alpha = FitDarkPalette.DialogTintAlpha) else Color.White.copy(alpha = 0.52f)) }
                                 )
                             }
                             // 键盘展开期间暂停实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
@@ -1741,12 +1892,23 @@ fun GlassDialogHost(state: GlassDialogHostState, modifier: Modifier = Modifier) 
                             else -> Modifier.background(MaterialTheme.colorScheme.surface, shape)
                         }
                     )
+                    .then(
+                        when {
+                            dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
+                            previewLight -> Modifier.fitGlassEdgeHighlight(
+                                shape, alpha = 0.95f, light = true, lightShadowAlpha = 0.13f
+                            )
+                            else -> Modifier
+                        }
+                    )
             ) {
                 CompositionLocalProvider(
                     LocalGlassBackdrop provides (if (useGlass) cardBackdrop else null),
                     LocalSurfaceBackdrop provides (if (useGlass) cardBackdrop else null),
                     LocalGlassOnGlass provides useGlass,
                     LocalStaticGlassStyle provides imeDegraded,
+                    LocalGlassDialogStatic provides !interactive,
+                    LocalFitGlassInsideDialog provides true,
                     LocalGlassDialogDismiss provides { reason ->
                         // 点右上角 × 视为 CLOSE_BUTTON；同样走统一关闭流程。
                         dismissWithReason(reason)

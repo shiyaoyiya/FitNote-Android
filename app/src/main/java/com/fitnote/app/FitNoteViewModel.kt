@@ -53,6 +53,12 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         _guidePromptDismissedForever.value = true
     }
 
+    fun hasHomeTourSeen(): Boolean = guidePromptStore.isHomeTourSeen()
+
+    fun markHomeTourSeen() {
+        guidePromptStore.setHomeTourSeen(true)
+    }
+
     /** 是否已有至少一条「已完成」的训练记录；用于决定第一次训练新手指引弹窗是否还要出现。 */
     fun hasCompletedWorkout(now: Long = System.currentTimeMillis()): Boolean =
         FirstWorkoutGuide.hasCompletedWorkout(
@@ -311,11 +317,11 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         name: String,
         categories: String,
         subcategories: String,
-        unilateral: Boolean,
+        recordMode: ActionRecordMode,
         mode: BodyweightMode,
         createdAt: Long = System.currentTimeMillis()
     ) = viewModelScope.launch(Dispatchers.IO) {
-        trainingCatalog.saveAction(id, name, categories, subcategories, unilateral, mode, createdAt)
+        trainingCatalog.saveAction(id, name, categories, subcategories, recordMode, mode, createdAt)
     }
     fun deleteAction(id: String) = viewModelScope.launch(Dispatchers.IO) {
         trainingCatalog.deleteAction(id)
@@ -430,10 +436,14 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteAnniversary(id: String) = viewModelScope.launch(Dispatchers.IO) {
         bodyPlan.deleteAnniversary(id)
     }
-    fun savePlan(mode: String, cycleLength: Int, slots: List<Pair<Int, String>>) =
-        viewModelScope.launch(Dispatchers.IO) {
-            bodyPlan.savePlan(mode, cycleLength, slots)
-        }
+    fun savePlan(
+        mode: String,
+        cycleLength: Int,
+        slots: List<Pair<Int, String>>,
+        announce: Boolean = true
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        bodyPlan.savePlan(mode, cycleLength, slots, announce)
+    }
 
     /** 刷新「是否存在计划导入前备份」，供分化计划页决定恢复入口是否可见。 */
     fun refreshImportBackup() = viewModelScope.launch(Dispatchers.IO) {

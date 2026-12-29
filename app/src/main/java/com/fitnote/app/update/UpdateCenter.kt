@@ -133,6 +133,12 @@ object UpdateCenter {
     /** Static manifest on the official FitNote server (fixed; never follows the user-editable account server). */
     const val MANIFEST_URL = "http://47.106.64.79:814/fitnote/update.json"
 
+    /**
+     * 调试包专用清单：与正式版清单 update.json 完全分开，调试更新只写这份，
+     * 调试包永远不会把调试版本推给正式版用户。
+     */
+    const val DEBUG_MANIFEST_URL = "http://47.106.64.79:814/fitnote/update-debug.json"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = UpdateApi()
     private val _phase = MutableStateFlow<UpdatePhase>(UpdatePhase.Idle)
@@ -148,6 +154,10 @@ object UpdateCenter {
     private var sessionDismissedVersion: Int? = null
 
     fun isReleaseBuild(context: Context): Boolean = !context.applicationContext.packageName.endsWith(".debug")
+
+    /** 正式包读 update.json，调试包（包名 .debug 结尾）只读 update-debug.json。 */
+    fun manifestUrl(context: Context): String =
+        if (isReleaseBuild(context)) MANIFEST_URL else DEBUG_MANIFEST_URL
 
     fun currentVersionCode(context: Context): Long = runCatching {
         val info = context.applicationContext.packageManager.getPackageInfo(context.applicationContext.packageName, 0)
@@ -178,7 +188,7 @@ object UpdateCenter {
         clearStalePhase(app)
         scope.launch {
             try {
-                val result = api.fetch(MANIFEST_URL)
+                val result = api.fetch(manifestUrl(app))
                 if (result !is ApiResult.Success) return@launch
                 val manifest = result.value
                 if (manifest.versionCode <= currentVersionCode(app)) return@launch
@@ -226,7 +236,7 @@ object UpdateCenter {
         clearStalePhase(app)
         _phase.value = UpdatePhase.Checking
         scope.launch(Dispatchers.IO) {
-            when (val result = api.fetch(MANIFEST_URL)) {
+            when (val result = api.fetch(manifestUrl(app))) {
                 is ApiResult.Success -> {
                     val manifest = result.value
                     if (isNewerThanInstalled(app, manifest)) {

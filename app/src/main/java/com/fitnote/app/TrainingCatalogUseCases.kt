@@ -9,6 +9,7 @@ import com.fitnote.app.data.CategoryCommandResult
 import com.fitnote.app.data.CategoryService
 import com.fitnote.app.data.TemplateLinkDraft
 import com.fitnote.app.data.TemplateRepository
+import com.fitnote.app.domain.ActionRecordMode
 import com.fitnote.app.domain.BodyweightMode
 import java.util.UUID
 
@@ -46,7 +47,7 @@ class TrainingCatalogUseCases(
         name: String,
         categoriesValue: String,
         subcategories: String,
-        unilateral: Boolean,
+        recordMode: ActionRecordMode,
         mode: BodyweightMode,
         createdAt: Long
     ) {
@@ -75,7 +76,8 @@ class TrainingCatalogUseCases(
                     subcategories = subcategoryRefs.joinToString("|") { "${it.first}:${it.second}" },
                     categoryName = categoriesValue.substringBefore('|').substringBefore(',').trim(),
                     createdAt = existing?.createdAt ?: createdAt,
-                    isUnilateral = unilateral,
+                    isUnilateral = recordMode.doublesWholeEntryVolume,
+                    recordMode = recordMode.key,
                     bodyweightMode = mode.name,
                     deletedAt = existing?.deletedAt,
                     archived = false

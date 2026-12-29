@@ -72,9 +72,7 @@ object TrainingCardComparisonRules {
         stages: List<StageEntity>,
         days: List<DayEntity> = emptyList(),
         dayTemplates: List<DayTemplateEntity> = emptyList(),
-        actionId: String? = null,
-        /** 当前训练页是否开启单边休息；历史参考需要与今天的记录口径一致（整组 ↔ 整组、单侧 ↔ 单侧）。 */
-        sideRestEnabled: Boolean = false
+        actionId: String? = null
     ): TrainingCardComparison {
         val resolvedActionId = actionId ?: action?.id ?: entries.firstOrNull()?.actionId.orEmpty()
         val currentDate = runCatching { LocalDate.parse(trainingDate) }.getOrNull()
@@ -99,7 +97,8 @@ object TrainingCardComparisonRules {
             entries = entries,
             stagesByEntry = stages.groupBy { it.entryId },
             facts = facts,
-            sideMode = sideRestEnabled && action?.isUnilateral == true
+            // 只有动作自己是「分侧训练」才按带侧别口径对比历史；单侧计重和常规都按无侧别整组口径。
+            sideMode = action.resolvedRecordMode() == ActionRecordMode.SIDE_SPLIT
         )
     }
 
@@ -113,8 +112,7 @@ object TrainingCardComparisonRules {
         stages: List<StageEntity>,
         actions: List<ActionEntity?>,
         days: List<DayEntity> = emptyList(),
-        dayTemplates: List<DayTemplateEntity> = emptyList(),
-        sideRestEnabled: Boolean = false
+        dayTemplates: List<DayTemplateEntity> = emptyList()
     ): Map<String, TrainingCardComparison> {
         val ids = actions.mapNotNull { it?.id }.distinct()
         if (ids.isEmpty()) return emptyMap()
@@ -140,7 +138,7 @@ object TrainingCardComparisonRules {
                 entries = entries,
                 stagesByEntry = stagesByEntry,
                 facts = factsByAction[id].orEmpty(),
-                sideMode = sideRestEnabled && action?.isUnilateral == true
+                sideMode = action.resolvedRecordMode() == ActionRecordMode.SIDE_SPLIT
             )
         }
     }
@@ -158,7 +156,7 @@ object TrainingCardComparisonRules {
         val resolvedActionId = actionId
         val actionEntries = entries.filter { it.actionId == resolvedActionId }
         val entriesById = actionEntries.associateBy { it.id }
-        val unilateral = action?.isUnilateral == true
+        val unilateral = action.resolvedRecordMode().doublesWholeEntryVolume
 
         fun savedSet(entry: EntryEntity, side: String?, sideOrdinal: Int): HistoricalTrainingSet? {
             val validStages = stagesByEntry[entry.id].orEmpty()

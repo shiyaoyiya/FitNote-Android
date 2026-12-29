@@ -1,34 +1,93 @@
 package com.fitnote.app.ui
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.RollingNumberText
 
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.GlassStepper
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import com.fitnote.app.R
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.DialogCloseIcon
+import com.fitnote.app.ui.components.GlassBubbleDialogButton
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalGlassOnGlass
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalVisualEffects
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.ShareSource
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.ResetScrollOnTabEnter
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.StaggerEnterGate
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.StaggerEnterItem
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.TopChromeFade
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.TopChromeState
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.rememberTopChromeState
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.SwipeDragReorderColumn
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.fitGlassCardSurface
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.rememberDragReorderState
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 import androidx.compose.animation.core.Animatable
@@ -49,6 +108,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.fitnote.app.ui.components.FitCheckbox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
@@ -56,9 +116,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import com.fitnote.app.ui.components.ContainerSourceRegistry
+import com.fitnote.app.ui.components.ContainerSourceShape
+import com.fitnote.app.ui.components.containerSource
+import com.fitnote.app.ui.components.rememberContainerSource
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -111,34 +179,15 @@ private fun uniqueNewTemplateName(templates: List<TemplateEntity>): String {
 }
 
 /** Top-level "模板" tab: local templates (drag to reorder) and the community square. */
-internal object TemplateShareOrigin {
-    var templateId: String? = null
-    var rect: androidx.compose.ui.geometry.Rect? = null
-
-    fun record(id: String, bounds: androidx.compose.ui.geometry.Rect?) {
-        templateId = id
-        rect = bounds
-    }
-
-    /** 只有当前详情页的模板和最后点击的模板一致才返回来源矩形，避免从其它入口进入时飞错位置。 */
-    fun rectFor(id: String): androidx.compose.ui.geometry.Rect? =
-        rect.takeIf { templateId == id || templateId == android.net.Uri.decode(id) }
-}
-
 @Composable
 fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState: AccountUiState, header: @Composable () -> Unit = {}) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val templateActions by vm.templateActions.collectAsStateWithLifecycle()
-    val pendingExchange by vm.pendingTemplateExchange.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var exchangeOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<TemplateEntity?>(null) }
     val active = remember(templates) { templates.filter { it.deletedAt == null }.sortedBy { it.position } }
     // 每个模板包含几个动作只统计一次：之前每张模板卡都在组合时对整张 templateActions 表 count 一遍（模板数×动作数）。
     val localActionCounts = remember(templateActions) { templateActions.groupingBy { it.templateId }.eachCount() }
-    LaunchedEffect(pendingExchange) {
-        if (pendingExchange != null) exchangeOpen = false
-    }
     // 深链打开：模板链接切到模板广场子页，计划链接切到计划广场子页；具体打开详情由对应广场 Route 消费。
     val pendingShareLink by ShareDeepLink.pending.collectAsStateWithLifecycle()
     LaunchedEffect(pendingShareLink?.kind) {
@@ -166,15 +215,27 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
         // 计划广场顶栏：全局标题栏 + 分段标签 + 单行（标签下拉 | 搜索框 | 我的分享），与模板广场同高。
         initialHeightPx = statusBarPx + with(density) { 149.dp.roundToPx() }
     )
+    // 三个子页各用一份标签条的话，切页时旧标签条直接随页面销毁、新标签条首帧就是选中态，永远看不到下划线动效。
+    // 用 movableContentOf 把同一条标签条在三个子页之间“搬”过去，组合状态（选中进度动画）跨页保留。
+    val tabBar = remember {
+        androidx.compose.runtime.movableContentOf {
+            UnderlineTextTabs(
+                options = listOf("本地模板", "模板广场", "计划广场"),
+                selectedIndex = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         if (tab == 0) {
             LocalTemplatesPane(
+                tabBar = tabBar,
                 vm = vm,
                 nav = nav,
                 active = active,
                 actionCounts = localActionCounts,
                 onRequestDelete = { pendingDelete = it },
-                onExchangeOpen = { exchangeOpen = true },
                 onCreate = { nav.navigate("template/_new") },
                 onSelectTab = { tab = it },
                 header = header,
@@ -192,7 +253,8 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
                 onSelectTab = { tab = it },
                 header = header,
                 contentBackdrop = sharedBackdrop,
-                chromeState = squareChromeState
+                chromeState = squareChromeState,
+                tabBar = tabBar
             )
         } else {
             com.fitnote.app.planshare.PlanSquareRoute(
@@ -204,12 +266,10 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
                 onSelectTab = { tab = it },
                 header = header,
                 contentBackdrop = sharedBackdrop,
-                chromeState = planChromeState
+                chromeState = planChromeState,
+                tabBar = tabBar
             )
         }
-    }
-    if (exchangeOpen) {
-        TemplateExchangeSheet(vm, nav, active, templates.filter { it.deletedAt != null }.sortedBy { it.position }, onDismiss = { exchangeOpen = false })
     }
     TemplateExchangePreviewDialog(vm)
     pendingDelete?.let { target ->
@@ -256,9 +316,9 @@ private fun LocalTemplatesPane(
     active: List<TemplateEntity>,
     actionCounts: Map<String, Int>,
     onRequestDelete: (TemplateEntity) -> Unit,
-    onExchangeOpen: () -> Unit,
     onCreate: () -> Unit,
     onSelectTab: (Int) -> Unit,
+    tabBar: @Composable () -> Unit,
     header: @Composable () -> Unit = {},
     contentBackdrop: LayerBackdrop = rememberLayerBackdrop(),
     chromeState: TopChromeState = rememberTopChromeState()
@@ -269,6 +329,8 @@ private fun LocalTemplatesPane(
     val combined = if (ambient != null) rememberCombinedBackdrop(ambient, contentBackdrop) else contentBackdrop
     val headerHeight = chromeState.chromeHeight()
     val bottomInset = LocalBottomContentInset.current
+    // 新建模板 FAB：模板中心 → 新建模板页（template/_new）的容器变换来源。
+    val newTemplateSource = rememberContainerSource("template/_new", ContainerSourceShape.Circle, colors.surface)
     // 首屏后台预组合分帧：第一帧只组合顶栏/背景壳，下一帧再挂列表（列表自身再分批铺卡片），
     // 把原本单帧 30ms+ 的整页组合拆成每帧十几毫秒以内。正常进入页面时 pendingPrewarm=false，直接挂列表。
     val prewarm = LocalTopTabPrewarmSignal.current
@@ -336,12 +398,7 @@ private fun LocalTemplatesPane(
             CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
                 TopChrome(state = chromeState, modifier = Modifier.align(Alignment.TopCenter)) {
                     header()
-                    UnderlineTextTabs(
-                        options = listOf("本地模板", "模板广场", "计划广场"),
-                        selectedIndex = 0,
-                        onSelect = { if (it != 0) onSelectTab(it) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
-                    )
+                    tabBar()
                 }
             }
         }
@@ -358,18 +415,36 @@ private fun LocalTemplatesPane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LiquidGlassIconButton(
+                    GlassBubbleDialogButton(
                         iconRes = R.drawable.ic_share,
                         contentDescription = "导入 / 导出模板",
-                        onClick = onExchangeOpen,
-                        modifier = Modifier.testTag("template-exchange-open")
-                    )
+                        modifier = Modifier.testTag("template-exchange-open"),
+                        size = 52.dp,
+                        maxWidth = 560.dp,
+                        verticalMargin = 24.dp,
+                        panelCornerRadius = 30.dp
+                    ) { dismiss ->
+                        val latestTemplates by vm.templates.collectAsStateWithLifecycle()
+                        val deletedTemplates = remember(latestTemplates) {
+                            latestTemplates.filter { it.deletedAt != null }.sortedBy { it.position }
+                        }
+                        TemplateExchangeSheetContent(
+                            vm = vm,
+                            nav = nav,
+                            active = active,
+                            deleted = deletedTemplates,
+                            onDismiss = dismiss
+                        )
+                    }
                     LiquidGlassIconButton(
                         iconRes = R.drawable.ic_add,
                         contentDescription = "新建模板",
-                        onClick = onCreate,
+                        onClick = {
+                            newTemplateSource.record()
+                            onCreate()
+                        },
                         tint = colors.primary,
-                        modifier = Modifier.testTag("create-template")
+                        modifier = Modifier.containerSource(newTemplateSource).testTag("create-template")
                     )
                 }
             }
@@ -454,6 +529,9 @@ private fun LocalTemplateList(
     ) {
         Spacer(Modifier.height(contentPadding.calculateTopPadding()))
         val templateCardBounds = remember { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
+        val templateCardLayers = remember { androidx.compose.runtime.mutableStateMapOf<String, GraphicsLayer>() }
+        val cardCornerPx = with(density) { 18.dp.toPx() }
+        val cardColor = MaterialTheme.colorScheme.surface
         SwipeDragReorderColumn(
             keys = keys,
             onDragFinished = { order -> vm.reorderTemplates(order) },
@@ -471,11 +549,17 @@ private fun LocalTemplateList(
             renderLimit = if (pendingPrewarm && prewarmCount < keys.size) prewarmCount else Int.MAX_VALUE,
             itemModifier = { templateId ->
                 Modifier.fillMaxWidth().testTag("template-card-$templateId")
-                    .onGloballyPositioned { coords -> templateCardBounds[templateId] = coords.boundsInRoot() }
             },
+            onItemPlaced = { templateId, bounds -> templateCardBounds[templateId] = bounds },
             actionModifier = { templateId -> Modifier.testTag("template-card-delete-$templateId") },
             onClick = { templateId ->
-                TemplateShareOrigin.record(templateId, templateCardBounds[templateId])
+                ContainerSourceRegistry.record(
+                    "template/$templateId",
+                    templateCardBounds[templateId],
+                    cardCornerPx,
+                    cardColor,
+                    templateCardLayers[templateId]
+                )
                 nav.navigate("template/${android.net.Uri.encode(templateId)}")
             }
         ) { templateId ->
@@ -483,7 +567,11 @@ private fun LocalTemplateList(
             val count = actionCounts[template.id] ?: 0
             val playEnter = remember(enterGate, templateId) { enterGate.takeForComposition() }
             StaggerEnterItem(play = playEnter, staggerIndex = indexById[templateId] ?: 0, enterGate = enterGate) {
-                TemplateListCard(template = template, actionCount = count)
+                TemplateListCard(
+                    template = template,
+                    actionCount = count,
+                    onLayer = { templateCardLayers[templateId] = it }
+                )
             }
         }
         Spacer(Modifier.height(contentPadding.calculateBottomPadding()))
@@ -491,11 +579,22 @@ private fun LocalTemplateList(
 }
 
 @Composable
-private fun TemplateListCard(template: TemplateEntity, actionCount: Int, modifier: Modifier = Modifier) {
+private fun TemplateListCard(
+    template: TemplateEntity,
+    actionCount: Int,
+    modifier: Modifier = Modifier,
+    onLayer: ((GraphicsLayer) -> Unit)? = null
+) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
+    val cardLayer = rememberGraphicsLayer()
+    SideEffect { onLayer?.invoke(cardLayer) }
     Row(
         modifier
+            .drawWithContent {
+                cardLayer.record { this@drawWithContent.drawContent() }
+                drawLayer(cardLayer)
+            }
             .fillMaxWidth()
             .height(72.dp)
             .fitGlassCardSurface(shape)
@@ -523,7 +622,7 @@ private fun TemplateListCard(template: TemplateEntity, actionCount: Int, modifie
 }
 
 @Composable
-private fun TemplateExchangeSheet(
+private fun TemplateExchangeSheetContent(
     vm: FitNoteViewModel,
     nav: NavController,
     active: List<TemplateEntity>,
@@ -532,37 +631,40 @@ private fun TemplateExchangeSheet(
 ) {
     val selected = remember { mutableStateListOf<String>() }
     val colors = MaterialTheme.colorScheme
+    val pendingExchange by vm.pendingTemplateExchange.collectAsStateWithLifecycle()
     LaunchedEffect(active) {
         // Keep selection valid when templates change.
         selected.removeAll { id -> active.none { it.id == id } }
     }
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .testTag("template-exchange-dialog")
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "导入 / 导出模板",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                // 右上角 × 关闭（沿用原「关闭」按钮的 testTag）。
-                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("close-template-exchange"))
-            }
-            TemplateExchangeSection(vm, active, selected, onExported = onDismiss)
-            if (deleted.isNotEmpty()) {
-                Text(
-                    "已删除模板（仅保留定义）：${deleted.take(3).joinToString("、") { it.name }}" +
-                        if (deleted.size > 3) " 等 ${deleted.size} 个" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-            }
+    // 点「预览导入」后 VM 会挂起导入预览并弹出预览弹窗，此时导入导出弹窗播放 V2 收起动画。
+    LaunchedEffect(pendingExchange) {
+        if (pendingExchange != null) onDismiss()
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("template-exchange-dialog")
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "导入 / 导出模板",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            // 右上角 × 关闭（沿用原「关闭」按钮的 testTag）。
+            DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("close-template-exchange"))
+        }
+        TemplateExchangeSection(vm, active, selected, onExported = onDismiss)
+        if (deleted.isNotEmpty()) {
+            Text(
+                "已删除模板（仅保留定义）：${deleted.take(3).joinToString("、") { it.name }}" +
+                    if (deleted.size > 3) " 等 ${deleted.size} 个" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
         }
     }
 }
@@ -572,6 +674,8 @@ private fun TemplateExchangeSheet(
 fun TemplatePickerSheetContent(
     templates: List<TemplateEntity>,
     templateActions: List<TemplateActionEntity>,
+    /** 选完模板后进入哪一天训练页：用于给每行挂 workout/{date} 容器变换来源。 */
+    workoutDate: String? = null,
     onPick: (TemplateEntity) -> Unit,
     onOpenSquare: () -> Unit,
     /** 带原始文字位置的回调：日历→训练页共享元素转场用，从被点的模板名那一行起飞。 */
@@ -603,12 +707,24 @@ fun TemplatePickerSheetContent(
                     val count = templateActions.count { it.templateId == tpl.id }
                     val colors = MaterialTheme.colorScheme
                     val shape = RoundedCornerShape(16.dp)
+                    val pickedWorkoutSource = if (workoutDate != null) {
+                        rememberContainerSource(
+                            "workout/$workoutDate",
+                            ContainerSourceShape.Rounded(16.dp),
+                            colors.surfaceVariant.copy(alpha = .4f)
+                        )
+                    } else null
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (pickedWorkoutSource != null) Modifier.containerSource(pickedWorkoutSource)
+                                else Modifier
+                            )
                             .clip(shape)
                             .background(colors.surfaceVariant.copy(alpha = .4f))
                             .clickable {
+                                pickedWorkoutSource?.record()
                                 val source = nameSources[tpl.id]
                                 if (onPickWithSource != null && source != null) onPickWithSource(tpl, source)
                                 else onPick(tpl)
@@ -644,7 +760,7 @@ fun TemplatePickerSheetContent(
 
 /** Full-screen template detail: rename, recolor, reorder, target sets, add/remove — instant save. */
 @Composable
-fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
+fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String, onBack: () -> Unit = { nav.popBackStack() }) {
     val actions by vm.actions.collectAsStateWithLifecycle()
     val templateActions by vm.templateActions.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
@@ -708,7 +824,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 EmptyHint("模板不存在或已删除")
-                LiquidGlassButton(text = "返回", onClick = { nav.popBackStack() })
+                GlassBackButton(onClick = { nav.popBackStack() }, modifier = Modifier.testTag("template-detail-back"))
             }
         }
         return
@@ -768,38 +884,16 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
     val chromeHeight = chromeState.chromeHeight()
     val canSave = name.isNotBlank() && links.isNotEmpty()
 
-    // 容器变换开场：从被点击的那张模板卡片矩形放大到整页（真实位置+尺寸），再回到满屏。
-    val detailMotionOn = com.fitnote.app.ui.components.LocalMotionEnabled.current
-    val originRect = remember(id) { TemplateShareOrigin.rectFor(id) }
-    val detailEnter = remember(id) { Animatable(if (detailMotionOn) 0f else 1f) }
-    LaunchedEffect(id, detailMotionOn) {
-        if (detailMotionOn) detailEnter.animateTo(1f, com.fitnote.app.ui.components.Motion.spec(com.fitnote.app.ui.components.Motion.Page)) else detailEnter.snapTo(1f)
-    }
-    Box(
-        Modifier.fillMaxSize().testTag("template-detail").graphicsLayer {
-            val p = detailEnter.value.coerceIn(0f, 1f)
-            val o = originRect
-            if (o != null && o.width > 1f && o.height > 1f && size.width > 0 && size.height > 0) {
-                val startSx = (o.width / size.width).coerceIn(0.25f, 1f)
-                val startSy = (o.height / size.height).coerceIn(0.12f, 1f)
-                scaleX = startSx + (1f - startSx) * p
-                scaleY = startSy + (1f - startSy) * p
-                translationX = (1f - p) * (o.left + o.width / 2f - size.width / 2f)
-                translationY = (1f - p) * (o.top + o.height / 2f - size.height / 2f)
-                alpha = 1f
-                shape = RoundedCornerShape(((1f - p) * 20f).dp)
-                clip = p < 0.995f
-            } else {
-                val s = 0.94f + 0.06f * p
-                scaleX = s
-                scaleY = s
-                alpha = 0.35f + 0.65f * p
-                shape = RoundedCornerShape(((1f - p) * 26f).dp)
-                clip = p < 0.995f
-            }
-        }
+    // 容器变换开场：从被点击的那张模板卡片展开到整页，返回时缩回同一张卡片。
+    com.fitnote.app.ui.components.ContainerTransformPage(
+        sourceKey = remember(id) { "template/${android.net.Uri.decode(id)}" },
+        onPopBack = onBack,
+        modifier = Modifier.testTag("template-detail")
     ) {
-        Box(Modifier.fillMaxSize().layerBackdrop(contentBackdrop)) {
+        // 必须在 content 内部读取容器返回入口，否则拿到 null 会直接出栈跳过收回动画。
+        val containerBack = com.fitnote.app.ui.components.LocalContainerTransformBack.current
+        val requestDetailBack: () -> Unit = { (containerBack ?: onBack)() }
+        Box(Modifier.fillMaxSize().navigationBarsPadding().layerBackdrop(contentBackdrop)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -858,13 +952,25 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                     }
                     val actionIndex = linkKeys.indexOf(actionId).coerceAtLeast(0)
                     val playEnter = remember(cardsEnterGate, actionId) { cardsEnterGate.takeForComposition() }
+                    var actionHistoryBounds by remember(actionId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+                    val actionCardLayer = rememberGraphicsLayer()
+                    val actionCardCornerPx = with(density) { 20.dp.toPx() }
+                    val actionCardColor = MaterialTheme.colorScheme.surface
                     // 动作卡片错峰入场：进入详情页首批卡片按顺序每 50ms 一项上浮淡入；新增卡片直接终态。
                     StaggerEnterItem(
                         play = playEnter,
                         staggerIndex = actionIndex,
                         enterGate = cardsEnterGate
                     ) {
-                    Panel(Modifier.fillMaxWidth()) {
+                    Panel(
+                        Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { actionHistoryBounds = it.boundsInRoot() }
+                            .drawWithContent {
+                                actionCardLayer.record { this@drawWithContent.drawContent() }
+                                drawLayer(actionCardLayer)
+                            }
+                    ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -883,7 +989,17 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
-                                        ) { nav.navigate("action-history/${android.net.Uri.encode(actionId)}") }
+                                        ) {
+                                            ContainerSourceRegistry.record(
+                                                "action-history/$actionId",
+                                                actionHistoryBounds,
+                                                actionCardCornerPx,
+                                                actionCardColor,
+                                                actionCardLayer
+                                            )
+                                            nav.navigate("action-history/${android.net.Uri.encode(actionId)}")
+                                        }
+                                        .onGloballyPositioned { it.boundsInRoot() }
                                         .padding(vertical = 2.dp)
                                         .testTag("template-action-history-$actionId")
                                 ) {
@@ -960,7 +1076,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    LiquidGlassButton(text = "返回", onClick = { nav.popBackStack() }, compact = true)
+                    GlassBackButton(onClick = requestDetailBack, modifier = Modifier.testTag("template-detail-back"))
                     Row(
                         Modifier.weight(1f).padding(horizontal = 2.dp)
                             .clip(RoundedCornerShape(12.dp))
@@ -971,12 +1087,9 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                             .testTag("template-rename-open"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            name.ifBlank { "未命名模板" },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        FitMarqueeText(
+                            text = name.ifBlank { "未命名模板" },
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(Modifier.width(6.dp))
@@ -994,7 +1107,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String) {
                     )
                     LiquidGlassButton(
                         text = "保存并返回",
-                        onClick = { persist(showMessage = true); nav.popBackStack() },
+                        onClick = { persist(showMessage = true); requestDetailBack() },
                         enabled = canSave,
                         tint = detailColors.primary,
                         compact = true,
@@ -1195,7 +1308,7 @@ private fun AddActionSheetContent(
                             .padding(vertical = 10.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(checked = selected, onCheckedChange = null)
+                        FitCheckbox(checked = selected, onCheckedChange = null)
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(action.name, fontWeight = FontWeight.SemiBold)

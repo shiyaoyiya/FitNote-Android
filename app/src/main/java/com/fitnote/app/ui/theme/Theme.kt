@@ -27,19 +27,23 @@ private val LightColors = lightColorScheme(
 
 private val DarkColors = darkColorScheme(
     primary = FitNoteBlueDark,
-    onPrimary = Color(0xFF00284D),
-    primaryContainer = Color(0xFF0E467A),
-    onPrimaryContainer = Color(0xFFD5EAFF),
-    secondary = FitNoteBlueDark,
-    onSecondary = Color(0xFF00284D),
-    secondaryContainer = Color(0xFF0E467A),
-    onSecondaryContainer = Color(0xFFD5EAFF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF343438),
+    onPrimaryContainer = Color.White,
+    secondary = Color(0xFFC7C7CC),
+    onSecondary = Color(0xFF2A2A2D),
+    secondaryContainer = Color(0xFF343438),
+    onSecondaryContainer = Color.White,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
     onSurface = DarkOnSurface,
-    surfaceVariant = Color(0xFF222B39),
-    onSurfaceVariant = DarkSecondaryText
+    surfaceVariant = Color(0xFF333337),
+    onSurfaceVariant = DarkSecondaryText,
+    outline = Color(0xFF8E8E93),
+    outlineVariant = Color(0xFF3A3A3E),
+    error = Color(0xFFEB534E),
+    onError = Color.White
 )
 
 @Composable

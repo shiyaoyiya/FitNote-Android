@@ -113,12 +113,17 @@ object AnnualOverviewCalculator {
         val templatesByDate = dayTemplates
             .filter { it.date.startsWith("$year-") }
             .groupBy { it.date }
+        // 只把这一年的记录交给力量汇总：strengthFacts 内部会对每条记录解析日期、按 entry 归组组数，
+        // 传入全部历史数据时单年计算要 20~50ms（年度页前后各一年一起组合时更久）。
+        val yearEntries = entries.filter { it.date.startsWith("$year-") }
+        val yearEntryIds = yearEntries.mapTo(HashSet()) { it.id }
+        val yearStages = stages.filter { it.entryId in yearEntryIds }
         val strengthDates = TrainingSummaryCalculator.strengthFacts(
-            entries = entries,
-            stages = stages,
+            entries = yearEntries,
+            stages = yearStages,
             actions = actions,
-            days = days,
-            dayTemplates = dayTemplates
+            days = dayByDate.values.toList(),
+            dayTemplates = templatesByDate.values.flatten()
         )
             .asSequence()
             .map { it.date }

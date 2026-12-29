@@ -423,6 +423,9 @@ object BackupFormat {
         val subcategories = o.obj("subcategories")?.entrySet()?.flatMap { (categoryId, values) ->
             subcategoryIds(values).map { "$categoryId:$it" }
         }.orEmpty()
+        val legacyUnilateral = o.bool("isUnilateral")
+        // 旧备份没有 recordMode：勾过单侧的按单侧计重×2，没勾的按常规。
+        val recordMode = ActionRecordMode.resolve(o.str("recordMode"), legacyUnilateral)
         return ActionEntity(
             id = actionId(o, name),
             name = name,
@@ -430,7 +433,8 @@ object BackupFormat {
             subcategories = subcategories.joinToString("|"),
             categoryName = o.str("categoryName").ifBlank { categories.firstOrNull().orEmpty() },
             createdAt = o.long("createdAt") ?: 0,
-            isUnilateral = o.bool("isUnilateral"),
+            isUnilateral = recordMode.doublesWholeEntryVolume,
+            recordMode = recordMode.key,
             bodyweightMode = normalizeMode(o.str("bodyweightMode")),
             deletedAt = o.long("deletedAt"), archived = o.bool("archived")
         )
@@ -576,7 +580,8 @@ object BackupFormat {
                     })
                     addProperty("categoryName", action.categoryName)
                     addProperty("createdAt", action.createdAt)
-                    addProperty("isUnilateral", action.isUnilateral)
+                    addProperty("isUnilateral", action.resolvedRecordMode().doublesWholeEntryVolume)
+                    addProperty("recordMode", action.resolvedRecordMode().key)
                     addProperty("bodyweightMode", action.bodyweightMode.lowercase())
                     addProperty("archived", action.archived)
                     action.deletedAt?.let { addProperty("deletedAt", it) }
@@ -596,7 +601,7 @@ object BackupFormat {
                             Entry(entry.id, entry.actionId, runCatching { SetType.valueOf(entry.type) }.getOrElse { SetType.NORMAL },
                                 entry.isPlaceholder, stagesByEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) },
                                 side = TrainingRules.normalizeSide(entry.side), mode = mode),
-                            mode, action.isUnilateral
+                            mode, action.resolvedRecordMode().doublesWholeEntryVolume
                         )
                     }
                     actionWeights.addProperty(action.name, TrainingRules.roundWeight(total))
@@ -702,7 +707,7 @@ object BackupFormat {
                         TrainingRules.entryTotal(
                             Entry(entry.id, entry.actionId, runCatching { SetType.valueOf(entry.type) }.getOrElse { SetType.NORMAL }, entry.isPlaceholder,
                                 stagesByEntry[entry.id].orEmpty().map { Stage(it.id, it.position, it.reps, it.weightKg) },
-                                side = TrainingRules.normalizeSide(entry.side), mode = mode), mode, action.isUnilateral
+                                side = TrainingRules.normalizeSide(entry.side), mode = mode), mode, action.resolvedRecordMode().doublesWholeEntryVolume
                         )
                     }
                     weightsMap.addProperty(action.name, TrainingRules.roundWeight(total))

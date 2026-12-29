@@ -13,7 +13,10 @@ data class ActionEntity(
     val subcategories: String = "",
     val categoryName: String = "",
     val createdAt: Long = 0,
+    /** 旧字段：是否按单侧记重（容量×2）；新代码统一读 [recordMode]，这里保留用于旧备份兼容，写入时保持同步。 */
     val isUnilateral: Boolean = false,
+    /** 动作级记录方式：STANDARD / WEIGHT_X2 / SIDE_SPLIT；空串表示旧数据，按 isUnilateral 回退。 */
+    @ColumnInfo(defaultValue = "'STANDARD'") val recordMode: String = "",
     val bodyweightMode: String = "EXTERNAL",
     val deletedAt: Long? = null,
     val archived: Boolean = false

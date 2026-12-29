@@ -32,9 +32,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -60,7 +63,7 @@ import com.fitnote.app.domain.StatRangeMode
 import com.fitnote.app.domain.StatTrainingStatus
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassMorphDialog
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.rememberDragReorderState
@@ -74,7 +77,7 @@ fun StatBaselineStatusPanel(
     entries: List<EntryEntity>,
     stages: List<StageEntity>,
     actions: List<ActionEntity>,
-    onOpenBaselineSettings: () -> Unit,
+    onOpenBaselineSettings: (Rect) -> Unit,
     rowLimit: Int = Int.MAX_VALUE
 ) {
     val savedConfig by vm.statConfig.collectAsStateWithLifecycle()
@@ -108,6 +111,7 @@ fun StatBaselineStatusPanel(
     val assessmentsById = remember(assessments) { assessments?.associateBy { it.partId }.orEmpty() }
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    var settingsButtonBounds by remember { mutableStateOf(Rect.Zero) }
     val spacingPx = with(density) { 8.dp.toPx() }
     val fallbackItemHeightPx = with(density) { 92.dp.toPx() }
     val dragState = rememberDragReorderState(
@@ -139,12 +143,14 @@ fun StatBaselineStatusPanel(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            LiquidGlassButton(
-                text = "基线设置",
-                onClick = onOpenBaselineSettings,
-                compact = true,
-                modifier = Modifier.testTag("stat-baseline-settings-open")
-            )
+            Box(Modifier.onGloballyPositioned { settingsButtonBounds = it.boundsInWindow() }) {
+                LiquidGlassButton(
+                    text = "基线设置",
+                    onClick = { onOpenBaselineSettings(settingsButtonBounds) },
+                    compact = true,
+                    modifier = Modifier.testTag("stat-baseline-settings-open")
+                )
+            }
         }
         if (config == null) {
             Text(
@@ -358,6 +364,7 @@ private fun StatBaselineAssessmentRow(
 @Composable
 fun StatBaselineSettingsDialog(
     vm: FitNoteViewModel,
+    sourceBounds: Rect,
     onDismiss: () -> Unit
 ) {
     val savedConfig by vm.statConfig.collectAsStateWithLifecycle()
@@ -415,7 +422,15 @@ fun StatBaselineSettingsDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var invalidPart by remember { mutableStateOf<String?>(null) }
 
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassMorphDialog(
+        visible = true,
+        sourceBounds = sourceBounds,
+        onDismissRequest = onDismiss,
+        maxWidth = 560.dp,
+        verticalMargin = 24.dp,
+        contentPadding = 0.dp,
+        panelCornerRadius = 30.dp
+    ) {
         Column(
             Modifier.fillMaxWidth().testTag("stat-baseline-dialog").padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

@@ -27,15 +27,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.fitnote.app.FitNoteViewModel
 import com.fitnote.app.R
+import com.fitnote.app.domain.ActionRecordMode
 import com.fitnote.app.domain.ThemeSettings
 import com.fitnote.app.domain.TrainingRestRules
 import com.fitnote.app.domain.TrainingRules
+import com.fitnote.app.domain.resolvedRecordMode
 import com.fitnote.app.ui.components.LocalBottomContentInset
+import androidx.compose.ui.semantics.Role
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
 import com.fitnote.app.ui.theme.onTapOrigin
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.LocalContainerTransformBack
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import kotlin.math.roundToInt
@@ -44,22 +50,10 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ProfileBackHeader(title: String, onBack: () -> Unit) {
     Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp)) {
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .size(44.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onBack)
-                .testTag("secondary-back"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_arrow_back),
-                contentDescription = "返回",
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(24.dp)
-            )
-        }
+        GlassBackButton(
+            onClick = onBack,
+            modifier = Modifier.align(Alignment.CenterStart).testTag("secondary-back")
+        )
         Text(
             title,
             Modifier.align(Alignment.Center),
@@ -74,13 +68,14 @@ fun BodyDataScreen(vm: FitNoteViewModel, nav: NavController) {
     val profile by vm.profile.collectAsStateWithLifecycle()
     val weights by vm.weights.collectAsStateWithLifecycle()
     val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val back: () -> Unit = LocalContainerTransformBack.current ?: { nav.popBackStack() }
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
             .padding(bottom = LocalBottomContentInset.current)
     ) {
-        ProfileBackHeader("身体数据") { nav.popBackStack() }
+        ProfileBackHeader("身体数据", back)
         Column(Modifier.padding(horizontal = 16.dp)) {
             BodyDataPanel(vm, profile, weights, Modifier.fillMaxWidth().testTag("profile-body-section"))
             Spacer(Modifier.height(24.dp))
@@ -92,13 +87,14 @@ fun BodyDataScreen(vm: FitNoteViewModel, nav: NavController) {
 fun AnniversariesScreen(vm: FitNoteViewModel, nav: NavController) {
     val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
     val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val back: () -> Unit = LocalContainerTransformBack.current ?: { nav.popBackStack() }
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
             .padding(bottom = LocalBottomContentInset.current)
     ) {
-        ProfileBackHeader("纪念日") { nav.popBackStack() }
+        ProfileBackHeader("纪念日", back)
         Column(Modifier.padding(horizontal = 16.dp)) {
             AnniversaryPanel(vm, anniversaries, Modifier.fillMaxWidth().testTag("profile-anniversary-section"))
             Spacer(Modifier.height(24.dp))
@@ -110,13 +106,14 @@ fun AnniversariesScreen(vm: FitNoteViewModel, nav: NavController) {
 fun TrainingPlanScreen(vm: FitNoteViewModel, nav: NavController) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val back: () -> Unit = LocalContainerTransformBack.current ?: { nav.popBackStack() }
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
             .padding(bottom = LocalBottomContentInset.current)
     ) {
-        ProfileBackHeader("分化计划") { nav.popBackStack() }
+        ProfileBackHeader("分化计划", back)
         Column(Modifier.padding(horizontal = 16.dp)) {
             TrainingPlanEditorPanel(vm, templates, nav)
             Spacer(Modifier.height(24.dp))
@@ -128,42 +125,17 @@ fun TrainingPlanScreen(vm: FitNoteViewModel, nav: NavController) {
 fun SettingsScreen(vm: FitNoteViewModel, nav: NavController) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // debug 包（applicationIdSuffix .debug）用独立包名与正式版共存；debug buildType 设了
-    // isDebuggable = false，BuildConfig.DEBUG 不可用，因此按包名判断是否展示动效演示入口。
-    val showMotionDemo = remember(context) { context.packageName.endsWith(".debug") }
     val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val back: () -> Unit = LocalContainerTransformBack.current ?: { nav.popBackStack() }
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
             .padding(bottom = LocalBottomContentInset.current)
     ) {
-        ProfileBackHeader("训练偏好与设置") { nav.popBackStack() }
+        ProfileBackHeader("训练偏好与设置", back)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsPanel(settings, vm)
-            if (showMotionDemo) {
-                SettingsSection("调试（仅调试包）", Modifier.testTag("settings-section-motion-demo")) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { nav.navigate("motion-demo") { launchSingleTop = true } }
-                            .padding(vertical = 4.dp)
-                            .testTag("settings-motion-demo-entry"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("动效演示", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "浮层进出场与训练页动效，逐个可重播",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -172,6 +144,8 @@ fun SettingsScreen(vm: FitNoteViewModel, nav: NavController) {
 @Composable
 internal fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
     val context = LocalContext.current
+    val actions by vm.actions.collectAsStateWithLifecycle()
+    val sideSplitCount = actions.count { it.deletedAt == null && it.resolvedRecordMode() == ActionRecordMode.SIDE_SPLIT }
     // 离开设置页时停掉仍在播放的试听音效。
     DisposableEffect(Unit) { onDispose { com.fitnote.app.platform.RestAlertSoundPlayer.stop() } }
     val colors = MaterialTheme.colorScheme
@@ -182,14 +156,14 @@ internal fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
             listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色").forEach { (v, label) ->
                 var tapOrigin by remember { mutableStateOf(Offset.Zero) }
                 Box(Modifier.onTapOrigin { tapOrigin = it }) {
-                    FilterChip(settings.themeMode == v, {
+                    LiquidGlassFilterChip(settings.themeMode == v, {
                         val switcher = themeSwitcher
                         if (switcher != null) {
                             switcher.requestThemeMode(v, tapOrigin)
                         } else {
                             vm.updateSettings { it.copy(themeMode = v) }
                         }
-                    }, label = { Text(label) })
+                    }, label = label, role = Role.RadioButton)
                 }
             }
         }
@@ -242,10 +216,11 @@ internal fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
+                LiquidGlassFilterChip(
                     selected = currentSound == sound,
                     onClick = { vm.updateSettings { it.copy(timerSound = sound.key) } },
-                    label = { Text(sound.label) },
+                    label = sound.label,
+                    role = Role.RadioButton,
                     modifier = Modifier.testTag("timer-sound-${sound.key}")
                 )
                 Spacer(Modifier.weight(1f))
@@ -260,28 +235,30 @@ internal fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
             }
         }
     }
-    SettingsSection("单侧动作", Modifier.testTag("settings-section-unilateral")) {
+    SettingsSection("单边休息", Modifier.testTag("settings-section-unilateral")) {
         Text(
-            "先在动作库给动作勾选“单侧动作”，再打开这里的开关，训练时才会左右侧分别记录并使用单边休息；关闭时单侧动作仍按 ×2 计算容量、照常使用常规组间休息。",
+            "仅对动作库里设为「单侧间歇」的动作生效：训练时该动作左右各记一组，换侧按这里设定的时长休息；单侧计重和常规动作照常使用常规组间休息。",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant
         )
-        SwitchRow("启用单边休息", settings.sideRestEnabled) { v ->
-            vm.updateSettings { it.copy(sideRestEnabled = v) }
-        }
         RestSliderPreference(
             label = "单边休息时长",
             seconds = settings.sideRestSeconds,
             tagPrefix = "rest-side",
-            range = 15..120,
-            enabled = settings.sideRestEnabled
+            range = 15..120
         ) { seconds -> vm.updateSettings { it.copy(sideRestSeconds = seconds) } }
+        Text(
+            "当前有 $sideSplitCount 个「单侧间歇」动作",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.testTag("settings-side-split-count")
+        )
     }
     SettingsSection("输入与填充", Modifier.testTag("settings-section-input")) {
         Text("输入顺序", fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(settings.entryOrder == "weightFirst", { vm.updateSettings { it.copy(entryOrder = "weightFirst") } }, label = { Text("重量 → 次数") })
-            FilterChip(settings.entryOrder == "repsFirst", { vm.updateSettings { it.copy(entryOrder = "repsFirst") } }, label = { Text("次数 → 重量") })
+            LiquidGlassFilterChip(settings.entryOrder == "weightFirst", { vm.updateSettings { it.copy(entryOrder = "weightFirst") } }, label = "重量 → 次数", role = Role.RadioButton)
+            LiquidGlassFilterChip(settings.entryOrder == "repsFirst", { vm.updateSettings { it.copy(entryOrder = "repsFirst") } }, label = "次数 → 重量", role = Role.RadioButton)
         }
         SwitchRow("自动带入上一组输入", settings.autoFill) { v ->
             vm.updateSettings { it.copy(autoFill = v, bubbleFill = if (v) false else it.bubbleFill) }
@@ -304,9 +281,9 @@ internal fun SettingsPanel(settings: ThemeSettings, vm: FitNoteViewModel) {
         Text("自由训练（未绑定计划动作）超过该时间没有新录入会自动完成，默认 15 分钟；计划动作未练满时不会自动完成。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TrainingRules.ALLOWED_IDLE_MINUTES.forEach { minutes ->
-                FilterChip(settings.idleMinutes == minutes, {
+                LiquidGlassFilterChip(settings.idleMinutes == minutes, {
                     vm.updateSettings { it.copy(idleMinutes = minutes) }
-                }, label = { Text("$minutes 分钟") }, modifier = Modifier.testTag("idle-minutes-$minutes"))
+                }, label = "$minutes 分钟", role = Role.RadioButton, modifier = Modifier.testTag("idle-minutes-$minutes"))
             }
         }
     }

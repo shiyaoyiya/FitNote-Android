@@ -128,8 +128,12 @@ internal class AutoBackupCoordinator(
             BoundAccount(serverUrl.trimEnd('/'), it, autoBackupAccountKey(serverUrl, it))
         }
         val changed = next?.key != account?.key
+        // 令牌续期后账号身份键不变但 accessToken 会变：若当天云端还没备份成功，
+        // 需要立刻用新令牌重试一次，而不是等到下一次回到前台。
+        val tokenRenewed = next != null && account != null &&
+            next.key == account?.key && next.session.accessToken != account?.session?.accessToken
         account = next
-        if (next != null && changed) triggers.trySend(0L)
+        if (next != null && (changed || tokenRenewed)) triggers.trySend(0L)
     }
 
     fun setEnabled(enabled: Boolean) {

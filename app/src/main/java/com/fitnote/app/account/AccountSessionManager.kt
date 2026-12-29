@@ -11,6 +11,9 @@ internal object AccountTimeouts {
     const val PROFILE = 10_000
 }
 
+/** 距过期不足这个时间就提前续期，避免请求发到半路才过期。 */
+internal const val SESSION_REFRESH_SKEW_MILLIS = 60_000L
+
 /**
  * Owns server selection, login state and encrypted-session lifecycle. The
  * repository serializes calls; this class never exposes credentials to UI state.
@@ -88,6 +91,72 @@ internal class AccountSessionManager(
                         busy = false
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * 回到前台 / 定时检查时调用：
+     *  - 已登录且令牌快过期：提前续期，网络临时失败也保留当前会话（下次再试），不把用户登出；
+     *  - 冷启动时因断网/超时停在“待重新验证”且密文凭据仍在：自动再验证一次。
+     * 续期只走服务端 7 天宽限期内的 /api/auth/refresh，不需要重新输入密码。
+     */
+    suspend fun ensureSessionFresh() {
+        val current = state.value
+        val session = (current.session as? SessionState.Authenticated)?.session
+        if (session != null) {
+            if (clock() < session.expiresAtMillis - SESSION_REFRESH_SKEW_MILLIS) return
+            renewActiveSession(session, "会话已失效，请重新登录")
+            return
+        }
+        if (current.session is SessionState.SignedOut && sessionStore.read() != null) {
+            restoreSession()
+        }
+    }
+
+    /**
+     * 业务请求（云备份/通知/自动备份等）拿到 401 时不再直接清凭据：
+     * 先用当前令牌刷新续期，成功则更新会话（调用方随状态变化重新绑定并重试）；
+     * 只有刷新本身被服务端判定失效（401/403）才真正退出登录，网络失败则保持登录态。
+     */
+    suspend fun revalidateSession(expected: AccountSession, reason: String): Boolean {
+        val current = (state.value.session as? SessionState.Authenticated)?.session ?: return false
+        if (current != expected) return true
+        return renewActiveSession(current, reason)
+    }
+
+    private suspend fun renewActiveSession(session: AccountSession, failureReason: String): Boolean {
+        return when (val refreshed = api.refresh(session.serverUrl, session.refreshToken, AccountTimeouts.REFRESH)) {
+            is ApiResult.Success -> {
+                val renewed = session.copy(
+                    accessToken = refreshed.value.first,
+                    refreshToken = refreshed.value.first,
+                    expiresAtMillis = refreshed.value.second
+                )
+                saveSessionOrSignOut(renewed, clearProfile = false, successMessage = null)
+                if (state.value.session is SessionState.Authenticated) {
+                    state.update { it.copy(profile = profiles.readCachedProfile(renewed)) }
+                    true
+                } else {
+                    false
+                }
+            }
+            is ApiResult.Failure -> {
+                if (refreshed.kind == ApiFailureKind.UNAUTHORIZED) {
+                    clearCredentialsAndProfile()
+                    state.update {
+                        it.copy(
+                            session = SessionState.SignedOut(failureReason),
+                            profile = null,
+                            busy = false,
+                            message = failureReason,
+                            passwordRecoveryHint = null,
+                            lastSecurityCompletion = null
+                        )
+                    }
+                }
+                // 网络/超时/服务器临时错误：保持当前登录态与密文凭据，下一次前台或请求再试。
+                false
             }
         }
     }
@@ -231,7 +300,11 @@ internal class AccountSessionManager(
         }
     }
 
-    private fun saveSessionOrSignOut(session: AccountSession, clearProfile: Boolean = true) {
+    private fun saveSessionOrSignOut(
+        session: AccountSession,
+        clearProfile: Boolean = true,
+        successMessage: String? = "账号已登录；本地数据不会自动上传或覆盖"
+    ) {
         try {
             sessionStore.write(session)
             if (clearProfile) profileCache.clear()
@@ -240,7 +313,7 @@ internal class AccountSessionManager(
                     session = SessionState.Authenticated(session),
                     profile = if (clearProfile) null else it.profile,
                     busy = false,
-                    message = "账号已登录；本地数据不会自动上传或覆盖",
+                    message = successMessage,
                     passwordRecoveryHint = null,
                     lastSecurityCompletion = null
                 )

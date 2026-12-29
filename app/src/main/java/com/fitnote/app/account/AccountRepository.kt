@@ -59,6 +59,11 @@ class AccountRepository(
 
     suspend fun restoreSession() = mutex.withLock { sessions.restoreSession() }
 
+    suspend fun ensureSessionFresh() = mutex.withLock { sessions.ensureSessionFresh() }
+
+    suspend fun revalidateSession(expected: AccountSession, reason: String): Boolean =
+        mutex.withLock { sessions.revalidateSession(expected, reason) }
+
     suspend fun saveServer(raw: String): Boolean = mutex.withLock { sessions.saveServer(raw) }
 
     suspend fun checkConnection(timeoutMillis: Int = AccountTimeouts.CHECK) =

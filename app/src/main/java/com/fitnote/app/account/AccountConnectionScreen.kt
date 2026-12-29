@@ -14,8 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import com.fitnote.app.ui.components.FitCheckbox
+import androidx.compose.ui.semantics.Role
+import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.R
 import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.ScreenTitle
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 @Composable
@@ -61,6 +63,9 @@ fun AccountConnectionScreen(
     var registerEmail by remember { mutableStateOf("") }
     val authenticated = state.session as? SessionState.Authenticated
     var passwordAutoFilledFor by remember { mutableStateOf<String?>(null) }
+
+    // 进入账号页时检查令牌是否临期/过期并自动续期；冷启动断网后停在“待重新验证”的会话也会在此重试恢复。
+    LaunchedEffect(Unit) { vm.ensureSessionFresh() }
 
     // 手动退出登录 / 冷启动处于未登录态时：勾选“记住我”则回填用户名，并（在勾选“记住密码”时）回填密码。
     val signedOut = state.session is SessionState.SignedOut
@@ -112,7 +117,7 @@ fun AccountConnectionScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("返回") }
+            GlassBackButton(onClick = onBack, modifier = Modifier.testTag("account-back"))
             Spacer(Modifier.weight(1f))
         }
         ScreenTitle("个人资料与账号", "本地训练是默认模式，账号为可选能力")
@@ -162,20 +167,22 @@ fun AccountConnectionScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                        LiquidGlassFilterChip(
                             selected = !registerMode,
                             onClick = {
                                 registerMode = false
                             },
-                            label = { Text("登录") }
+                            label = "登录",
+                            role = Role.RadioButton
                         )
-                        FilterChip(
+                        LiquidGlassFilterChip(
                             selected = registerMode,
                             onClick = {
                                 registerMode = true
                                 showForgotPassword = false
                             },
-                            label = { Text("注册") }
+                            label = "注册",
+                            role = Role.RadioButton
                         )
                     }
                     OutlinedTextField(
@@ -198,14 +205,14 @@ fun AccountConnectionScreen(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(
+                            FitCheckbox(
                                 checked = rememberMe,
                                 onCheckedChange = vm::setRememberMe,
                                 modifier = Modifier.testTag("account-remember-me")
                             )
                             Text("记住我", style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.width(12.dp))
-                            Checkbox(
+                            FitCheckbox(
                                 checked = rememberPassword,
                                 onCheckedChange = vm::setRememberPassword,
                                 modifier = Modifier.testTag("account-remember-password")

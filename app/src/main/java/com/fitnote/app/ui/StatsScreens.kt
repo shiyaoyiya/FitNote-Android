@@ -1,7 +1,9 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.DialogCloseIcon
+import com.fitnote.app.ui.components.GlassDialog
 import com.fitnote.app.ui.components.UnderlineTextTabs
-import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.ui.components.MochiDropdownSelector
 import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalBottomContentInset
@@ -20,6 +22,8 @@ import com.fitnote.app.ui.components.rememberTopChromeState
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +35,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.zIndex
@@ -360,7 +365,7 @@ private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp, replayEpoch: I
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GlassDropdown(
+                    MochiDropdownSelector(
                         label = "大部位：",
                         selectedLabel = selectedTop?.name ?: "—",
                         selectedValue = selectedTop?.id.orEmpty(),
@@ -372,10 +377,9 @@ private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp, replayEpoch: I
                                 selectedTargetId = target.options.firstOrNull()?.id ?: target.id
                             }
                         },
-                        modifier = Modifier.weight(1f).testTag("part-trend-part-dropdown"),
-                        menuTestTag = "part-trend-part-menu"
+                        modifier = Modifier.weight(1f).testTag("part-trend-part-dropdown")
                     )
-                    GlassDropdown(
+                    MochiDropdownSelector(
                         label = "小部位：",
                         selectedLabel = subOptions.firstOrNull { it.id == activeId }?.name
                             ?: subOptions.firstOrNull()?.name ?: "—",
@@ -384,8 +388,7 @@ private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp, replayEpoch: I
                             GlassDropdownOption(option.id, option.name, "part-trend-sub-${option.id}")
                         },
                         onSelect = { picked -> selectedTargetId = picked },
-                        modifier = Modifier.weight(1f).testTag("part-trend-sub-dropdown"),
-                        menuTestTag = "part-trend-sub-menu"
+                        modifier = Modifier.weight(1f).testTag("part-trend-sub-dropdown")
                     )
                 }
                 trend?.let { value ->
@@ -461,54 +464,81 @@ private fun YearMonthPickerDialog(
 ) {
     var year by remember { mutableIntStateOf(initial.year) }
     val colors = MaterialTheme.colorScheme
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = colors.surface,
-            tonalElevation = 6.dp,
-            shadowElevation = 12.dp,
-            modifier = Modifier.width(320.dp).testTag("stats-month-picker-dialog")
+    // 与其余弹窗统一：交给 GlassDialog 宿主绘制液态玻璃面板，右上角圆形 × 关闭。
+    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+                .testTag("stats-month-picker-dialog"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("选择月份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = { year -= 1 },
-                        enabled = year > minimum.year,
-                        modifier = Modifier.testTag("picker-prev-year")
-                    ) { Text("‹ 上年") }
-                    Text(
-                        "$year 年",
-                        Modifier.weight(1f).testTag("picker-year-label"),
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    TextButton(
-                        onClick = { year += 1 },
-                        enabled = year < maximum.year,
-                        modifier = Modifier.testTag("picker-next-year")
-                    ) { Text("下年 ›") }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    (1..12 step 4).forEach { start ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            (start until start + 4).forEach { month ->
-                                val candidate = YearMonth.of(year, month)
-                                val enabled = candidate >= minimum && candidate <= maximum
-                                val selected = candidate == initial
-                                Surface(
-                                    onClick = { if (enabled) onSelect(candidate) },
-                                    enabled = enabled,
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) colors.primary else colors.surfaceVariant.copy(alpha = .45f),
-                                    contentColor = if (selected) colors.onPrimary else colors.onSurface,
-                                    modifier = Modifier.weight(1f).height(44.dp).testTag("picker-month-$month")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text("${month}月", fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                                    }
-                                }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "选择月份",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("picker-close"))
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = { year -= 1 },
+                    enabled = year > minimum.year,
+                    modifier = Modifier.testTag("picker-prev-year")
+                ) { Text("‹ 上年") }
+                Text(
+                    "$year 年",
+                    Modifier.weight(1f).testTag("picker-year-label"),
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                TextButton(
+                    onClick = { year += 1 },
+                    enabled = year < maximum.year,
+                    modifier = Modifier.testTag("picker-next-year")
+                ) { Text("下年 ›") }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                (1..12 step 4).forEach { start ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (start until start + 4).forEach { month ->
+                            val candidate = YearMonth.of(year, month)
+                            val enabled = candidate >= minimum && candidate <= maximum
+                            val selected = candidate == initial
+                            val shape = RoundedCornerShape(14.dp)
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(shape)
+                                    .background(
+                                        when {
+                                            selected -> colors.primary
+                                            enabled -> colors.onSurface.copy(alpha = 0.07f)
+                                            else -> colors.onSurface.copy(alpha = 0.03f)
+                                        },
+                                        shape
+                                    )
+                                    .clickable(enabled = enabled) { onSelect(candidate) }
+                                    .testTag("picker-month-$month"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "${month}月",
+                                    color = when {
+                                        selected -> colors.onPrimary
+                                        enabled -> colors.onSurface
+                                        else -> colors.onSurface.copy(alpha = 0.35f)
+                                    },
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
                             }
                         }
                     }
@@ -530,6 +560,7 @@ private fun PartStatusTab(vm: FitNoteViewModel, topPadding: Dp, staged: Boolean 
     val actionCategories by vm.actionCategories.collectAsStateWithLifecycle()
     val actionSubcategories by vm.actionSubcategories.collectAsStateWithLifecycle()
     var baselineSettingsOpen by remember { mutableStateOf(false) }
+    var baselineSettingsAnchor by remember { mutableStateOf(Rect.Zero) }
     val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     val pageScroll = rememberScrollState()
     ResetScrollOnTabEnter(pageScroll)
@@ -592,13 +623,20 @@ private fun PartStatusTab(vm: FitNoteViewModel, topPadding: Dp, staged: Boolean 
                 entries,
                 stages,
                 actions,
-                onOpenBaselineSettings = { baselineSettingsOpen = true },
+                onOpenBaselineSettings = { rect ->
+                    baselineSettingsAnchor = rect
+                    baselineSettingsOpen = !baselineSettingsOpen
+                },
                 rowLimit = baselineRows
             )
         }
         if (heatReady) Spacer(Modifier.height(24.dp))
     }
     if (baselineSettingsOpen) {
-        StatBaselineSettingsDialog(vm, onDismiss = { baselineSettingsOpen = false })
+        StatBaselineSettingsDialog(
+            vm = vm,
+            sourceBounds = baselineSettingsAnchor,
+            onDismiss = { baselineSettingsOpen = false }
+        )
     }
 }

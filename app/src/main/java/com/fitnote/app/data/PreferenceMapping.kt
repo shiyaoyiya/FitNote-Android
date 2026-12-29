@@ -19,7 +19,6 @@ fun TrainingPreferencesEntity.toThemeSettings() = ThemeSettings(
     chestBackLegRestSeconds = chestBackLegRestSeconds.coerceIn(15, 600),
     shoulderArmRestSeconds = shoulderArmRestSeconds.coerceIn(15, 600),
     absRestSeconds = absRestSeconds.coerceIn(15, 600),
-    sideRestEnabled = sideRestEnabled,
     sideRestSeconds = sideRestSeconds.coerceIn(15, 120),
     timerSound = com.fitnote.app.domain.TimerSound.fromKey(timerSound).key
 )
@@ -40,7 +39,6 @@ fun ThemeSettings.toEntity() = TrainingPreferencesEntity(
     chestBackLegRestSeconds = chestBackLegRestSeconds.coerceIn(15, 600),
     shoulderArmRestSeconds = shoulderArmRestSeconds.coerceIn(15, 600),
     absRestSeconds = absRestSeconds.coerceIn(15, 600),
-    sideRestEnabled = sideRestEnabled,
     sideRestSeconds = sideRestSeconds.coerceIn(15, 120),
     timerSound = com.fitnote.app.domain.TimerSound.fromKey(timerSound).key
 )

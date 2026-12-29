@@ -190,7 +190,7 @@ object TrainingSummaryCalculator {
                     mode = mode
                 ),
                 mode,
-                action?.isUnilateral == true
+                action.resolvedRecordMode().doublesWholeEntryVolume
             )
             if (!total.isFinite()) return@mapNotNull null
             StrengthFact(date, entry.actionId, entry.id, total, side)

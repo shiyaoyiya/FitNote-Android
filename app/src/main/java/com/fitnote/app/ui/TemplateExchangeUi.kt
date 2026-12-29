@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
+import com.fitnote.app.ui.components.FitCheckbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,13 +49,21 @@ import com.fitnote.app.backup.TemplateActionMatch
 import com.fitnote.app.backup.TemplateImportPreview
 import com.fitnote.app.backup.TemplateImportRequest
 import com.fitnote.app.data.TemplateEntity
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 
 @Composable
@@ -109,7 +118,7 @@ fun TemplateExchangeSection(
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(
+                        FitCheckbox(
                             checked = checked,
                             onCheckedChange = { next ->
                                 if (next) { if (tpl.id !in selectedIds) selectedIds += tpl.id }
@@ -350,7 +359,7 @@ private fun TemplateExchangeImportDialog(vm: FitNoteViewModel, preview: Template
                                 Text(action.name, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "负重语义：${action.bodyweightMode}" +
-                                        if (action.isUnilateral) " · 单侧" else "",
+                                        action.resolvedMode.capsule.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
                                 )
@@ -449,10 +458,9 @@ private fun TemplateExchangeImportDialog(vm: FitNoteViewModel, preview: Template
                         }
                     }
                 }
-                LiquidGlassButton(
-                    text = "返回",
+                GlassBackButton(
                     onClick = { mappingAction = null },
-                    modifier = Modifier.fillMaxWidth().testTag("mapping-back")
+                    modifier = Modifier.testTag("mapping-back")
                 )
             }
         }

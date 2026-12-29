@@ -4,6 +4,21 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object FitNoteMigrations {
+    /**
+     * 动作记录方式三选一：新增 recordMode；旧单侧动作先全部落 WEIGHT_X2（单侧计重×2），
+     * 历史里出现过左右侧别有效记录的动作自动升级为 SIDE_SPLIT（分侧训练）。
+     */
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE actions ADD COLUMN recordMode TEXT NOT NULL DEFAULT 'STANDARD'")
+            db.execSQL("UPDATE actions SET recordMode = 'WEIGHT_X2' WHERE isUnilateral = 1")
+            db.execSQL(
+                "UPDATE actions SET recordMode = 'SIDE_SPLIT' WHERE isUnilateral = 1 AND id IN (" +
+                    "SELECT DISTINCT actionId FROM entries WHERE isPlaceholder = 0 AND side IS NOT NULL AND TRIM(side) <> '')"
+            )
+        }
+    }
+
     val MIGRATION_6_7 = object : Migration(6, 7) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL(

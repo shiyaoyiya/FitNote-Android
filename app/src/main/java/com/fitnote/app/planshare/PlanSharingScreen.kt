@@ -44,19 +44,33 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.DialogCloseIcon
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassInputField
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassPanel
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalBottomContentInset
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ProgressiveBlurFade
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.PrivateShareSheet
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TopChrome
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.chromeHeight
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberTopChromeState
 import com.fitnote.app.ui.colorFromHex
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -302,10 +316,8 @@ fun PlanSharingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LiquidGlassButton(
-                        "返回",
+                    GlassBackButton(
                         onClick = onBack,
-                        compact = true,
                         modifier = Modifier.testTag("sharing-back")
                     )
                     Text(

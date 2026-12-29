@@ -27,6 +27,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
+/** 僵尸计时清理宽限期：到点后给锁屏/后台广播留几秒送达时间，超过仍为 running=true 才视为残留。 */
+private const val STALE_TIMER_GRACE_MS = 10_000L
+
 /** Owns derived training state, session convergence, automatic recovery and rest timer. */
 internal class TrainingSessionCoordinator(
     private val app: Application,
@@ -209,6 +212,16 @@ internal class TrainingSessionCoordinator(
         (dao.preferences() ?: TrainingPreferencesEntity()).toThemeSettings().idleMinutes
 
     suspend fun reconcileSessions(now: Long = System.currentTimeMillis()) {
+        // 残留计时自愈：如果进程在休息计时期间被杀/强行停止，到点广播收不到，
+        // 数据库里会留下 running=true 但 endAt 早已过期的“僵尸计时”，训练页会一直卡在 00:00。
+        // 正常到点由 RestTimerReceiver 在几毫秒内把 running 置 false；只清理超过宽限期仍没收尾的记录。
+        runCatching {
+            val stored = dao.timer()
+            val endAt = stored?.endAt ?: 0L
+            if (stored?.running == true && endAt > 0L && now > endAt + STALE_TIMER_GRACE_MS) {
+                dao.putTimer(stored.copy(running = false, endAt = null))
+            }
+        }
         val allDays = dao.days()
         val allEntries = dao.entries()
         val allStages = dao.stages().groupBy { it.entryId }

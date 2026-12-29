@@ -23,14 +23,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -38,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,8 +60,10 @@ import com.fitnote.app.data.SubcategoryEntity
 import com.fitnote.app.data.linkedActionIds
 import com.fitnote.app.domain.ActionLibrary
 import com.fitnote.app.domain.ActionLibraryGroup
+import com.fitnote.app.domain.ActionRecordMode
 import com.fitnote.app.domain.BodyweightMode
-import com.fitnote.app.ui.components.GlassDropdown
+import com.fitnote.app.domain.resolvedRecordMode
+import com.fitnote.app.ui.components.MochiDropdownSelector
 import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.GlassSearchField
 import com.fitnote.app.ui.components.DialogCloseIcon
@@ -69,10 +78,18 @@ import com.fitnote.app.ui.components.ReplayStaggerOnTabEnter
 import com.fitnote.app.ui.components.ResetListOnTabEnter
 import com.fitnote.app.ui.components.StaggerEnterGate
 import com.fitnote.app.ui.components.StaggerEnterItem
+import com.fitnote.app.ui.components.fitFlatCardSurface
+import com.fitnote.app.ui.components.fitGlassEdgeHighlight
+import com.fitnote.app.ui.components.fitGlassHighlight
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.shadow.InnerShadow
 import kotlinx.coroutines.flow.collect
 
 private val ACTION_LIST_TOP_GAP = 12.dp
@@ -519,25 +536,27 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeight + 24.dp)
             )
         }
-        // 吸顶组头浮层：钉在搜索框正下方，随滚动态切换；不吸实时背景，纯实底染色玻璃保证可读。
+        // 吸顶组头浮层：钉在搜索框正下方，随滚动态切换；吸顶时实时采样并模糊下方滚过的动作卡片（液态玻璃）。
         // 越界替换完全由滚动驱动（不使用时间动画）：下一个部位组头滚上来多少，当前吸顶组头就被同步
         // 顶出多少并轻微变淡，直到下一个组头抵达吸顶线完成交接；反向回滑时完全逆向落回。
         val pinnedGroup = pinnedGroupId?.let { id -> groupsForPin.firstOrNull { it.categoryId == id } }
-        PinnedGroupHeaderOverlay(
-            group = pinnedGroup,
-            collapsedGroupIds = collapsedGroups,
-            onToggle = { categoryId ->
-                collapsedGroups = if (categoryId in collapsedGroups) collapsedGroups - categoryId
-                else collapsedGroups + categoryId
-            },
-            pushOffsetPx = { headerPushPx },
-            pinHeaderHeightPx = pinHeaderHeightPx.toFloat(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(start = 16.dp, end = 16.dp)
-                .padding(top = headerHeight + ACTION_PIN_GAP)
-                .fillMaxWidth()
-        )
+        CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
+            PinnedGroupHeaderOverlay(
+                group = pinnedGroup,
+                collapsedGroupIds = collapsedGroups,
+                onToggle = { categoryId ->
+                    collapsedGroups = if (categoryId in collapsedGroups) collapsedGroups - categoryId
+                    else collapsedGroups + categoryId
+                },
+                pushOffsetPx = { headerPushPx },
+                pinHeaderHeightPx = pinHeaderHeightPx.toFloat(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(start = 16.dp, end = 16.dp)
+                    .padding(top = headerHeight + ACTION_PIN_GAP)
+                    .fillMaxWidth()
+            )
+        }
         // Floating top chrome: global header → single row with glass search field + category selector.
         // It stays transparent and samples the combined backdrop so the blurred list shows through.
         CompositionLocalProvider(LocalSurfaceBackdrop provides combined) {
@@ -567,44 +586,20 @@ fun ActionsScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable 
                         inputModifier = Modifier.testTag("action-library-search"),
                         height = 42.dp
                     )
-                    GlassDropdown(
+                    MochiDropdownSelector(
                         label = "",
                         selectedLabel = selectedCategoryLabel,
                         selectedValue = activeCategory,
                         options = categoryOptions,
                         onSelect = { activeCategory = it },
                         modifier = Modifier.width(120.dp).testTag("action-category-dropdown"),
-                        menuTestTag = "action-category-menu",
                         triggerHeight = 42.dp,
                         textStyle = MaterialTheme.typography.bodyMedium,
-                        footer = { dismiss ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        dismiss()
-                                        categoryFeedback = null
-                                        sheet = ActionLibrarySheet.ManageCategories
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
-                                    .testTag("action-manage-categories"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_tune),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "管理身体部位",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                        actionLabel = "管理身体部位",
+                        actionIconRes = R.drawable.ic_tune,
+                        onAction = {
+                            categoryFeedback = null
+                            sheet = ActionLibrarySheet.ManageCategories
                         }
                     )
                 }
@@ -733,23 +728,80 @@ private fun CategoryGroupHeader(
     val borderColor = rimColor.copy(alpha = rimColor.alpha * fade)
     val fadedPrimary = if (fade >= 0.999f) colors.primary else lerp(colors.surface, colors.primary, fade)
     val fadedWhite = if (fade >= 0.999f) Color.White else lerp(colors.surface, Color.White, fade)
+    // 吸顶悬浮时实时采样并模糊下方滚过的动作卡片（真液态玻璃）；跟随列表滚动的普通组头仍用染色实底。
+    val backdrop = LocalSurfaceBackdrop.current
+    val useGlass = pinned && backdrop != null && !opaque
     Row(
         modifier
             .then(
-                if (drawShadow) {
-                    Modifier.shadow(
-                        elevation = elevation,
-                        shape = shape,
-                        clip = false,
-                        ambientColor = Color.Black.copy(alpha = shadowAlpha),
-                        spotColor = Color.Black.copy(alpha = shadowAlpha)
-                    )
+                if (useGlass) {
+                    val tint = if (dark) {
+                        lerp(Color(0xFF222225), colors.primary, 0.30f).copy(alpha = 0.58f)
+                    } else {
+                        lerp(Color.White, colors.primary, 0.16f).copy(alpha = 0.62f)
+                    }
+                    Modifier
+                        .then(
+                            if (drawShadow) {
+                                Modifier.shadow(
+                                    elevation = elevation,
+                                    shape = shape,
+                                    clip = false,
+                                    ambientColor = Color.Black.copy(alpha = shadowAlpha),
+                                    spotColor = Color.Black.copy(alpha = shadowAlpha)
+                                )
+                            } else Modifier
+                        )
+                        .drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { shape },
+                            effects = {
+                                vibrancy()
+                                blur(4.dp.toPx())
+                                lens(
+                                    refractionHeight = 16.dp.toPx(),
+                                    refractionAmount = 26.dp.toPx(),
+                                    depthEffect = true
+                                )
+                            },
+                            highlight = { if (dark) null else fitGlassHighlight() },
+                            shadow = null,
+                            innerShadow = {
+                                InnerShadow(
+                                    radius = 8.dp,
+                                    offset = DpOffset(0.dp, 1.dp),
+                                    color = Color.White.copy(alpha = (if (dark) 0.16f else 0.5f) * fade)
+                                )
+                            },
+                            onDrawSurface = {
+                                drawRect(tint.copy(alpha = tint.alpha * fade))
+                            }
+                        )
+                        // 深色分组标题沿用全站统一的极浅内收高光环（不再用整圈高光描边）
+                        .then(if (dark) Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f) else Modifier)
                 } else {
                     Modifier
+                        .then(
+                            if (drawShadow) {
+                                Modifier.shadow(
+                                    elevation = elevation,
+                                    shape = shape,
+                                    clip = false,
+                                    ambientColor = Color.Black.copy(alpha = shadowAlpha),
+                                    spotColor = Color.Black.copy(alpha = shadowAlpha)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .background(Brush.verticalGradient(listOf(backgroundColorTop, backgroundColorBottom)), shape)
+                        .then(
+                            // 深色改用上下/圆角内收高光，去掉整圈 1dp 亮边；浅色保持原样
+                            if (dark) Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
+                            else Modifier.border(1.dp, borderColor, shape)
+                        )
                 }
             )
-            .background(Brush.verticalGradient(listOf(backgroundColorTop, backgroundColorBottom)), shape)
-            .border(1.dp, borderColor, shape)
             .clip(shape)
             .then(
                 if (onToggle != null) Modifier.clickable(role = Role.Button, onClick = onToggle)
@@ -829,10 +881,20 @@ private fun ActionLibraryCard(
         ActionLibrary.categoryIdsFor(action, actionCategories).filter { it in categoryLabels }
     }
     val shape = RoundedCornerShape(20.dp)
+    val density = LocalDensity.current
+    val cardCornerPx = with(density) { 20.dp.toPx() }
+    val cardColor = MaterialTheme.colorScheme.surface
+    val cardLayer = rememberGraphicsLayer()
+    var cardBounds by remember(action.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("action-library-action-${action.id}")
+            .onGloballyPositioned { cardBounds = it.boundsInRoot() }
+            .drawWithContent {
+                cardLayer.record { this@drawWithContent.drawContent() }
+                drawLayer(cardLayer)
+            }
             .fitActionCardSurface(shape)
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
@@ -857,12 +919,16 @@ private fun ActionLibraryCard(
                         }
                     }
                     MetaCapsule(text = mode.label)
-                    if (action.isUnilateral) MetaCapsule(text = "单侧")
+                    val recordCapsule = action.resolvedRecordMode().capsule
+                    if (recordCapsule.isNotEmpty()) MetaCapsule(text = recordCapsule)
                 }
             }
             LightGlassCapsuleButton(
                 text = "历史",
-                onClick = onHistoryClick,
+                onClick = {
+                    com.fitnote.app.ui.components.ContainerSourceRegistry.record("action-history/${action.id}", cardBounds, cardCornerPx, cardColor, cardLayer)
+                    onHistoryClick()
+                },
                 modifier = Modifier.testTag("action-history-${action.id}")
             )
         }
@@ -872,10 +938,20 @@ private fun ActionLibraryCard(
 @Composable
 private fun ArchivedActionLibraryCard(action: ActionEntity, onHistoryClick: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
+    val density = LocalDensity.current
+    val cardCornerPx = with(density) { 20.dp.toPx() }
+    val cardColor = MaterialTheme.colorScheme.surface
+    val cardLayer = rememberGraphicsLayer()
+    var cardBounds by remember(action.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("archived-action-${action.id}")
+            .onGloballyPositioned { cardBounds = it.boundsInRoot() }
+            .drawWithContent {
+                cardLayer.record { this@drawWithContent.drawContent() }
+                drawLayer(cardLayer)
+            }
             .fitActionCardSurface(shape)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -889,7 +965,10 @@ private fun ArchivedActionLibraryCard(action: ActionEntity, onHistoryClick: () -
             )
             LightGlassCapsuleButton(
                 text = "历史",
-                onClick = onHistoryClick,
+                onClick = {
+                    com.fitnote.app.ui.components.ContainerSourceRegistry.record("action-history/${action.id}", cardBounds, cardCornerPx, cardColor, cardLayer)
+                    onHistoryClick()
+                },
                 modifier = Modifier.testTag("archived-action-history-${action.id}")
             )
         }
@@ -902,36 +981,12 @@ private fun ArchivedActionLibraryCard(action: ActionEntity, onHistoryClick: () -
 }
 
 /**
- * 动作库卡片专用玻璃底：比通用 Panel 更白更实（浅色模式下与淡蓝页面背景拉开明显层次），
- * 阴影也略深一档，滚动时卡片与分组标题更容易一眼区分。深色模式保持原有的半透玻璃质感。
+ * 动作库卡片：扁平纯色卡（浅 #FFFFFF / 深 #1C1C1C），保留原来的柔和投影，去掉高亮描边与渐变。
+ * 动作卡贴在列表里随内容滚动，玻璃没有可采样的背景，扁平更干净。
  */
 @Composable
-private fun Modifier.fitActionCardSurface(shape: Shape): Modifier {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.5f
-    val opaque = LocalVisualEffects.current.useOpaqueFallback
-    val fill = when {
-        opaque -> Brush.verticalGradient(listOf(colors.surface.copy(alpha = 0.97f), colors.surface.copy(alpha = 0.97f)))
-        dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.065f)))
-        else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.88f)))
-    }
-    val rim = when {
-        opaque -> Brush.verticalGradient(listOf(colors.outlineVariant.copy(alpha = 0.6f), colors.outlineVariant.copy(alpha = 0.35f)))
-        dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.07f)))
-        else -> Brush.verticalGradient(listOf(Color.White, Color.White.copy(alpha = 0.55f)))
-    }
-    val shadowAlpha = if (dark) 0.42f else 0.14f
-    return this
-        .shadow(
-            elevation = if (opaque) 0.dp else 8.dp,
-            shape = shape,
-            clip = false,
-            ambientColor = Color.Black.copy(alpha = shadowAlpha),
-            spotColor = Color.Black.copy(alpha = shadowAlpha)
-        )
-        .background(fill, shape)
-        .border(1.dp, rim, shape)
-}
+private fun Modifier.fitActionCardSurface(shape: Shape): Modifier =
+    fitFlatCardSurface(shape = shape, shadowElevation = 8.dp, shadowAlpha = if (isDarkBackground()) 0.42f else 0.14f)
 
 /** 卡片元信息小胶囊：部位为可点主色浅底，动作模式 / 单侧为中性底纯展示。 */
 @Composable
@@ -961,36 +1016,18 @@ private fun MetaCapsule(
 }
 
 /**
- * 列表层内的轻量半透玻璃胶囊：沿用 Panel 的填充 / 描边 / 轻阴影家族，不做逐项 backdrop 采样，
- * 长列表滚动零额外开销。用于「历史」入口与归档开关。
+ * 列表层内的扁平小胶囊：纯色填充（浅 #FFFFFF / 深 #1C1C1C）+ 轻阴影，无渐变无高光边。
+ * 用于动作卡内的「历史」小胶囊与列表底部的归档开关。
  */
 @Composable
 private fun Modifier.fitLightGlassCapsule(shape: Shape): Modifier {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.5f
-    val opaque = LocalVisualEffects.current.useOpaqueFallback
-    val fill = when {
-        opaque -> colors.surface.copy(alpha = 0.95f)
-        dark -> Color.White.copy(alpha = 0.10f)
-        else -> Color.White.copy(alpha = 0.82f)
-    }
-    val rim = when {
-        opaque -> colors.outlineVariant.copy(alpha = 0.55f)
-        dark -> Color.White.copy(alpha = 0.22f)
-        else -> colors.primary.copy(alpha = 0.18f)
-    }
-    val shadowAlpha = if (dark) 0.26f else 0.08f
-    return this
-        .shadow(
-            elevation = if (opaque) 0.dp else 4.dp,
-            shape = shape,
-            clip = false,
-            ambientColor = Color.Black.copy(alpha = shadowAlpha),
-            spotColor = Color.Black.copy(alpha = shadowAlpha)
-        )
-        .background(fill, shape)
-        .border(1.dp, rim, shape)
+    val dark = isDarkBackground()
+    return fitFlatCardSurface(shape = shape, shadowElevation = 4.dp, shadowAlpha = if (dark) 0.26f else 0.08f)
 }
+
+@Composable
+private fun isDarkBackground(): Boolean =
+    MaterialTheme.colorScheme.background.luminance() < 0.5f
 
 @Composable
 private fun LightGlassCapsuleButton(
@@ -1038,7 +1075,7 @@ private fun ActionEditorSheetContent(
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var chosenCategories by remember(existing?.id) { mutableStateOf(initialCategories.toSet()) }
     var chosenSubcategories by remember(existing?.id) { mutableStateOf(initialSubcategories) }
-    var unilateral by remember(existing?.id) { mutableStateOf(existing?.isUnilateral ?: false) }
+    var recordMode by remember(existing?.id) { mutableStateOf(existing.resolvedRecordMode()) }
     var mode by remember(existing?.id) { mutableStateOf(existing?.bodyweightMode?.let { runCatching { BodyweightMode.valueOf(it) }.getOrNull() } ?: BodyweightMode.EXTERNAL) }
     val canSave = name.trim().isNotEmpty() && chosenCategories.isNotEmpty()
     Column(
@@ -1121,9 +1158,21 @@ private fun ActionEditorSheetContent(
                 )
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(unilateral, { unilateral = it })
-            Text("单侧动作（容量按两侧计算）")
+        Text("记录方式", fontWeight = FontWeight.SemiBold)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ActionRecordMode.entries.forEach { m ->
+                LiquidGlassFilterChip(
+                    selected = m == recordMode,
+                    onClick = { recordMode = m },
+                    label = m.label,
+                    role = Role.RadioButton,
+                    modifier = Modifier.weight(1f).testTag("editor-record-mode-${m.key}")
+                )
+            }
         }
         if (existing?.archived == true) Text("归档动作不能重新启用。")
         if (existing != null && existing.deletedAt == null) {
@@ -1146,7 +1195,7 @@ private fun ActionEditorSheetContent(
                     }.joinToString("|")
                     vm.addOrUpdateAction(
                         existing?.id, name, categoryValue, subcategoryValue,
-                        unilateral, mode, existing?.createdAt ?: System.currentTimeMillis()
+                        recordMode, mode, existing?.createdAt ?: System.currentTimeMillis()
                     )
                     onDismiss()
                 },

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,22 +27,36 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.account.SessionState
+import com.fitnote.app.ui.components.CompactPullRefreshIndicator
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.fitLiquidGlassSurface
+import com.fitnote.app.ui.components.fitFlatCardSurface
+import com.fitnote.app.ui.components.flatCardColor
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import androidx.compose.ui.draw.clip
 
@@ -92,7 +107,7 @@ fun NotificationInboxScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            LiquidGlassButton(text = "返回", onClick = onBack, compact = true)
+            GlassBackButton(onClick = onBack, modifier = Modifier.testTag("inbox-back"))
             Column(Modifier.weight(1f)) {
                 Text("站内通知", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
@@ -101,13 +116,6 @@ fun NotificationInboxScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            LiquidGlassButton(
-                text = if (state.loading || state.refreshing) "刷新中" else "刷新",
-                onClick = onRefresh,
-                enabled = !state.loading && !state.refreshing,
-                compact = true,
-                modifier = Modifier.testTag("notification-refresh")
-            )
         }
         when (session) {
             SessionState.Restoring -> {
@@ -185,13 +193,9 @@ private fun SignedOutInbox(onLogin: () -> Unit) {
             .fillMaxWidth()
             .padding(16.dp)
             .testTag("notification-login-guide")
-            .fitLiquidGlassSurface(
+            .fitFlatCardSurface(
                 shape = shape,
-                blurRadius = 6.dp,
-                refractionHeight = 20.dp,
-                refractionAmount = 34.dp,
-                shadowRadius = 14.dp,
-                shadowOffsetY = 4.dp
+                shadowElevation = 14.dp
             )
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -220,13 +224,23 @@ private fun SignedInInbox(
     onLogin: () -> Unit
 ) {
     val listOverscrollEffect = rememberSpringVerticalOverscrollEffect()
-    if (state.loading || state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+    // 下拉触发的刷新在空列表时走的是 loading 而不是 refreshing，要等回到非加载态才结束转圈
+    var pulledRefresh by remember { mutableStateOf(false) }
+    val pullRefreshing = state.refreshing || (pulledRefresh && state.loading)
+    LaunchedEffect(pulledRefresh, state.loading, state.refreshing) {
+        if (pulledRefresh && !state.loading && !state.refreshing) pulledRefresh = false
+    }
+    val triggerRefresh: () -> Unit = {
+        pulledRefresh = true
+        onRefresh()
+    }
+    if (state.loading && !pullRefreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (state.stale) {
         MessagePanel(
             title = "当前显示上次成功加载的内容，并非实时状态",
             detail = state.listError ?: "网络或服务暂不可用",
             action = "重试刷新",
-            onAction = onRefresh,
+            onAction = triggerRefresh,
             tag = "notification-stale"
         )
     } else if (state.listError != null) {
@@ -234,7 +248,7 @@ private fun SignedInInbox(
             title = if (state.needsLogin) "登录状态已失效" else "通知读取失败",
             detail = state.listError,
             action = if (state.needsLogin) "去登录" else "重试",
-            onAction = if (state.needsLogin) onLogin else onRefresh,
+            onAction = if (state.needsLogin) onLogin else triggerRefresh,
             tag = if (state.needsLogin) "notification-needs-login" else "notification-load-error"
         )
     }
@@ -242,13 +256,7 @@ private fun SignedInInbox(
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
                 .testTag("notification-action-error")
-                .fitLiquidGlassSurface(
-                    shape = RoundedCornerShape(18.dp),
-                    blurRadius = 4.dp,
-                    refractionHeight = 16.dp,
-                    refractionAmount = 26.dp,
-                    surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                )
+                .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(18.dp))
                 .padding(12.dp)
         ) {
             Text(
@@ -277,51 +285,113 @@ private fun SignedInInbox(
             modifier = Modifier.testTag("notification-read-all")
         )
     }
-    if (state.items.isEmpty() && !state.loading && state.listError == null) {
-        Text(
-            "暂无通知。模板/计划审核与下架结果、反馈回复和备份下载动态会显示在这里。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(20.dp).testTag("notification-empty")
-        )
-        return
+    // 下拉刷新沿用 FitNote 自己的紧凑提示条（与模板广场 / 计划广场同一套：PullToRefreshBox + CompactPullRefreshIndicator）
+    val pullState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    val bounceFillKey = "notification-bounce-fill"
+    val spacingPx = with(LocalDensity.current) { 10.dp.roundToPx() }
+    // 内容不满一屏（含空列表）时末尾补一段占位，让列表至少比视口高 1px，短列表和空态也能向下拖出刷新
+    val bounceFill by remember(listState, spacingPx) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) return@derivedStateOf 0
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo
+            if (visible.isEmpty()) return@derivedStateOf 0
+            val first = visible[0]
+            if (first.index != 0) return@derivedStateOf 0
+            val total = info.totalItemsCount
+            val last = visible[visible.lastIndex]
+            if (last.index < total - 2) return@derivedStateOf 0
+            val lastReal = if (last.key != bounceFillKey) {
+                last
+            } else if (visible.size >= 2) {
+                visible[visible.size - 2]
+            } else {
+                return@derivedStateOf 0
+            }
+            if (lastReal.index < total - 2) return@derivedStateOf 0
+            val realEnd = lastReal.offset + lastReal.size - first.offset
+            val room = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+            (room - realEnd - spacingPx + 1).coerceAtLeast(0)
+        }
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("notification-list"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        overscrollEffect = listOverscrollEffect
-    ) {
-        items(state.items, key = { it.id }) { item ->
-            NotificationCard(
-                item = item,
-                busy = state.busyItemId == item.id,
-                enabled = state.busyItemId == null && !state.markingAll,
-                onOpen = { onOpen(item) }
+    val showEmpty = state.items.isEmpty() && !state.loading && state.listError == null
+    PullToRefreshBox(
+        isRefreshing = pullRefreshing,
+        onRefresh = triggerRefresh,
+        state = pullState,
+        indicator = {
+            CompactPullRefreshIndicator(
+                state = pullState,
+                isRefreshing = pullRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
             )
-        }
-        if (state.loadingMore) {
-            item("loading-more") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        }
-        if (state.hasMore) {
-            item("more") {
-                LiquidGlassButton(
-                    text = if (state.loadingMore) "加载中…" else "加载更多",
-                    onClick = onLoadMore,
-                    enabled = !state.loadingMore && state.busyItemId == null,
-                    modifier = Modifier.fillMaxWidth().testTag("notification-load-more")
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val f = if (pullRefreshing) 1f else pullState.distanceFraction.coerceIn(0f, 1f)
+                    translationY = f * 54.dp.toPx()
+                }
+                .testTag("notification-list"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            overscrollEffect = listOverscrollEffect
+        ) {
+            if (showEmpty) {
+                item("empty") {
+                    Text(
+                        "暂无通知。模板/计划审核与下架结果、反馈回复和备份下载动态会显示在这里。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(20.dp).testTag("notification-empty")
+                    )
+                }
+            } else {
+                items(state.items, key = { it.id }) { item ->
+                    NotificationCard(
+                        item = item,
+                        busy = state.busyItemId == item.id,
+                        enabled = state.busyItemId == null && !state.markingAll,
+                        onOpen = { onOpen(item) }
+                    )
+                }
+            }
+            if (state.loadingMore) {
+                item("loading-more") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
+            if (state.hasMore) {
+                item("more") {
+                    LiquidGlassButton(
+                        text = if (state.loadingMore) "加载中…" else "加载更多",
+                        onClick = onLoadMore,
+                        enabled = !state.loadingMore && state.busyItemId == null,
+                        modifier = Modifier.fillMaxWidth().testTag("notification-load-more")
+                    )
+                }
+            } else if (state.items.isNotEmpty()) {
+                item("end") {
+                    Text(
+                        "已显示全部 ${state.items.size} 条通知",
+                        Modifier.fillMaxWidth().padding(8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+            item("space") { Spacer(Modifier.height(20.dp)) }
+            item(key = bounceFillKey) {
+                Spacer(
+                    Modifier.fillMaxWidth().layout { m, c ->
+                        val p = m.measure(c.copy(minHeight = 0, maxHeight = bounceFill.coerceAtLeast(0)))
+                        layout(p.width, bounceFill) { p.place(0, 0) }
+                    }
                 )
             }
-        } else if (state.items.isNotEmpty()) {
-            item("end") {
-                Text(
-                    "已显示全部 ${state.items.size} 条通知",
-                    Modifier.fillMaxWidth().padding(8.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
         }
-        item("space") { Spacer(Modifier.height(20.dp)) }
     }
 }
 
@@ -334,19 +404,15 @@ private fun NotificationCard(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(24.dp)
+    val cardColor = if (item.isRead) flatCardColor() else lerp(flatCardColor(), accent, 0.12f)
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("notification-item-${item.id}")
-            .fitLiquidGlassSurface(
+            .fitFlatCardSurface(
                 shape = shape,
-                blurRadius = 6.dp,
-                refractionHeight = 20.dp,
-                refractionAmount = 34.dp,
-                depthEffect = true,
-                shadowRadius = 14.dp,
-                shadowOffsetY = 4.dp,
-                surfaceColor = if (item.isRead) null else accent.copy(alpha = 0.14f)
+                color = cardColor,
+                shadowElevation = 14.dp
             )
             .clip(shape)
             .clickable(enabled = enabled && !busy, onClick = onOpen)
@@ -398,13 +464,7 @@ private fun MessagePanel(
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .testTag(tag)
-            .fitLiquidGlassSurface(
-                shape = RoundedCornerShape(18.dp),
-                blurRadius = 4.dp,
-                refractionHeight = 16.dp,
-                refractionAmount = 26.dp,
-                surfaceColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-            )
+            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {

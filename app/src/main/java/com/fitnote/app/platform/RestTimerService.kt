@@ -4,10 +4,12 @@ import android.app.*
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -36,8 +38,11 @@ object TimerScheduler {
     const val EXTRA_END = "end"
     const val EXTRA_DURATION = "duration"
     const val EXTRA_LABEL = "label"
-    const val CHANNEL_RUNNING = "rest_timer_running"
+    // Android 16/17 上 IMPORTANCE_LOW 的静默通知只会进通知栏的“静默”分区，状态栏不再显示图标；
+    // 渠道等级创建后不能改，所以升到新的 v2 渠道：IMPORTANCE_DEFAULT + 渠道静音，状态栏图标可见且不响铃。
+    const val CHANNEL_RUNNING = "rest_timer_running_v2"
     const val CHANNEL_DONE = "rest_timer_done_v2"
+    private const val LEGACY_CHANNEL_RUNNING = "rest_timer_running"
     private const val LEGACY_CHANNEL_DONE = "rest_timer_done"
     const val RUNNING_NOTIFICATION_ID = 4102
     const val DONE_NOTIFICATION_ID = 4103
@@ -45,8 +50,11 @@ object TimerScheduler {
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_RUNNING, "休息计时", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "显示正在进行的组间休息"
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_RUNNING) }
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_RUNNING, "休息计时", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "在状态栏显示正在进行的组间休息（倒计时静音）"
+            setSound(null, null)
+            enableVibration(false)
             setShowBadge(false)
         })
         // 旧渠道自带系统通知铃声（走通知音量，戴耳机听歌时很小）；渠道声音创建后不能修改，
@@ -58,6 +66,17 @@ object TimerScheduler {
             enableVibration(false)
             setShowBadge(true)
         })
+    }
+
+    /**
+     * 状态栏倒计时通知是否可见：应用通知总开关（Android 13+ 的 POST_NOTIFICATIONS）关闭
+     * 或“休息计时”渠道被用户关掉时，前台服务仍在跑，但系统不会把通知放进状态栏。
+     */
+    fun notificationsVisible(context: Context): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        if (!manager.areNotificationsEnabled()) return false
+        val channel = manager.getNotificationChannel(CHANNEL_RUNNING) ?: return true
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     /** 点击状态栏计时通知：进入这次休息所属训练日的训练页并自动展开倒计时弹窗（与悬浮窗点按同一套逻辑）。 */
@@ -145,6 +164,8 @@ class RestTimerService : Service() {
     private var foregroundJob: Job? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    // 到点后不立刻停服务：多留几秒让提示音/震动播完，避免进程提前降级为后台导致震动被系统忽略。
+    private val autoStopRunnable = Runnable { stopSelf() }
     private val ringRunnable = Runnable {
         if (endAt > 0 && endAt <= System.currentTimeMillis() + 60) {
             sendBroadcast(
@@ -171,6 +192,7 @@ class RestTimerService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ringRunnable)
+        handler.removeCallbacks(autoStopRunnable)
         foregroundJob?.cancel()
         scope?.cancel()
         scope = null
@@ -234,6 +256,9 @@ class RestTimerService : Service() {
         // 3) 服务内 Handler 作为第二路触发源（与闹钟在 RingGuard 内去重）。
         handler.removeCallbacks(ringRunnable)
         handler.postDelayed(ringRunnable, (endAt - now).coerceAtLeast(0L))
+        // 4) 到点后再保留 ALERT_HOLD_MS 的前台服务时间，等提示音/震动播完再退出。
+        handler.removeCallbacks(autoStopRunnable)
+        handler.postDelayed(autoStopRunnable, (endAt - now).coerceAtLeast(0L) + ALERT_HOLD_MS)
         syncOverlay()
         return START_NOT_STICKY
     }
@@ -276,19 +301,34 @@ class RestTimerService : Service() {
             .setWhen(endAt).setUsesChronometer(true).setChronometerCountDown(true)
             .addAction(0, "停止", stop).setCategory(NotificationCompat.CATEGORY_STOPWATCH).build()
     }
+
+    companion object {
+        /** 到点后前台服务继续保留的时长：覆盖提示音（最长 1.7s）与震动的播放窗口。 */
+        private const val ALERT_HOLD_MS = 4_000L
+    }
 }
 
 /** 播放休息结束提醒：按媒体音量叠加提示音（不暂停音乐）+ 震动；选择“仅震动”时只震动。 */
 fun playRestFinishedAlert(context: Context, sound: TimerSound = TimerSound.CHIME) {
     runCatching { RestAlertSoundPlayer.play(context.applicationContext, sound) }
     try {
-        val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(VibratorManager::class.java).defaultVibrator
         } else {
             @Suppress("DEPRECATION")
             context.getSystemService(Vibrator::class.java)
         }
-        vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 350, 120, 350), -1))
+        // 锁屏/后台时进程不在前台，系统会丢弃 usage 为 UNKNOWN 的震动
+        // （logcat: VibratorManagerService: Ignoring incoming vibration as process ... is background）。
+        // 系统只对 alarm / ringtone / notification 放行后台震动，这里按闹钟用途声明，息屏也震得出来。
+        val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
+        val effect = VibrationEffect.createWaveform(longArrayOf(0, 350, 120, 350), -1)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            vibrator?.vibrate(effect, attrs)
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator?.vibrate(effect, android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build())
+        }
     } catch (_: Exception) {
     }
 }
@@ -373,7 +413,8 @@ class RestTimerReceiver : BroadcastReceiver() {
         }
         // 悬浮窗原地切到“休息结束”，停留 8 秒后自动收起。
         FloatingTimerOverlay.markFinished(context)
-        context.stopService(Intent(context, RestTimerService::class.java))
+        // 这里不再立刻 stopService：服务会在 endAt + ALERT_HOLD_MS 自行退出（见 RestTimerService.autoStopRunnable），
+        // 保证响铃/震动期间进程仍处于前台服务状态。
     }
 
     private fun updateTimer(
