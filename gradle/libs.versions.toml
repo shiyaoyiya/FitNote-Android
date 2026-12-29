@@ -19,6 +19,7 @@ gson = "2.13.2"
 baselineProfile = "1.5.0"
 profileInstaller = "1.4.1"
 uiautomator = "2.4.0"
+mochi = "0.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -40,6 +41,8 @@ androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-te
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 kyant-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "backdrop" }
 kyant-shapes = { group = "io.github.kyant0", name = "shapes", version.ref = "shapes" }
+mochi-compose = { group = "io.github.feice11", name = "mochi-compose", version.ref = "mochi" }
+mochi-material3 = { group = "io.github.feice11", name = "mochi-material3", version.ref = "mochi" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }

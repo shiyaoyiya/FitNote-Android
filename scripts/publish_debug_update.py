@@ -3,7 +3,8 @@
 做四件事：
   1. 运行 :app:assembleDebug（可 --skip-build 跳过）
   2. 把 APK 上传到服务器 /opt/fitnote/update/fitnote-debug-<versionName>.apk
-  3. 用实际 versionCode / versionName / sizeBytes / sha256 生成 update.json 并上传
+  3. 用实际 versionCode / versionName / sizeBytes / sha256 生成调试清单 update-debug.json 并上传
+     （调试包只读 update-debug.json，正式版只读 update.json，本脚本永远不碰 update.json）
   4. 从公网回读清单与 APK 校验，并在真机 46edb721 在线时 adb install -r；
      安装成功后自动执行 ART 全量 AOT 编译（speed），否则侧载新包会退回 verify，全程解释/JIT 执行
 
@@ -49,6 +50,9 @@ DEBUG_PKG = "com.fitnote.app.debug"
 PERF_PKG = "com.fitnote.app.perf"
 PUBLIC_BASE = "http://47.106.64.79:814/fitnote"
 REMOTE_DIR = "/opt/fitnote/update"
+# 调试包专用清单：正式版清单是 update.json，只给正式发布用，这里绝不覆盖它
+REMOTE_MANIFEST = REMOTE_DIR + "/update-debug.json"
+PUBLIC_MANIFEST_URL = PUBLIC_BASE + "/update-debug.json"
 DEFAULT_NOTES = "调试包在线更新：1. 悬浮窗玻璃更通透，基础样式间距减半 2. debug 包支持检查更新（同版本可更新） 3. 下载后校验 sha256 与包名"
 
 
@@ -298,8 +302,8 @@ def main():
 
     # 清单走 base64 写入，避免引号/中文转义问题
     m64 = base64.b64encode(mjson.encode("utf-8")).decode("ascii")
-    st, o, e = ssh_run(cred, "echo '%s' | base64 -d > %s/update.json && chmod 644 %s/update.json && sha256sum %s/%s && stat -c '%%s' %s/%s" % (
-        m64, REMOTE_DIR, REMOTE_DIR, REMOTE_DIR, fname, REMOTE_DIR, fname))
+    st, o, e = ssh_run(cred, "echo '%s' | base64 -d > %s && chmod 644 %s && sha256sum %s/%s && stat -c '%%s' %s/%s" % (
+        m64, REMOTE_MANIFEST, REMOTE_MANIFEST, REMOTE_DIR, fname, REMOTE_DIR, fname))
     if st != 0:
         sys.exit("写清单失败: %s" % e)
     lines = [l.strip() for l in o.strip().splitlines() if l.strip()]
@@ -313,7 +317,7 @@ def main():
     ok = False
     for _ in range(5):
         try:
-            s, h, body = http_get("%s/update.json?t=%d" % (PUBLIC_BASE, int(time.time())))
+            s, h, body = http_get("%s?t=%d" % (PUBLIC_MANIFEST_URL, int(time.time())))
             got = json.loads(body.decode("utf-8"))
             if s == 200 and got.get("sha256") == sha and "json" in (h.get("Content-Type") or ""):
                 ok = True
@@ -322,15 +326,16 @@ def main():
             last = ex
         time.sleep(1.5)
     if not ok:
-        sys.exit("公网回读 update.json 未通过校验")
+        sys.exit("公网回读 %s 未通过校验" % PUBLIC_MANIFEST_URL)
     s, h, _ = http_get("%s?t=%d" % (apk_url, int(time.time())), timeout=30)
-    print("== 公网校验通过: update.json 200 application/json; APK HTTP %s, Content-Length=%s, Cache-Control=%s" % (
+    print("== 公网校验通过: update-debug.json 200 application/json; APK HTTP %s, Content-Length=%s, Cache-Control=%s" % (
         s, h.get("Content-Length"), h.get("Cache-Control")))
 
     if not args.no_adb:
         adb_install(APK)
 
-    print("== 完成：真机打开「更多 → 检查更新」即可看到 v%s" % version_name)
+    print("== 完成：调试清单已写到 %s（正式版清单 update.json 未改动）；真机调试包打开「更多 → 检查更新」即可看到 v%s" % (
+        PUBLIC_MANIFEST_URL, version_name))
 
 
 if __name__ == "__main__":

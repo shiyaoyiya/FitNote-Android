@@ -3,8 +3,11 @@
 FitNote 正式版启动时会静默请求一份写死在客户端里的静态清单：
 
 ```
-http://47.106.64.79:814/fitnote/update.json
+http://47.106.64.79:814/fitnote/update.json        （正式版专用）
+http://47.106.64.79:814/fitnote/update-debug.json  （调试包 com.fitnote.app.debug 专用）
 ```
+
+两份清单完全分开：正式包（包名 `com.fitnote.app`）只读 `update.json`，调试包只读 `update-debug.json`。发布调试包永远不会改到 `update.json`，正式版用户也就不会看到调试版本。
 
 这份地址**不跟随**「账号与连接」里可改的服务器，只认你的官方服务器。
 
@@ -20,7 +23,7 @@ http://47.106.64.79:814/fitnote/update.json
 | 后台点通知 | 已授权 → 直接进系统安装页；未授权 → 跳到本应用的「安装未知应用」授权页，回 App 后已下载弹窗里再点「立即安装」 |
 | 下载中再点「检查更新」 | 弹窗显示当前进度 + 「取消下载」 |
 | 下载失败 | 删除 `.part` 残留，通知「下载失败 · 点击重试」，点通知回到 App 的弹窗显示失败原因 + 「重试」 |
-| 调试包（`.debug` 后缀） | 每次进入前台同样自动静默检查，但自动弹窗和正式包一样严格要求清单 `versionCode` 大于当前已安装版本；只有手动点「检查更新」时才沿用 `versionCode ≥ 当前版本` 就算可更新的自测规则（见第 5 节）。下载完成后会校验 APK 包名必须为 `com.fitnote.app.debug`，不会误装正式包 |
+| 调试包（`.debug` 后缀） | 只读专用清单 `update-debug.json`（不读正式版 `update.json`）。每次进入前台同样自动静默检查，但自动弹窗和正式包一样严格要求清单 `versionCode` 大于当前已安装版本；只有手动点「检查更新」时才沿用 `versionCode ≥ 当前版本` 就算可更新的自测规则（见第 5 节）。下载完成后会校验 APK 包名必须为 `com.fitnote.app.debug`，不会误装正式包 |
 
 ## 2. 每次发版要做的事
 
@@ -91,7 +94,7 @@ http://47.106.64.79:814/fitnote/update.json
    (Get-FileHash $apk -Algorithm SHA256).Hash.ToLower()
    (Get-Item $apk).Length
    ```
-3. **覆盖 `update.json`**（`apkUrl` 指向刚上传的 `.debug` 包）：
+3. **写入调试清单 `update-debug.json`**（不是正式版的 `update.json`；`apkUrl` 指向刚上传的 `.debug` 包）：
    ```json
    {
      "versionCode": 3,
@@ -106,7 +109,7 @@ http://47.106.64.79:814/fitnote/update.json
    ```
 4. **手机上验证**：更多弹窗 → 底部「检查更新」→ 出现“发现新版本”（带一行“调试包测试模式”的提示）→「立即更新」弹窗收起、通知栏出现下载进度（可取消）→ 完成后自动弹系统安装页（未授权时会引导去开“安装未知应用”，或通知栏「下载完成 · 点击安装」）→ 确认覆盖安装。
 5. **会拦住的情况**：`apkUrl` 指向正式包（`com.fitnote.app`）时，下载并校验 sha256 后会提示“安装包包名不匹配：下载到的是 com.fitnote.app…”，不会把正式包装上去。所以要测完整安装，务必传 `.debug` 包。
-6. **测完记得把 `update.json` 改回正式版清单并删掉测试用的调试包**，否则正式版用户检查更新会看到调试包版本号，然后被包名校验拦下报失败。
+6. **手动操作时注意**：这份清单只给调试包读，正式版清单 `update.json` 保持正式版内容不动即可，不需要再改回。
 
 ## 6. 一键发布调试包（改完代码后默认这么做）
 
@@ -120,8 +123,8 @@ http://47.106.64.79:814/fitnote/update.json
 
 1. `gradlew :app:assembleDebug` 重新打 debug 包
 2. 把 `app-debug.apk` 上传到服务器 `/opt/fitnote/update/fitnote-debug-<versionName>.apk`
-3. 用 APK 实际的 `versionCode / versionName / sizeBytes / sha256` 生成 `update.json` 并上传到 `/opt/fitnote/update/update.json`
-4. 在服务器 `sha256sum` 核对一致，再从公网回读 `http://47.106.64.79:814/fitnote/update.json` 和 APK 验证 200 与校验值
+3. 用 APK 实际的 `versionCode / versionName / sizeBytes / sha256` 生成 `update-debug.json` 并上传到 `/opt/fitnote/update/update-debug.json`（**不会碰正式版 `update.json`**）
+4. 在服务器 `sha256sum` 核对一致，再从公网回读 `http://47.106.64.79:814/fitnote/update-debug.json` 和 APK 验证 200 与校验值
 5. 真机 `46edb721` 连着就顺手 `adb install -r`；没连着会跳过并提示
 6. 安装成功后自动执行 `cmd package compile -m speed -f com.fitnote.app.debug` 做全量 AOT，并用 `pm art dump` 回读确认 `status=speed`（侧载新包默认是 `verify`，不编译会全走解释/JIT）
 
@@ -140,7 +143,7 @@ http://47.106.64.79:814/fitnote/update.json
 
 也可以用环境变量 `FITNOTE_SSH_PW`（密码）或 `FITNOTE_SSH_KEY`（私钥路径，可加 `FITNOTE_SSH_KEY_PW` 传私钥口令）临时覆盖。脚本只认这份 FitNote 凭据文件，缺失时会直接报错退出，不会回退到其他项目的凭据。
 
-注意：debug 包与正式包共用同一份 `update.json`。发正式版前必须用正式 release APK 覆盖 `update.json`，否则正式版用户会拉到 `.debug` 包（下载后会被包名校验拦下，报“安装包包名不匹配”）。
+注意：debug 包与正式包已经分通道（`update-debug.json` / `update.json`），跑 `publish_debug_update.py` 不会再影响正式版的更新提示。正式版发版仍然只改 `update.json`。
 
 ### 性能对照包（`--perf`）
 
