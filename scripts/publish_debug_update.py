@@ -26,6 +26,7 @@ D:\\FitNote\\.deploy_credentials.json（已被 .gitignore 忽略，不入库）�
 """
 import argparse
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -53,7 +54,9 @@ REMOTE_DIR = "/opt/fitnote/update"
 # 调试包专用清单：正式版清单是 update.json，只给正式发布用，这里绝不覆盖它
 REMOTE_MANIFEST = REMOTE_DIR + "/update-debug.json"
 PUBLIC_MANIFEST_URL = PUBLIC_BASE + "/update-debug.json"
-DEFAULT_NOTES = "调试包在线更新：1. 悬浮窗玻璃更通透，基础样式间距减半 2. debug 包支持检查更新（同版本可更新） 3. 下载后校验 sha256 与包名"
+DEFAULT_NOTES = ""  # 未传 --notes 时取最新 git 提交标题，不再使用写死的旧文案
+LEDGER_JSONL = os.path.join(REPO, "docs", "update", "debug-history.jsonl")
+CHANGELOG_MD = os.path.join(REPO, "docs", "update", "CHANGELOG-debug.md")
 
 
 def load_cred():
@@ -241,17 +244,88 @@ def adb_aot_compile(pkg=DEBUG_PKG):
         print("  警告：AOT 后 ART 状态为 %s（预期 speed），部分代码可能仍走解释/JIT" % status)
 
 
+def _git(*args):
+    r = subprocess.run(["git"] + list(args), cwd=REPO, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+
+
+def git_release_state():
+    """返回发布时对应的 git 提交（工作区有未提交改动时加 -dirty）。"""
+    code, head, _ = _git("rev-parse", "--short", "HEAD")
+    commit = head if code == 0 else ""
+    code2, status, _ = _git("status", "--porcelain")
+    if code == 0 and code2 == 0 and status:
+        commit = (commit + "-dirty") if commit else "dirty"
+    return commit
+
+
+def default_notes_from_git():
+    code, subject, _ = _git("log", "-1", "--format=%s")
+    return subject if code == 0 and subject else ""
+
+
+def record_history(version_code, version_name, size, sha, notes, commit):
+    """把本次调试包发布追加到更新账本（jsonl + 可读 md），只增不改。"""
+    now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S +08:00")
+    rec = {
+        "versionCode": version_code,
+        "versionName": version_name,
+        "publishedAt": now,
+        "sizeBytes": size,
+        "sha256": sha,
+        "notes": notes,
+        "source": "publish-script",
+        "gitCommit": commit,
+    }
+    os.makedirs(os.path.dirname(LEDGER_JSONL), exist_ok=True)
+    with open(LEDGER_JSONL, "a", encoding="utf-8", newline="\n") as fp:
+        fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    if not os.path.exists(CHANGELOG_MD):
+        with open(CHANGELOG_MD, "w", encoding="utf-8", newline="\n") as fp:
+            fp.write("# FitNote 调试包更新记录\n\n"
+                     "由 `scripts/publish_debug_update.py` 自动追加。\n\n"
+                     "| 版本 | versionCode | 发布时间（+08:00） | 大小 | 更新说明 |\n"
+                     "| --- | --- | --- | --- | --- |\n")
+    cell = (notes or "（未记录）").replace("|", "\\|").replace("\r\n", " / ").replace("\n", " / ")
+    row = "| %s | %s | %s | %.1f MB | %s |\n" % (
+        version_name, version_code, now[:16], size / 1024 / 1024, cell)
+    with open(CHANGELOG_MD, "a", encoding="utf-8", newline="\n") as fp:
+        fp.write(row)
+    print("== 已写入更新账本: %s 与 %s" % (os.path.relpath(LEDGER_JSONL, REPO), os.path.relpath(CHANGELOG_MD, REPO)))
+
+
+def tag_release(version_name, commit):
+    tag = "debug-%s" % version_name
+    code, _, _ = _git("rev-parse", "-q", "--verify", "refs/tags/" + tag)
+    if code == 0:
+        print("== 标签 %s 已存在，跳过创建" % tag)
+        return
+    code, _, err = _git("tag", tag)
+    if code == 0:
+        print("== 已创建标签 %s（指向 %s，推送用 git push origin %s）" % (tag, commit, tag))
+    else:
+        print("== 警告：创建标签 %s 失败: %s" % (tag, err))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--no-adb", action="store_true")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--min-version-code", type=int, default=1)
-    ap.add_argument("--notes", default=DEFAULT_NOTES)
+    ap.add_argument("--notes", default=DEFAULT_NOTES,
+                    help="更新说明；不传则取当前最新 git 提交标题并写入更新账本")
     ap.add_argument("--bump", action="store_true", help="发布前自动递增 versionCode 与 versionName 末段")
     ap.add_argument("--perf", action="store_true",
                     help="只构建 perf 性能包（R8+release Compose，包名 com.fitnote.app.perf）并装真机测帧，不上传更新")
     args = ap.parse_args()
+
+    if not args.notes:
+        args.notes = default_notes_from_git()
+        if not args.notes:
+            sys.exit("缺少 --notes，且无法从 git 读取最新提交标题作为更新说明")
+        print("== 未传 --notes，使用最新 git 提交标题: %s" % args.notes)
 
     if args.perf:
         if args.bump:
@@ -330,6 +404,10 @@ def main():
     s, h, _ = http_get("%s?t=%d" % (apk_url, int(time.time())), timeout=30)
     print("== 公网校验通过: update-debug.json 200 application/json; APK HTTP %s, Content-Length=%s, Cache-Control=%s" % (
         s, h.get("Content-Length"), h.get("Cache-Control")))
+
+    commit = git_release_state()
+    record_history(version_code, version_name, size, sha, args.notes, commit)
+    tag_release(version_name, commit or "HEAD")
 
     if not args.no_adb:
         adb_install(APK)
