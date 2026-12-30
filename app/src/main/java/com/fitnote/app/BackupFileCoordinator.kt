@@ -198,7 +198,8 @@ internal class BackupFileCoordinator(
                     )
                     val missing = firstPage.filter { it.documentUri !in cachedUris }
                     val inspected = if (missing.isEmpty()) emptyList() else coroutineScope {
-                        val gate = Semaphore(4)
+                        // 逐份校验：每份备份解析瞬时内存占用不小，串行避免多份同时展开把堆顶满触发阻塞主线程的 GC 长停顿。
+                            val gate = Semaphore(1)
                         missing.map { document ->
                             async(Dispatchers.IO) {
                                 gate.withPermit {
@@ -277,7 +278,8 @@ internal class BackupFileCoordinator(
                     val cachedUris = cached.mapTo(mutableSetOf()) { it.documentUri }
                     val missing = nextPage.filter { it.documentUri !in cachedUris }
                     val inspected = if (missing.isEmpty()) emptyList() else coroutineScope {
-                        val gate = Semaphore(4)
+                        // 逐份校验：每份备份解析瞬时内存占用不小，串行避免多份同时展开把堆顶满触发阻塞主线程的 GC 长停顿。
+                            val gate = Semaphore(1)
                         missing.map { document ->
                             async(Dispatchers.IO) {
                                 gate.withPermit {

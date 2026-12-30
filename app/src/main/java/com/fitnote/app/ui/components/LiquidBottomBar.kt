@@ -527,9 +527,7 @@ private fun BottomBarGlass(
             )
             .then(
                 when {
-                    previewLight && rimHighlight -> Modifier.fitGlassEdgeHighlight(
-                        Capsule(), alpha = 0.95f, light = true, lightShadowAlpha = 0.15f
-                    )
+                    previewLight && rimHighlight -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.8f, light = true)
                     !isLightTheme && rimHighlight -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.30f)
                     else -> Modifier
                 }

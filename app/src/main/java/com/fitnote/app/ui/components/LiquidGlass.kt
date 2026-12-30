@@ -3,6 +3,8 @@ package com.fitnote.app.ui.components
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -60,8 +62,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -70,7 +75,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.BlendMode
@@ -281,9 +289,7 @@ fun LiquidGlassButton(
                 // 深色按钮：上下极浅内收高光；弹窗里的按钮不加高光
                 when {
                     dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.26f)
-                    previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(
-                        Capsule(), alpha = 0.95f, light = true, lightShadowAlpha = 0.15f
-                    )
+                    previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.8f, light = true)
                     else -> Modifier
                 }
             )
@@ -441,9 +447,7 @@ fun LiquidGlassIconButton(
                     // 深色圆形按钮：沿圆内壁两段弧的极浅高光；弹窗里的按钮不加高光
                     when {
                         dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true)
-                        previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(
-                            CircleShape, alpha = 0.95f, circular = true, light = true, lightShadowAlpha = 0.15f
-                        )
+                        previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.8f, circular = true, light = true)
                         else -> Modifier
                     }
                 )
@@ -562,10 +566,7 @@ fun LiquidGlassFilterChip(
             // 深色只保留极弱的整体内光，避免整圈发亮；边缘高光交给外层 fitGlassEdgeHighlight
             innerLight = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f,
             shadowEnabled = !onGlass,
-            layer = {
-                scaleX = scale
-                scaleY = scale
-            },
+            // 缩放统一放到 Box 外层的 graphicsLayer（连同高光一起缩放），避免选中 1.04x / 按压时高光留在原位错位
             onSurface = {
                 if (selection < 0.999f) {
                     drawRect(restSurface.copy(alpha = restSurface.alpha * (1f - selection)))
@@ -580,10 +581,6 @@ fun LiquidGlassFilterChip(
         )
     } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
         Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .fitStaticGlassSurface(
                 shape = GlassShape,
                 dark = dark,
@@ -595,10 +592,6 @@ fun LiquidGlassFilterChip(
             )
     } else {
         Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .background(
                 if (selected) accent else MaterialTheme.colorScheme.surfaceVariant,
                 GlassShape
@@ -619,14 +612,17 @@ fun LiquidGlassFilterChip(
                     onClick()
                 }
             )
+            // 芯片本体、液态玻璃、内收高光共用同一个缩放层，选中放大 / 按压缩小时高光严格贴着芯片内壁同步缩放
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .then(glass)
             // 深色选择芯片：与底栏/按钮/弹窗一致的极浅内收高光环（选中与未选中都加）
             .then(
                 when {
                     dark -> Modifier.fitGlassEdgeHighlight(GlassShape, alpha = 0.26f, circular = true)
-                    previewLight -> Modifier.fitGlassEdgeHighlight(
-                        GlassShape, alpha = 0.95f, circular = true, light = true, lightShadowAlpha = 0.15f
-                    )
+                    previewLight -> Modifier.fitGlassEdgeHighlight(GlassShape, alpha = 0.8f, circular = true, light = true)
                     else -> Modifier
                 }
             )
@@ -1207,33 +1203,44 @@ class GlassSheetHostState internal constructor() {
         private set
     internal var dismissCallback: () -> Unit = {}
         private set
+    /** 浅色内收高光预览覆写（「浅色高光」调试页对比用）。 */
+    internal var lightPreview: Boolean? by mutableStateOf(null)
+        private set
     /** 半屏→全屏进度（0..1）：根布局据此把底下的页面缩小下沉。 */
     internal var pageShrink: Float by mutableFloatStateOf(0f)
 
-    fun show(onDismissRequest: () -> Unit, content: @Composable () -> Unit) {
+    fun show(
+        onDismissRequest: () -> Unit,
+        lightPreview: Boolean? = null,
+        content: @Composable () -> Unit
+    ) {
         dismissCallback = onDismissRequest
+        this.lightPreview = lightPreview
         this.content = content
         visible = true
     }
 
     fun hide() {
+        // 只翻转可见性：dismissCallback / lightPreview 等到退场动画播完的 clear() 里再清，
+        // 避免收起动画第一帧就因组合状态变化整棵抽屉子树重组；pageShrink 也交给 progress 连续回到 0。
         visible = false
-        dismissCallback = {}
-        pageShrink = 0f
     }
 
-    /** 立即关闭并丢弃内容、不播退场动画：容器变换从弹窗行起飞时用，避免旧弹窗行残影叠在展开的容器上。 */
+    /** 立即关闭并丢弃内容、不播退场动画：容器变换从弹窗行起飞、或拖动甩出直接跟手关闭时用。 */
     fun hideImmediately() {
         visible = false
         dismissCallback = {}
         pageShrink = 0f
         content = null
+        lightPreview = null
     }
 
     /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
     internal fun clear() {
         content = null
         dismissCallback = {}
+        lightPreview = null
+        if (!visible) pageShrink = 0f
     }
 }
 
@@ -1263,33 +1270,71 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val content = state.content ?: return
     val motion = LocalMotionEnabled.current
     val visible = state.visible
-    // 进场：0→1 不回弹弹簧；退场：回到 0 的 fast tween。退场期间保留最后一份 content，
-    // 动画结束才清空宿主状态；关闭动效时直接落到终态。
+    // 运动态标记：拖动/落位动画以及进场/退场动画期间切静态磨砂（不做实时 blur/lens），停稳后恢复实时玻璃。
+    // 首次组合即处于打开动画时直接置 1，避免首帧先跑一帧实时玻璃。
+    val sheetMotion = remember { mutableFloatStateOf(if (visible && motion) 1f else 0f) }
+    // 进场：0→1 不回弹弹簧（等首帧提交后再起表）；退场：回到 0 的临界阻尼弹簧（不受系统动画缩放影响）。
+    // 退场期间保留最后一份 content，动画结束才清空宿主状态；关闭动效时直接落到终态。
     val progress = remember { Animatable(0f) }
     LaunchedEffect(visible, motion) {
         if (!motion) {
             progress.snapTo(if (visible) 1f else 0f)
+            sheetMotion.floatValue = 0f
             if (!visible) state.clear()
         } else if (visible) {
+            sheetMotion.floatValue = 1f
+            // 等首帧（内容首次组合/布局 + 玻璃首次绘制，可能卡近百毫秒；若这一帧里才量到自然高度，
+            // 下一帧还要翻成 tall 档位）真正过去后再给弹簧起表。在帧回调内调用 withFrameNanos 会立刻
+            // 拿回当前帧时间戳（等于没等），所以这里要等到时间戳前进到下一帧；否则弹簧按真实时间推进，
+            // 首帧卡完、真正画出来时进度已经跳过一大截（实测直接窜到 90%），看起来就是「闪一下窜上来、
+            // 最后一点慢慢蠕动」。
+            val firstFrame = withFrameNanos { it }
+            var frameTime = firstFrame
+            while (frameTime == firstFrame) {
+                frameTime = withFrameNanos { it }
+            }
             progress.animateTo(1f, Motion.springSnappy())
+            // 入场动画落定后恢复实时玻璃；若中途取消（如立刻关闭）不会走到这里，由退场分支保持运动态。
+            sheetMotion.floatValue = 0f
         } else {
-            progress.animateTo(0f, Motion.tweenFast())
+            sheetMotion.floatValue = 1f
+            // 退场用临界阻尼弹簧（Settle）而不是 tween：弹簧不受系统「动画时长缩放」影响，
+            // 不会被本机 0.5× 把 120ms 的 tweenFast 砍成 60ms 几乎看不见。
+            progress.animateTo(0f, Motion.spec(Motion.Settle))
+            // 关闭动画最后一帧画完再销毁抽屉内容：拆卸整棵内容树（含玻璃 RenderNode）不再和收尾帧挤在同一帧。
+            withFrameNanos { }
+            sheetMotion.floatValue = 0f
             state.clear()
         }
     }
     val backdrop = LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
+    val sheetSurfaceColor = MaterialTheme.colorScheme.surface
+    val previewLight = !dark && (state.lightPreview ?: LocalFitLightEdgeHighlightPreview.current)
     val sheetBackdrop = rememberLayerBackdrop()
     val shape: Shape = RoundedCornerShape(44.dp)
     val imeVisible = rememberImeVisible()
     val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
     val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
-    val dismiss = {
-        val callback = state.dismissCallback
-        state.hide()
-        callback()
+    // 退场期间 visible 已为 false，整段退场都按运动态画静态磨砂，不等 LaunchedEffect 生效。
+    val moving = sheetMotion.floatValue > 0.5f || !visible
+    val dismiss: () -> Unit = {
+        // 退场动画期间 visible 已为 false：重复点遮罩 / 返回键不再二次触发回调。
+        if (state.visible) {
+            sheetMotion.floatValue = 1f
+            val callback = state.dismissCallback
+            state.hide()
+            callback()
+        }
+    }
+    // 拖动甩出关闭保持“直接消失不做回弹”：不播退场动画（否则会先跳回满高再滑下）。
+    val dismissImmediately: () -> Unit = {
+        if (state.visible) {
+            val callback = state.dismissCallback
+            state.hideImmediately()
+            callback()
+        }
     }
     BackHandler(enabled = true) { dismiss() }
 
@@ -1308,31 +1353,97 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 )
         )
         // 底部抽屉拖拽（#70）：拖拽位移叠加在进出场位移上，松手吸回或超过阈值关闭。
+    // 性能：拖拽热路径全部改用普通 float 状态 + 只在布局/绘制阶段读取，
+    // 不再每帧写 Animatable 触发宿主重组 + 内容整体重新测量（原来拖动时整页 25fps 左右）。
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val sheetHaptics = rememberFitHaptics()
-    val dragOffset = remember { Animatable(0f) }
+    val liveDragOffset = remember { mutableFloatStateOf(0f) }
     // 自然内容高度（无界测量得到）；内容足够高（> 屏幕 60%）才启用半屏 / 全屏两档（#70）。
     var naturalHeightPx by remember { mutableStateOf(0f) }
-    val detent = remember { Animatable(0f) } // 0 = 半屏（默认），1 = 全屏
+    val liveDetent = remember { mutableFloatStateOf(0f) } // 0 = 半屏（默认），1 = 全屏；只在布局/绘制阶段读
+    // 玻璃四周 8dp/6dp 内收边距用的档位进度：拖动落位/展开动画期间随动画连续补间到目标档位
+    // （不等到结束才切，也不在结束瞬间跳变）；手指拖动过程中保持不变，避免拖动每帧重测整页内容。
+    val insetDetent = remember { mutableFloatStateOf(0f) }
+    // 全屏档落定后抽屉已被 0.92 不透明底色基本盖住，实时玻璃看不出来却每帧重录：
+    // 定在全屏时改用纯色不透明表面（无 backdrop 着色器）；离开全屏（开始拖/落位回半屏）立刻恢复实时玻璃。
+    var fullOpaque by remember { mutableStateOf(false) }
     // 抽屉最高只长到内容自然高度：矮表单（如动作库编辑动作）不会被硬拉到整屏。
     val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.56f
     val contentCapPx = if (naturalHeightPx > 0f) naturalHeightPx else screenHeightPx * 0.94f
     val halfHeightPx = minOf(screenHeightPx * 0.56f, contentCapPx)
     val fullHeightPx = minOf(screenHeightPx * 0.94f, contentCapPx)
     val detentRange = (fullHeightPx - halfHeightPx).coerceAtLeast(1f)
-    val displayHeightPx = if (tallSheet) {
-        halfHeightPx + (fullHeightPx - halfHeightPx) * detent.value.coerceIn(0f, 1f)
-    } else {
-        naturalHeightPx
+    fun syncPageShrink() {
+        state.pageShrink = if (tallSheet) {
+            (liveDetent.floatValue.coerceIn(0f, 1f) * progress.value.coerceIn(0f, 1f))
+        } else 0f
     }
-    LaunchedEffect(detent.value, progress.value, tallSheet) {
-        state.pageShrink = if (tallSheet) (detent.value.coerceIn(0f, 1f) * progress.value.coerceIn(0f, 1f)) else 0f
+    LaunchedEffect(tallSheet, visible) {
+        snapshotFlow { progress.value }.collect { syncPageShrink() }
+    }
+    val detentAnimJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val dragAnimJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val settleDetent: (Float) -> Unit = { target ->
+        detentAnimJob[0]?.cancel()
+        if (target < 1f) fullOpaque = false
+        val start = liveDetent.floatValue
+        val startInset = insetDetent.floatValue
+        sheetMotion.floatValue = 1f
+        var job: kotlinx.coroutines.Job? = null
+        job = scope.launch {
+            var completed = false
+            try {
+                animate(start, target, animationSpec = Motion.spec(Motion.Control)) { v, _ ->
+                    liveDetent.floatValue = v
+                    // 边距进度跟落位动画同一条缓动曲线补间到目标档位（连续、不在结束时跳变）
+                    val fraction = if (target == start) 1f else ((v - start) / (target - start)).coerceIn(0f, 1f)
+                    insetDetent.floatValue = startInset + (target - startInset) * fraction
+                    syncPageShrink()
+                }
+                completed = true
+            } finally {
+                if (detentAnimJob[0] === job) {
+                    liveDetent.floatValue = target
+                    insetDetent.floatValue = target
+                    syncPageShrink()
+                    if (target >= 1f) fullOpaque = true
+                }
+                if (completed || target == start) sheetMotion.floatValue = 0f
+            }
+        }
+        detentAnimJob[0] = job
+        Unit
+    }
+    val settleDragOffset: (Float, Boolean) -> Unit = { target, dismissIfClosed ->
+        dragAnimJob[0]?.cancel()
+        sheetMotion.floatValue = 1f
+        var job: kotlinx.coroutines.Job? = null
+        job = scope.launch {
+            var completed = false
+            try {
+                animate(liveDragOffset.floatValue, target, animationSpec = Motion.spec(Motion.Settle, 0.001f)) { v, _ ->
+                    liveDragOffset.floatValue = v
+                }
+                completed = true
+            } finally {
+                liveDragOffset.floatValue = target
+                if (completed && dragAnimJob[0] === job) sheetMotion.floatValue = 0f
+            }
+            if (dismissIfClosed) dismiss()
+        }
+        dragAnimJob[0] = job
+        Unit
     }
     LaunchedEffect(state, visible) {
         if (visible) {
-            detent.snapTo(0f)
-            dragOffset.snapTo(0f)
+            detentAnimJob[0]?.cancel()
+            dragAnimJob[0]?.cancel()
+            liveDetent.floatValue = 0f
+            insetDetent.floatValue = 0f
+            liveDragOffset.floatValue = 0f
+            fullOpaque = false
+            syncPageShrink()
         }
     }
     val dragVelocity = remember { VelocityTracker() }
@@ -1360,13 +1471,24 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
             nestedSettling = false
         }
         fun settle(velocityY: Float?) {
-            if (!nestedMoving) return
+            if (!nestedMoving) {
+                // 已到全屏后列表接管滚动时，确保运动态标记被清掉；自动落位动画进行中（nestedSettling）不能清，
+                // 否则 settled 前的残余 fling 回调会把动画中途切回实时玻璃。
+                if (!nestedSettling && sheetMotion.floatValue > 0.5f) sheetMotion.floatValue = 0f
+                return
+            }
             nestedMoving = false
             val expandArmed = nestedExpandArmed
             nestedExpandArmed = false
-            if (!tallSheet) return
+            if (!tallSheet) {
+                sheetMotion.floatValue = 0f
+                return
+            }
             val current = nestedRaw.coerceIn(0f, 1f)
-            if (current >= 0.999f) return
+            if (current >= 0.999f) {
+                sheetMotion.floatValue = 0f
+                return
+            }
             val movingUp = current >= dragStartDetent
             val strongFling = velocityY != null && kotlin.math.abs(velocityY) > 350f
             val target = when {
@@ -1378,21 +1500,40 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 else -> 0f
             }
             nestedRaw = target
+            if (target < 1f) fullOpaque = false
             // 自动落位期间屏蔽残余 fling 的嵌套滚动回调，避免被误当成新的拖拽再次改写进度。
             cancelNestedSettling()
             nestedSettling = true
             var job: kotlinx.coroutines.Job? = null
+            detentAnimJob[0]?.cancel()
+            val start = liveDetent.floatValue
+            val startInset = insetDetent.floatValue
             job = scope.launch {
+                var completed = false
                 try {
-                    detent.animateTo(target, Motion.spec(Motion.Control))
+                    animate(start, target, animationSpec = Motion.spec(Motion.Control)) { v, _ ->
+                        liveDetent.floatValue = v
+                        val fraction = if (target == start) 1f else ((v - start) / (target - start)).coerceIn(0f, 1f)
+                        insetDetent.floatValue = startInset + (target - startInset) * fraction
+                        syncPageShrink()
+                    }
+                    completed = true
                 } finally {
+                    if (completed) {
+                        liveDetent.floatValue = target
+                        insetDetent.floatValue = target
+                        syncPageShrink()
+                        if (target >= 1f) fullOpaque = true
+                    }
                     if (nestedSettleJob[0] === job) {
                         nestedSettleJob[0] = null
                         nestedSettling = false
+                        if (completed || target == start) sheetMotion.floatValue = 0f
                     }
                 }
             }
             nestedSettleJob[0] = job
+            detentAnimJob[0] = job
         }
         settleNestedHolder[0] = ::settle
         fun move(dy: Float, expanding: Boolean): Float {
@@ -1403,14 +1544,18 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
             }
             if (!nestedMoving) {
                 nestedMoving = true
+                fullOpaque = false
+                sheetMotion.floatValue = 1f
                 // 拖动触发瞬间给一次短震，不再等松手才震。
                 sheetHaptics.tick()
-                nestedRaw = detent.value
-                dragStartDetent = detent.value
+                nestedRaw = liveDetent.floatValue
+                dragStartDetent = liveDetent.floatValue
                 nestedExpandArmed = expanding
             }
             nestedRaw = (nestedRaw - dy / detentRange).coerceIn(0f, 1f)
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { detent.snapTo(nestedRaw) }
+            detentAnimJob[0]?.cancel()
+            liveDetent.floatValue = nestedRaw
+            syncPageShrink()
             return dy
         }
         object : NestedScrollConnection {
@@ -1424,10 +1569,11 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 val dy = available.y
                 // 往上滑（dy < 0）：面板还没到全屏，先把自己拉到全屏；到顶后放手给列表滚。
                 if (dy < 0f) {
-                    val topDetent = if (nestedMoving) nestedRaw else detent.value
+                    val topDetent = if (nestedMoving) nestedRaw else liveDetent.floatValue
                     if (topDetent < 0.999f) {
                         return Offset(0f, move(dy, expanding = true))
                     }
+                    if (nestedMoving) sheetMotion.floatValue = 0f
                     nestedMoving = false
                     nestedExpandArmed = false
                 }
@@ -1440,7 +1586,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     cancelNestedSettling()
                 }
                 // 列表滚到顶后还继续往下拖（available.y > 0）：开始收面板。
-                if (available.y > 0f && detent.value > 0.001f) {
+                if (available.y > 0f && liveDetent.floatValue > 0.001f) {
                     return Offset(0f, move(available.y, expanding = false))
                 }
                 return Offset.Zero
@@ -1459,7 +1605,16 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .then(
                 if (tallSheet) {
-                    Modifier.height(with(density) { displayHeightPx.toDp() }).clipToBounds()
+                    // 高度只在布局阶段读 liveDetent：拖动时只重排外层（子内容约束固定为满高，不重测、不重组）。
+                    Modifier.layout { measurable, constraints ->
+                        val full = fullHeightPx.roundToInt().coerceAtMost(constraints.maxHeight).coerceAtLeast(1)
+                        val shown = (halfHeightPx + (fullHeightPx - halfHeightPx) * liveDetent.floatValue.coerceIn(0f, 1f))
+                            .roundToInt().coerceIn(1, full)
+                        val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, full))
+                        layout(constraints.maxWidth, shown) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }.clipToBounds()
                 } else {
                     Modifier
                 }
@@ -1485,9 +1640,13 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     onDragStart = { offset ->
                         nestedMoving = false
                         dragExpandArmed = false
+                        fullOpaque = false
                         sheetHaptics.tick()
-                        dragStartDetent = detent.value
-                        dragRaw = detent.value
+                        detentAnimJob[0]?.cancel()
+                        dragAnimJob[0]?.cancel()
+                        sheetMotion.floatValue = 1f
+                        dragStartDetent = liveDetent.floatValue
+                        dragRaw = liveDetent.floatValue
                         dragVelocity.resetTracking()
                         dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset)
                     },
@@ -1498,32 +1657,29 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                             if (dragAmount < 0f) dragExpandArmed = true
                             if (dragRaw <= 0.001f && dragAmount > 0f) {
                                 // 半屏继续往下拖 → 累积关闭位移
-                                scope.launch { dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f)) }
+                                liveDragOffset.floatValue = (liveDragOffset.floatValue + dragAmount).coerceAtLeast(0f)
                             } else if (dragRaw >= 0.999f && dragAmount < 0f) {
                                 // 已全屏继续上拖 → 吸收，不再放大
                             } else {
                                 dragRaw = (dragRaw - dragAmount / detentRange).coerceIn(0f, 1f)
-                                val next = dragRaw
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) { detent.snapTo(next) }
+                                liveDetent.floatValue = dragRaw
+                                syncPageShrink()
                             }
                         } else {
-                            scope.launch {
-                                dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
-                            }
+                            liveDragOffset.floatValue = (liveDragOffset.floatValue + dragAmount).coerceAtLeast(0f)
                         }
                     },
                     onDragEnd = {
                         val threshold = if (tallSheet) halfHeightPx * 0.24f else naturalHeightPx * 0.22f
                         val vy = dragVelocity.calculateVelocity().y
-                        if (dragOffset.value > 0f) {
+                        val offsetNow = liveDragOffset.floatValue
+                        if (offsetNow > 0f) {
                             // 半屏向下拖：超过阈值 / 快速下滑关闭，否则弹回半屏。
-                            if (dragOffset.value > threshold || dragOffset.value > 160.dp.toPx() || vy > 1100f) {
-                                scope.launch {
-                                    dragOffset.snapTo(0f)
-                                    dismiss()
-                                }
+                            if (offsetNow > threshold || offsetNow > 160.dp.toPx() || vy > 1100f) {
+                                // 立即关闭（保持原来“直接 dismiss 不做回弹”的手感）
+                                dismissImmediately()
                             } else {
-                                scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                                settleDragOffset(0f, false)
                             }
                         } else if (tallSheet && (dragRaw > 0.0001f || dragExpandArmed)) {
                             // 一旦向上拖动触发过短震，不管距离够不够都自动展开到最高档；向下拖才按阈值收回。
@@ -1534,32 +1690,29 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                                 dragRaw > 0.45f -> 1f
                                 else -> 0f
                             }
-                            scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
+                            settleDetent(target)
                         } else if (!tallSheet) {
                             val tallThreshold = naturalHeightPx * 0.22f
-                            if (dragOffset.value > tallThreshold || dragOffset.value > 160.dp.toPx() || vy > 1100f) {
-                                scope.launch {
-                                    dragOffset.snapTo(0f)
-                                    dismiss()
-                                }
+                            if (offsetNow > tallThreshold || offsetNow > 160.dp.toPx() || vy > 1100f) {
+                                dismissImmediately()
                             } else {
-                                scope.launch { dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f)) }
+                                settleDragOffset(0f, false)
                             }
+                        } else {
+                            sheetMotion.floatValue = 0f
                         }
                     },
                     onDragCancel = {
-                        scope.launch {
-                            dragOffset.animateTo(0f, Motion.spec(Motion.Settle, 0.001f))
-                        }
+                        settleDragOffset(0f, false)
                         if (tallSheet) {
                             val target = if (dragExpandArmed || dragRaw > 0.45f) 1f else 0f
-                            scope.launch { detent.animateTo(target, Motion.spec(Motion.Control)) }
+                            settleDetent(target)
                         }
                     }
                 )
             }
             .graphicsLayer {
-                translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height + dragOffset.value
+                translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height + liveDragOffset.floatValue
             }
     ) {
         Box(
@@ -1567,17 +1720,55 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(
-                    horizontal = 8.dp * (1f - detent.value.coerceIn(0f, 1f)),
-                    vertical = 6.dp * (1f - detent.value.coerceIn(0f, 1f))
-                )
+                // 玻璃四周内收边距（半屏 8dp/6dp → 全屏 0）保持原来的随进度连续变化：
+                // 在布局阶段读 liveDetent 并给内容让出边距（等价于原 padding，只是不经过组合阶段）。
+                .layout { measurable, constraints ->
+                    val progress = insetDetent.floatValue.coerceIn(0f, 1f)
+                    val hInset = (8.dp.toPx() * (1f - progress)).roundToInt().coerceAtLeast(0)
+                    val vInset = (6.dp.toPx() * (1f - progress)).roundToInt().coerceAtLeast(0)
+                    val childWidth = (constraints.maxWidth - 2 * hInset).coerceAtLeast(0)
+                    val childMaxHeight = if (constraints.hasBoundedHeight) {
+                        (constraints.maxHeight - 2 * vInset).coerceAtLeast(0)
+                    } else {
+                        androidx.compose.ui.unit.Constraints.Infinity
+                    }
+                    val placeable = measurable.measure(
+                        Constraints(
+                            minWidth = childWidth,
+                            maxWidth = childWidth,
+                            minHeight = 0,
+                            maxHeight = childMaxHeight
+                        )
+                    )
+                    // 高抽屉：外层已给定满高约束（半屏时外层裁切显示），这里按外层高度回报；
+                    // 矮抽屉：内容自适应高度，只把上下边距加回来。
+                    val totalHeight = if (tallSheet && constraints.hasBoundedHeight) {
+                        constraints.maxHeight
+                    } else {
+                        placeable.height + 2 * vInset
+                    }
+                    val totalWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width + 2 * hInset
+                    layout(totalWidth, totalHeight) {
+                        placeable.placeRelative(hInset, vInset)
+                    }
+                }
                 .semantics { dialog() }
                 .then(
                     if (tallSheet) Modifier.fillMaxHeight() else Modifier
                 )
                 .then(
                     when {
-                        useGlass && backdrop != null -> {
+                        // 全屏档落定：纯色不透明表面 + 原阴影，不再跑实时 backdrop（观感与原来 0.92 盖色几乎一致）。
+                        fullOpaque -> Modifier
+                            .shadow(
+                                elevation = 24.dp,
+                                shape = shape,
+                                clip = false,
+                                ambientColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f),
+                                spotColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)
+                            )
+                            .background(sheetSurfaceColor, shape)
+                        useGlass && backdrop != null && !moving -> {
                             Modifier.drawBackdrop(
                                 backdrop = backdrop,
                                 shape = { shape },
@@ -1597,8 +1788,8 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                                 onDrawSurface = { drawRect(if (dark) FitDarkPalette.DialogTint.copy(alpha = FitDarkPalette.DialogTintAlpha) else Color.White.copy(alpha = 0.5f)) }
                             )
                         }
-                        // 键盘展开期间不做实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
-                        imeDegraded -> Modifier.fitStaticGlassSurface(
+                        // 键盘展开 / 抽屉拖动落位期间不做实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
+                        imeDegraded || moving -> Modifier.fitStaticGlassSurface(
                             shape = shape,
                             dark = dark,
                             shadowRadius = 24.dp,
@@ -1609,26 +1800,31 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     }
                 )
                 // 半屏 → 全屏：玻璃表面平滑淡入不透明底色（#70），只叠加底色，不改玻璃配方本身。
-                .background(
-                    MaterialTheme.colorScheme.surface.copy(alpha = 0.92f * detent.value.coerceIn(0f, 1f)),
-                    shape
-                )
+                // 透明度在绘制阶段读取 liveDetent，拖动每帧只重绘不重组。
+                .drawBehind {
+                    val fillAlpha = 0.92f * liveDetent.floatValue.coerceIn(0f, 1f)
+                    if (fillAlpha > 0.001f) {
+                        drawRoundRect(
+                            color = sheetSurfaceColor.copy(alpha = fillAlpha),
+                            cornerRadius = CornerRadius(44.dp.toPx())
+                        )
+                    }
+                }
                 .then(
                     when {
                         dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
-                        previewLight -> Modifier.fitGlassEdgeHighlight(
-                            shape, alpha = 0.95f, light = true, lightShadowAlpha = 0.13f
-                        )
+                        previewLight -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.8f, light = true)
                         else -> Modifier
                     }
                 )
         ) {
             CompositionLocalProvider(
-                LocalGlassBackdrop provides (if (useGlass) sheetBackdrop else null),
-                LocalSurfaceBackdrop provides (if (useGlass) sheetBackdrop else null),
-                LocalGlassOnGlass provides useGlass,
-                LocalStaticGlassStyle provides imeDegraded,
-                LocalFitGlassInsideDialog provides true
+                LocalGlassBackdrop provides (if (useGlass && !fullOpaque && !moving) sheetBackdrop else null),
+                LocalSurfaceBackdrop provides (if (useGlass && !fullOpaque && !moving) sheetBackdrop else null),
+                LocalGlassOnGlass provides (useGlass && !fullOpaque && !moving),
+                LocalStaticGlassStyle provides (imeDegraded || fullOpaque || moving),
+                LocalFitGlassInsideDialog provides true,
+                LocalFitLightEdgeHighlightPreview provides (state.lightPreview ?: LocalFitLightEdgeHighlightPreview.current)
             ) {
                 Column(Modifier.fillMaxWidth().then(if (tallSheet) Modifier.fillMaxHeight() else Modifier)) {
                     if (tallSheet) {
@@ -1895,9 +2091,7 @@ fun GlassDialogHost(
                     .then(
                         when {
                             dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
-                            previewLight -> Modifier.fitGlassEdgeHighlight(
-                                shape, alpha = 0.95f, light = true, lightShadowAlpha = 0.13f
-                            )
+                            previewLight -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.8f, light = true)
                             else -> Modifier
                         }
                     )

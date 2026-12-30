@@ -44,7 +44,6 @@ import com.fitnote.app.ui.components.GlassInputField
 import com.fitnote.app.ui.components.GlassMenuItem
 import com.fitnote.app.ui.components.GlassMenuDropdown
 import com.fitnote.app.ui.components.GlassSearchField
-import com.fitnote.app.ui.components.GlassSheetHost
 import com.fitnote.app.ui.components.LiquidBottomBar
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
@@ -52,8 +51,8 @@ import com.fitnote.app.ui.components.LiquidGlassIconButton
 import com.fitnote.app.ui.components.LiquidTab
 import com.fitnote.app.ui.components.LocalFitLightEdgeHighlightPreview
 import com.fitnote.app.ui.components.LocalGlassBackdrop
+import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
-import com.fitnote.app.ui.components.rememberGlassSheetHostState
 import com.fitnote.app.ui.theme.FitNoteTheme
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -63,22 +62,20 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
  *
  * 两侧都用业务原版组件（LiquidBottomBar / LiquidGlassButton / LiquidGlassIconButton /
  * GlassMenuDropdown / LiquidGlassFilterChip / GlassSheetHost + GlassInputField），
- * 改版侧只是把 [LocalFitLightEdgeHighlightPreview] 打开，让原组件内收高光（顶部白高光 +
- * 两侧/底部淡灰阴影）在原有玻璃画法上生效，不再复制一套假组件再往上叠环。
+ * 改版侧只是把 [LocalFitLightEdgeHighlightPreview] 打开：直接套用深色的内收高光几何，
+ * 内阴影+高光模拟玻璃厚度：上下边缘各一条中间亮（α≈0.8）、向两端消失的白色高光线；左右弧面各一圈向内渐变的黑色低 α 内阴影，向中间迅速淡出。
  */
 @Composable
 fun LightHighlightDemoScreen(onBack: () -> Unit) {
     FitNoteTheme(darkTheme = false) {
-        val pageBackdrop = rememberLayerBackdrop()
-        val sheetHost = rememberGlassSheetHostState()
-        var dialogPreview by remember { mutableStateOf<Boolean?>(null) }
+        val sheetHost = LocalGlassSheetHost.current
         Box(
             Modifier
                 .fillMaxSize()
                 .background(LightDemo.Canvas)
                 .testTag("light-highlight-demo-root")
         ) {
-            Box(Modifier.fillMaxSize().layerBackdrop(pageBackdrop)) {
+            Box(Modifier.fillMaxSize()) {
                 LightDemoScene(Modifier.matchParentSize())
                 Column(
                     Modifier
@@ -95,15 +92,12 @@ fun LightHighlightDemoScreen(onBack: () -> Unit) {
                         LightDemoBottomBarSection()
                         LightDemoButtonsSection()
                         LightDemoDialogSection(onOpen = { enhanced ->
-                            dialogPreview = enhanced
-                            sheetHost.show(
-                                onDismissRequest = { dialogPreview = null },
+                            sheetHost?.show(
+                                onDismissRequest = {},
+                                lightPreview = enhanced,
                                 content = {
                                     LightDemoSheetContent(
-                                        onClose = {
-                                            sheetHost.hide()
-                                            dialogPreview = null
-                                        }
+                                        onClose = { sheetHost.hide() }
                                     )
                                 }
                             )
@@ -112,13 +106,6 @@ fun LightHighlightDemoScreen(onBack: () -> Unit) {
                         LightDemoChipSection()
                         LightDemoInputSection()
                     }
-                }
-            }
-
-            // 真实底部弹层：同一套 GlassSheetHost，仅切换预览开关做前后对比。
-            if (dialogPreview != null) {
-                CompositionLocalProvider(LocalFitLightEdgeHighlightPreview provides dialogPreview!!) {
-                    GlassSheetHost(sheetHost)
                 }
             }
         }
@@ -300,7 +287,7 @@ private fun LightDemoIntroCard() {
         Text("浅色模式组件高光", color = LightDemo.OnSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
             "两侧都是业务原版组件，改版侧只打开预览开关：在原玻璃画法上撤掉整圈 Highlight.Default，" +
-                "改为沿内壁内缩 1dp 的内收高光——顶部白色高光向两侧渐隐，两侧/底部带一点冷灰细阴影。",
+                "用贴边高光+外阴影模拟玻璃厚度：高光沿圆角内壁走一圈，上下边缘最亮（中心 α≈0.8）并沿圆角圆滑过渡到两端渐隐；左右弧面外侧各一条 2.5dp 更深更硬的外阴影，向中间迅速淡出，中间保持干净的半透明白。",
             fontSize = 13.sp,
             lineHeight = 19.sp,
             color = LightDemo.Secondary
@@ -325,7 +312,7 @@ private fun LightDemoBottomBarSection() {
     LightDemoSectionHeader(
         "1",
         "底部导航栏",
-        "同一个 LiquidBottomBar：现状保留浅色原版整圈亮边；改版由组件内部改画顶部白高光 + 两侧/底部淡灰阴影的内收高光。"
+        "同一个 LiquidBottomBar：现状保留浅色原版整圈亮边；改版上下边缘画中间亮、向两端消失的白色高光线，左右弧面加向内渐变的低 α 黑色内阴影。"
     )
     LightDemoPairLabel("现状（原版组件）", false)
     LightDemoBottomBarFrame(enhanced = false, selected = currentIndex, onSelect = { currentIndex = it })
@@ -388,7 +375,7 @@ private fun LightDemoButtonsSection() {
         "2",
         "按钮 / 图标按钮",
         "同样是原版 LiquidGlassButton / LiquidGlassIconButton：现状是整圈 Highlight.Default；" +
-            "改版保留原版液态玻璃与按压动效，只把边缘高光换成内收高光（胶囊顶部亮、圆钮上半弧亮、下半弧淡阴影）。"
+            "改版保留原版液态玻璃与按压动效，边缘高光换成上下高光线 + 左右弧面内阴影的玻璃厚度画法。"
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {

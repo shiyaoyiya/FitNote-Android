@@ -135,7 +135,15 @@ object ContainerSourceRegistry {
     private var recorded: ContainerTransformOrigin? = null
     // 按 key 保留每个入口最近一次点击的来源：嵌套容器页（如 模板广场→我的分享→账号）
     // 返回外层页面后仍能从自己的来源收回，不会被更深处入口覆盖。
-    private val recordedOrigins = mutableMapOf<String, ContainerTransformOrigin>()
+    // 必须限量：每条来源都带着被点控件整块画面的位图快照（约 1~3MB/张）以及来源图层引用，
+    // 之前只增不删，压测里随机点各张动作历史卡片、模板、日历格等动态 key 时堆一路上涨到 OOM。
+    // 只保留最近 MAX_RECORDED_ORIGINS 个入口，超出按最久未使用淘汰（嵌套返回深度远小于 8）。
+    private const val MAX_RECORDED_ORIGINS = 8
+    private val recordedOrigins = object : LinkedHashMap<String, ContainerTransformOrigin>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, ContainerTransformOrigin>?
+        ): Boolean = size > MAX_RECORDED_ORIGINS
+    }
     private val live = mutableMapOf<String, ContainerSource>()
     private var returnActionKey: String? = null
     private var returnAction: (() -> Unit)? = null
@@ -164,7 +172,15 @@ object ContainerSourceRegistry {
             runCatching { runBlocking { l.toImageBitmap() } }.getOrNull()
         }
         recordedKey = key
-        val origin = ContainerTransformOrigin(bounds, cornerPx, color, layer, resolvedSnapshot)
+        // 已经拿到像素快照时不再保留来源图层引用：图层只在没有快照时兜底绘制，
+        // 留在这里只会让登记表拖住已退出组合的图层对象。
+        val origin = ContainerTransformOrigin(
+            bounds,
+            cornerPx,
+            color,
+            if (resolvedSnapshot == null) layer else null,
+            resolvedSnapshot
+        )
         recorded = origin
         recordedOrigins[key] = origin
     }

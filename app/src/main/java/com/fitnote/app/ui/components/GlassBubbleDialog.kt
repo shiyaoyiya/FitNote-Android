@@ -493,12 +493,7 @@ private fun BubbleDialogLayer(
                             // 深色弹窗面板：上下极浅内收高光（弹窗里的按钮由 LocalFitGlassInsideDialog 关闭高光）
                             when {
                                 dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
-                                previewLight -> Modifier.fitGlassEdgeHighlight(
-                                    RoundedCornerShape(entry.panelCornerRadius),
-                                    alpha = 0.95f,
-                                    light = true,
-                                    lightShadowAlpha = 0.13f
-                                )
+                                previewLight -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.8f, light = true)
                                 else -> Modifier
                             }
                         )

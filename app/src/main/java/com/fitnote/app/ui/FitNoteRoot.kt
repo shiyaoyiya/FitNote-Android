@@ -2745,6 +2745,9 @@ fun FitNoteRoot(
                 )
             }
         }
+        // 备份导入确认弹窗必须画在根 Box 内（与其它弹窗宿主同层）：GlassDialog 依赖根层提供的
+        // LocalGlassDialogHost，若放在 CompositionLocalProvider 之外会因宿主为空静默不显示（点“恢复”无反应）。
+        if (pending != null) ImportDialog(vm, busy)
         UpdateDialogHost()
         // 容器变换返回落定后的冻结封面：必须画在所有页面/底栏/弹窗宿主之上，且直接用整屏来源快照
         // （含底栏、暗幕、菜单弹窗）盖住。下面真实目标页已经带着同一套底栏/弹窗先画稳几帧，
@@ -2780,7 +2783,6 @@ fun FitNoteRoot(
     }
     }
     }
-    if (pending != null) ImportDialog(vm, busy)
 }
 
 /**

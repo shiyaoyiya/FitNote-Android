@@ -46,7 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -611,6 +617,8 @@ private fun GlassMenuPanel(
     // 浅色高光预览走回退绘制的 drawBackdrop + fitGlassEdgeHighlight（可按面板真实轮廓画内收高光），不走着色器 rim。
     val liquid = useGlass && backdrop != null && shaderSupported && !staticGlass && !visual.useOpaqueFallback && !previewLight
     val liquidGeom = remember(entry.token) { FloatArray(11) }
+    // 液态面板的最终圆角轮廓（相对玻璃画布）：给深色面板补和弹窗同款的圆角内收高光。
+    val panelEdgeGeom = remember(entry.token) { FloatArray(5) }
     val padPx = with(density) { 30.dp.toPx() }
     val rimWidthPx = with(density) { 2.2.dp.toPx() }
     // 挖空真实触发胶囊时多让出一点边距，避免着色器的外沿高光贴着胶囊外侧画出一圈淡边框残影。
@@ -740,12 +748,66 @@ private fun GlassMenuPanel(
                     .then(
                         when {
                             dark && !liquid -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(cornerFor(progress())), alpha = 0.30f)
-                            previewLight -> Modifier.fitGlassEdgeHighlight(
-                                RoundedCornerShape(cornerFor(progress())),
-                                alpha = 0.95f,
-                                light = true,
-                                lightShadowAlpha = 0.15f
-                            )
+                            dark && liquid -> Modifier.drawWithContent {
+                                drawContent()
+                                val fx = panelEdgeGeom[0]
+                                val fy = panelEdgeGeom[1]
+                                val fw = panelEdgeGeom[2]
+                                val fh = panelEdgeGeom[3]
+                                val fr = panelEdgeGeom[4]
+                                if (fw <= 0f || fh <= 0f) return@drawWithContent
+                                // 只在面板完全落定时才显示圆角轮廓高光：收起/展开途中 morph 矩形会缩回触发胶囊内的
+                                // 小液滴种子，若跟着 morph 画会在按钮内留下一个随机位置的小圆圈残影。
+                                val edgeAlpha = menuSmoothstep(0.95f, 0.998f, progress())
+                                if (edgeAlpha <= 0.001f) return@drawWithContent
+                                // 和弹窗面板同款的圆角轮廓内收高光（α0.30 / 0.75dp / 内缩 1dp），
+                                // 只沿面板本体圆角矩形走，不沿「胶囊+面板」的并集画布走。
+                                val a = 0.30f * edgeAlpha
+                                val t = 0.75.dp.toPx()
+                                val inPx = 1.dp.toPx()
+                                val half = inPx + t / 2f
+                                val cr = maxOf(0f, fr - half)
+                                val outline = Path().apply {
+                                    addRoundRect(
+                                        androidx.compose.ui.geometry.RoundRect(
+                                            Rect(fx, fy, fx + fw, fy + fh),
+                                            CornerRadius(fr, fr)
+                                        )
+                                    )
+                                }
+                                clipPath(outline) {
+                                    val brush = Brush.horizontalGradient(
+                                        0f to Color.White.copy(alpha = 0f),
+                                        0.03f to Color.White.copy(alpha = a * 0.16f),
+                                        0.07f to Color.White.copy(alpha = a * 0.42f),
+                                        0.12f to Color.White.copy(alpha = a * 0.68f),
+                                        0.18f to Color.White.copy(alpha = a * 0.88f),
+                                        0.28f to Color.White.copy(alpha = a * 0.97f),
+                                        0.36f to Color.White.copy(alpha = a),
+                                        0.50f to Color.White.copy(alpha = a),
+                                        0.64f to Color.White.copy(alpha = a),
+                                        0.72f to Color.White.copy(alpha = a * 0.97f),
+                                        0.82f to Color.White.copy(alpha = a * 0.88f),
+                                        0.88f to Color.White.copy(alpha = a * 0.68f),
+                                        0.93f to Color.White.copy(alpha = a * 0.42f),
+                                        0.97f to Color.White.copy(alpha = a * 0.16f),
+                                        1f to Color.White.copy(alpha = 0f),
+                                        startX = fx,
+                                        endX = fx + fw
+                                    )
+                                    drawRoundRect(
+                                        brush = brush,
+                                        topLeft = Offset(fx + half, fy + half),
+                                        size = androidx.compose.ui.geometry.Size(
+                                            (fw - half * 2f).coerceAtLeast(0f),
+                                            (fh - half * 2f).coerceAtLeast(0f)
+                                        ),
+                                        cornerRadius = CornerRadius(cr, cr),
+                                        style = Stroke(width = t)
+                                    )
+                                }
+                            }
+                            previewLight -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(cornerFor(progress())), alpha = 0.8f, light = true)
                             else -> Modifier
                         }
                     )
@@ -848,6 +910,12 @@ private fun GlassMenuPanel(
             val top = min(anchorLocal.top, frameRect.top) - padPx
             val right = max(anchorLocal.right, frameRect.right) + padPx
             val bottom = max(anchorLocal.bottom, frameRect.bottom) + padPx
+            // 轮廓高光用最终落定的面板矩形（相对并集画布），不跟着 morph 液滴走，避免收起时在按钮内画出小圆圈。
+            panelEdgeGeom[0] = pos.x - left
+            panelEdgeGeom[1] = pos.y - top
+            panelEdgeGeom[2] = panelW.toFloat()
+            panelEdgeGeom[3] = panelH.toFloat()
+            panelEdgeGeom[4] = min(panelH / 2f, panelCornerPx)
             val boxW = (right - left).roundToInt().coerceAtLeast(1)
             val boxH = (bottom - top).roundToInt().coerceAtLeast(1)
             val g = liquidGeom

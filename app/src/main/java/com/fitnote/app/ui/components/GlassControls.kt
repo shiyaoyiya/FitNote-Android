@@ -79,6 +79,7 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
+import kotlin.math.pow
 
 /** Brighter, tighter rim light than Highlight.Default to lean toward the iOS 26 lens look. */
 internal fun fitGlassHighlight(): Highlight = Highlight(
@@ -148,9 +149,51 @@ internal fun Modifier.fitGlassEdgeHighlight(
     light: Boolean = false,
     lightShadowAlpha: Float = 0.15f
 ): Modifier = drawWithContent {
-    drawContent()
     val outline = shape.createOutline(size, layoutDirection, this)
     val clip = Path().apply { addOutline(outline) }
+    val lightW = size.width
+    val lightH = size.height
+    if (light) {
+        // 浅色外阴影：贴在形状外侧、只出现在左右弧面附近的一条窄柔影（不侵入形状内部）。
+        // 用由宽到窄的多层描边叠出外扩渐隐，再按水平渐变让影子从左右两端向中间迅速消失。
+        val padPx = 2.5.dp.toPx()
+        val peak = (lightShadowAlpha * 1.7f).coerceIn(0f, 0.34f)
+        val fadePx = minOf(lightH * 0.30f, lightW * 0.22f).coerceAtLeast(1f)
+        val f = (fadePx / lightW).coerceIn(0.001f, 0.5f)
+        val sideBrush = Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = peak),
+            f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            f to Color.Black.copy(alpha = 0f),
+            1f - f to Color.Black.copy(alpha = 0f),
+            1f - f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            1f - f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            1f - f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            1f to Color.Black.copy(alpha = peak),
+            startX = 0f,
+            endX = lightW
+        )
+        val layers = 3
+        val layerAlpha = (1f - (1f - peak).toDouble().pow(1.0 / layers).toFloat())
+            .coerceIn(0f, 1f)
+        clipPath(clip, androidx.compose.ui.graphics.ClipOp.Difference) {
+            for (i in layers downTo 1) {
+                val strokeW = 2f * padPx * i / layers
+                drawPath(
+                    path = clip,
+                    brush = sideBrush,
+                    style = Stroke(
+                        width = strokeW,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                    ),
+                    alpha = layerAlpha
+                )
+            }
+        }
+    }
+    drawContent()
     clipPath(clip) {
         val w = size.width
         val h = size.height
@@ -174,78 +217,34 @@ internal fun Modifier.fitGlassEdgeHighlight(
         val top = half
         val rectW = (w - half * 2f).coerceAtLeast(0f)
         val rectH = (h - half * 2f).coerceAtLeast(0f)
-        if (light) {
-            // 浅色：下半圈冷灰细阴影（顶部透明 → 两侧/底部微显），只落在两侧下圆弧与底边
-            val shadowBrush = Brush.verticalGradient(
-                0f to Color(0xFF5B6072).copy(alpha = 0f),
-                0.56f to Color(0xFF5B6072).copy(alpha = lightShadowAlpha * 0.35f),
-                1f to Color(0xFF5B6072).copy(alpha = lightShadowAlpha),
-                startY = 0f,
-                endY = h
-            )
-            drawRoundRect(
-                brush = shadowBrush,
-                topLeft = Offset(left, top),
-                size = Size(rectW, rectH),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
-                style = Stroke(width = t + 0.5.dp.toPx())
-            )
-            // 上半圈白色高光（顶部中间最亮、向左右渐隐），只画到 56% 高度，下半圈不画白线
-            val whiteBrush = Brush.horizontalGradient(
-                0f to Color.White.copy(alpha = 0f),
-                0.04f to Color.White.copy(alpha = alpha * 0.22f),
-                0.09f to Color.White.copy(alpha = alpha * 0.50f),
-                0.15f to Color.White.copy(alpha = alpha * 0.76f),
-                0.24f to Color.White.copy(alpha = alpha * 0.92f),
-                0.36f to Color.White.copy(alpha = alpha),
-                0.50f to Color.White.copy(alpha = alpha),
-                0.64f to Color.White.copy(alpha = alpha),
-                0.76f to Color.White.copy(alpha = alpha * 0.92f),
-                0.85f to Color.White.copy(alpha = alpha * 0.76f),
-                0.91f to Color.White.copy(alpha = alpha * 0.50f),
-                0.96f to Color.White.copy(alpha = alpha * 0.22f),
-                1f to Color.White.copy(alpha = 0f),
-                startX = 0f,
-                endX = w
-            )
-            clipRect(left = 0f, top = 0f, right = w, bottom = h * 0.56f) {
-                drawRoundRect(
-                    brush = whiteBrush,
-                    topLeft = Offset(left, top),
-                    size = Size(rectW, rectH),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
-                    style = Stroke(width = t)
-                )
-            }
-        } else {
-            // 亮区往两端延伸得更远、过渡更缓：一直亮到接近圆弧中段，再柔和收暗到两端的透明
-            val brush = Brush.horizontalGradient(
-                0f to Color.White.copy(alpha = 0f),
-                0.03f to Color.White.copy(alpha = alpha * 0.16f),
-                0.07f to Color.White.copy(alpha = alpha * 0.42f),
-                0.12f to Color.White.copy(alpha = alpha * 0.68f),
-                0.18f to Color.White.copy(alpha = alpha * 0.88f),
-                0.28f to Color.White.copy(alpha = alpha * 0.97f),
-                0.36f to Color.White.copy(alpha = alpha),
-                0.50f to Color.White.copy(alpha = alpha),
-                0.64f to Color.White.copy(alpha = alpha),
-                0.72f to Color.White.copy(alpha = alpha * 0.97f),
-                0.82f to Color.White.copy(alpha = alpha * 0.88f),
-                0.88f to Color.White.copy(alpha = alpha * 0.68f),
-                0.93f to Color.White.copy(alpha = alpha * 0.42f),
-                0.97f to Color.White.copy(alpha = alpha * 0.16f),
-                1f to Color.White.copy(alpha = 0f),
-                startX = 0f,
-                endX = w
-            )
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(left, top),
-                size = Size(rectW, rectH),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
-                style = Stroke(width = t)
-            )
-        }
+        // 浅色与深色共用同一条贴边内收轮廓线：沿圆角矩形内壁走一圈，上下边缘最亮，
+        // 经圆角圆滑过渡到左右两端并渐隐；浅色高光更亮（中心 α≈0.8），深色更克制。
+        val brush = Brush.horizontalGradient(
+            0f to Color.White.copy(alpha = 0f),
+            0.03f to Color.White.copy(alpha = alpha * 0.16f),
+            0.07f to Color.White.copy(alpha = alpha * 0.42f),
+            0.12f to Color.White.copy(alpha = alpha * 0.68f),
+            0.18f to Color.White.copy(alpha = alpha * 0.88f),
+            0.28f to Color.White.copy(alpha = alpha * 0.97f),
+            0.36f to Color.White.copy(alpha = alpha),
+            0.50f to Color.White.copy(alpha = alpha),
+            0.64f to Color.White.copy(alpha = alpha),
+            0.72f to Color.White.copy(alpha = alpha * 0.97f),
+            0.82f to Color.White.copy(alpha = alpha * 0.88f),
+            0.88f to Color.White.copy(alpha = alpha * 0.68f),
+            0.93f to Color.White.copy(alpha = alpha * 0.42f),
+            0.97f to Color.White.copy(alpha = alpha * 0.16f),
+            1f to Color.White.copy(alpha = 0f),
+            startX = 0f,
+            endX = w
+        )
+        drawRoundRect(
+            brush = brush,
+            topLeft = Offset(left, top),
+            size = Size(rectW, rectH),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = t)
+        )
     }
 }
 
@@ -410,13 +409,7 @@ fun Modifier.fitLiquidGlassSurface(
     ).then(
         when {
             dark && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.26f, circular = shape == CircleShape)
-            previewLight && !noEdge -> Modifier.fitGlassEdgeHighlight(
-                shape,
-                alpha = 0.95f,
-                circular = shape == CircleShape,
-                light = true,
-                lightShadowAlpha = 0.15f
-            )
+            previewLight && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.8f, light = true)
             else -> Modifier
         }
     )

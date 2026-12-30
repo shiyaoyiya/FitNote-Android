@@ -492,19 +492,15 @@ private fun MorphDialogLayer(
                             .then(
                                 when {
                                     dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
-                                    previewLight -> Modifier.fitGlassEdgeHighlight(
-                                        RoundedCornerShape(entry.panelCornerRadius),
-                                        alpha = 0.95f,
-                                        light = true,
-                                        lightShadowAlpha = 0.13f
-                                    )
+                                    previewLight -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.8f, light = true)
                                     else -> Modifier
                                 }
                             )
                             .graphicsLayer {
                                 val p = progress()
                                 // 与下拉菜单同节奏：泡泡展开中后段内容才由糊缩变清晰，收起时先退场再缩回液滴。
-                                alpha = morphSmoothstep(0.66f, 0.94f, p)
+                                // ease-out 展开让外框在 0.62 前已能包住内容（覆盖率≈1），蓝板随面板显影、不再晚一步/悬空。
+                                alpha = morphSmoothstep(0.62f, 0.90f, p)
                                 val s = lerp(0.78f, 1f, morphSmoothstep(0.52f, 0.98f, p))
                                 scaleX = s
                                 scaleY = s
@@ -755,8 +751,8 @@ private fun glassDialogSeed(anchor: Rect, panel: Rect, seedSizePx: Float): Rect 
 
 /**
  * 按钮吐出液滴 → 飞向屏幕中心 → 摊开成弹窗的几何（与下拉菜单 [glassMenuMorphRect] 同一套节奏）：
- * - 阶段 1（0→0.42）：按钮边缘先鼓出一颗小圆泡（略纵向拉长像水滴），沿按钮→中心方向滑出脱离；
- * - 阶段 2（0.42→1）：脱离后的泡泡一边飞向屏幕中心、一边摊开成圆角矩形，末段才从圆泡收成面板圆角；
+ * - 阶段 1（0→0.32）：按钮边缘先鼓出一颗小圆泡（略纵向拉长像水滴），沿按钮→中心方向滑出脱离；
+ * - 阶段 2（0.32→1）：脱离后的泡泡一边飞向屏幕中心、一边以 ease-out 摊开成圆角矩形，末段才从圆泡收成面板圆角；
  * - 收起走逆过程：弹窗先缩回泡泡、沿原路回到按钮边，再缩小被按钮吸回去；
  * - 弹簧过冲时 progress 可略大于 1，表现为落定时的轻微放大过冲与回弹。
  */
@@ -771,9 +767,13 @@ private fun glassDialogMorphRect(
 ): DialogMorphRect {
     val raw = progress.coerceAtLeast(0f)
     val settleT = raw.coerceIn(0f, 1f)
-    val detachEnd = 0.42f
+    val detachEnd = 0.32f
     val detach = morphSmoothstep(0f, detachEnd, settleT)
-    val ex = if (raw <= detachEnd) 0f else ((raw - detachEnd) / (1f - detachEnd)).coerceAtLeast(0f)
+    val exRaw = if (raw <= detachEnd) 0f else ((raw - detachEnd) / (1f - detachEnd)).coerceAtLeast(0f)
+    // 尺寸/位移展开用 ease-out（先快后慢）：让面板在内容开始淡入（p≈0.62）前就长到接近最终大小，
+    // 避免高面板（如「我的」弹窗）内容淡入时外框还只有一半，账号蓝色玻璃板顶出面板外悬空再被包住。
+    // 弹簧过冲段（exRaw > 1）保持线性，落定时轻微放大回弹的手感不变。
+    val ex = if (exRaw <= 1f) 1f - (1f - exRaw) * (1f - exRaw) else exRaw
     val moveT = ex.coerceIn(0f, 1f)
     val cardW = panel.width.coerceAtLeast(1f)
     val cardH = panel.height.coerceAtLeast(1f)

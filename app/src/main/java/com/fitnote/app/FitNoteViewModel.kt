@@ -218,7 +218,13 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
             trainingDay.reconcileSessions()
             _hasImportBackup.value = planImportCoordinator.hasBackup()
         }
-        backupExchange.restoreSavedDirectory()
+        // 恢复本地备份目录放到首屏稳定后再做：冷启动瞬间在 IO 线程解析最新多份 ~1MB 备份 JSON
+        // 会瞬时分配上百 MB，触发阻塞主线程的 GC（实测 140ms+）并抢占 JIT，拖出冷启动长帧。
+        viewModelScope.launch {
+            dataReady.first { it }
+            kotlinx.coroutines.delay(2200)
+            backupExchange.restoreSavedDirectory()
+        }
     }
 
     fun reportMessage(text: String) = notify(text)
