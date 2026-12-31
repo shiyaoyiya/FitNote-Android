@@ -134,32 +134,8 @@ public class PlanSquareServiceImpl implements PlanSquareService {
 
     @Override
     public PlanDetailVO detailByCode(String shareCode) {
-        if (!StringUtils.hasText(shareCode)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        SharedPlan plan = sharedPlanMapper.selectOne(new LambdaQueryWrapper<SharedPlan>()
-                .eq(SharedPlan::getShareCode, shareCode.trim()));
-        if (plan == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        int visibility = plan.getVisibility() == null ? 1 : plan.getVisibility();
-        int status = plan.getStatus() == null ? -1 : plan.getStatus();
-        boolean accessible = (status == 0 && (visibility == 0 || visibility == 1)) || (visibility == 1 && status == 1);
-        if (!accessible) {
-            if (status == 4) {
-                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
-            }
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        PlanDetailVO vo = new PlanDetailVO();
-        loadHelper.fillSummary(vo, plan,
-                loadHelper.loadTags(Collections.singletonList(plan.getId()))
-                        .getOrDefault(plan.getId(), Collections.emptyList()),
-                loadHelper.resolveUserName(plan.getUserId()));
-        vo.setDays(parseDays(plan));
-        vo.setCollected(false);
-        vo.setPlanData(plan.getPlanData());
-        return vo;
+        // 链接分享已下线：仅保留广场渠道
+        throw new BusinessException(ResultCode.BAD_REQUEST, "链接分享已下线");
     }
 
     @Override
@@ -188,35 +164,8 @@ public class PlanSquareServiceImpl implements PlanSquareService {
 
     @Override
     public PlanDownloadVO downloadByCode(String shareCode, Long userId) {
-        if (!StringUtils.hasText(shareCode)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        SharedPlan plan = sharedPlanMapper.selectOne(new LambdaQueryWrapper<SharedPlan>()
-                .eq(SharedPlan::getShareCode, shareCode.trim()));
-        if (plan == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        int visibility = plan.getVisibility() == null ? 1 : plan.getVisibility();
-        int status = plan.getStatus() == null ? -1 : plan.getStatus();
-        boolean accessible = (status == 0 && (visibility == 0 || visibility == 1)) || (visibility == 1 && status == 1);
-        if (!accessible) {
-            if (status == 4) {
-                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
-            }
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        snapshotValidator.validate(plan.getPlanData());
-        countService.incrDownload(plan.getId());
-        SharedPlan latest = sharedPlanMapper.selectById(plan.getId());
-        if (latest == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "计划不存在或已下架");
-        }
-        PlanDownloadVO vo = new PlanDownloadVO();
-        loadHelper.fillSummary(vo, latest,
-                loadHelper.loadTags(Collections.singletonList(latest.getId())).getOrDefault(latest.getId(), Collections.emptyList()),
-                loadHelper.resolveUserName(latest.getUserId()));
-        vo.setPlanData(latest.getPlanData());
-        return vo;
+        // 链接分享已下线：仅保留广场渠道
+        throw new BusinessException(ResultCode.BAD_REQUEST, "链接分享已下线");
     }
 
     @Override

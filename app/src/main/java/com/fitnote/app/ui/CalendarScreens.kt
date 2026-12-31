@@ -2,7 +2,7 @@ package com.fitnote.app.ui
 
 import kotlin.math.abs
 import com.fitnote.app.ui.components.FitDarkPalette
-import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.GlassAlertV4
 import com.fitnote.app.ui.components.ContainerSourceShape
 import com.fitnote.app.ui.components.containerSource
 import com.fitnote.app.ui.components.rememberContainerSource
@@ -13,17 +13,19 @@ import com.fitnote.app.ui.components.rememberFitHaptics
 import com.fitnote.app.ui.components.RollingNumberText
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassBubbleDialog
-import com.fitnote.app.ui.components.GlassDialog
-import com.fitnote.app.ui.components.GlassMorphDialog
-import com.fitnote.app.ui.components.LocalGlassBubbleDialog
+import com.fitnote.app.ui.components.GlassV3Dialog
+import com.fitnote.app.ui.components.GlassV3DialogStyles
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
+import com.fitnote.app.ui.components.GlassDialogV4
+import com.fitnote.app.ui.components.LocalGlassV3Dialog
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import com.fitnote.app.ui.components.LiquidGlassGlyphButton
 import com.fitnote.app.ui.components.LiquidGlassIconButton
-import ui.feice.mochi.navigation.mochiGuideAnchor
+import com.fitnote.app.ui.demoMochiGuideAnchor
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalWorkoutShare
@@ -210,7 +212,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
     var addAnniversaryAnchorHole by remember { mutableStateOf(true) }
     var addAnniversaryButtonBounds by remember { mutableStateOf(Rect.Zero) }
     var emptyAnniversaryPanelBounds by remember { mutableStateOf(Rect.Zero) }
-    val anniversaryBubbleHost = LocalGlassBubbleDialog.current
+    val anniversaryBubbleHost = LocalGlassV3Dialog.current
     // 只有从加号按钮发起时才在 V2 飞行期间隐藏原按钮（原位留透明点击区）；从空态卡片发起不隐藏按钮。
     var addAnniversaryFromButton by remember { mutableStateOf(true) }
     val addButtonHidden = addAnniversaryFromButton &&
@@ -367,7 +369,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("calendar-month-pager")
-                .mochiGuideAnchor("guide-calendar")
+                .demoMochiGuideAnchor("guide-calendar")
                 .height(64.dp * rows + 8.dp * (rows - 1) + 8.dp)
         ) { page ->
             val pageMonth = monthAt(page)
@@ -440,7 +442,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
                             .containerSource(planSource)
                             .containerSource(todayWorkoutSource)
                             .testTag("today-training-button")
-                            .mochiGuideAnchor("guide-today"),
+                            .demoMochiGuideAnchor("guide-today"),
                         state = todayResolution.state,
                         templateName = todaySnapshot?.name,
                         planTemplateName = todayPlanTraining?.templateName,
@@ -715,7 +717,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
         )
     }
     pendingDeleteTrainingDate?.let { date ->
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { pendingDeleteTrainingDate = null },
             modifier = Modifier.testTag("delete-day-training-dialog"),
             title = { Text("删除 ${date.replace('-', '.')} 的训练记录？") },
@@ -741,7 +743,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
         )
     }
     if (showQuickWeight) {
-        GlassDialog(visible = true, onDismissRequest = { showQuickWeight = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { showQuickWeight = false }) {
             QuickWeightDialogContent(
                 vm = vm,
                 weights = weights,
@@ -755,17 +757,16 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
         }
     }
     if (showAddAnniversary) {
-        GlassBubbleDialog(
+        GlassV3Dialog(
             visible = true,
             sourceBounds = addAnniversaryAnchor,
             onDismissRequest = { showAddAnniversary = false },
             iconRes = if (addAnniversaryFromButton) com.fitnote.app.R.drawable.ic_add else null,
             iconTint = MaterialTheme.colorScheme.primary,
-            maxWidth = 560.dp,
-            verticalMargin = 24.dp,
-            panelCornerRadius = 30.dp,
-            anchorCornerRadius = if (addAnniversaryFromButton) null else 24.dp,
-            anchorHole = addAnniversaryAnchorHole,
+            style = GlassV3DialogStyles.Standard.copy(
+                anchorCornerRadius = if (addAnniversaryFromButton) null else 24.dp,
+                anchorHole = addAnniversaryAnchorHole
+            ),
             content = {
                 AddAnniversaryDialogContent(
                     vm = vm,
@@ -776,15 +777,11 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
         )
     }
     editingAnniversary?.let { editing ->
-        GlassMorphDialog(
+        GlassV4Dialog(
             visible = true,
             sourceBounds = editingAnniversaryAnchor,
             onDismissRequest = { editingAnniversary = null },
-            maxWidth = 560.dp,
-            verticalMargin = 24.dp,
-            contentPadding = 0.dp,
-            panelCornerRadius = 30.dp,
-            anchorCornerRadius = 24.dp
+            style = GlassV4DialogStyles.Large.copy(anchorCornerRadius = 24.dp)
         ) {
             AddAnniversaryDialogContent(
                 vm = vm,
@@ -1269,7 +1266,7 @@ private fun DayTypeDialog(
         if (result is DayTypeResult.Rejected) error = result.message
     }
 
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassDialogV4(visible = true, onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1611,7 +1608,7 @@ internal fun AnniversaryDeleteConfirmDialog(
     onConfirm: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassDialogV4(visible = true, onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().testTag("delete-anniversary-dialog").padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

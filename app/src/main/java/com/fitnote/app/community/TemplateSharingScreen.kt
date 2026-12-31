@@ -14,21 +14,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,11 +38,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -53,41 +51,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.core.graphics.toColorInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.R
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.ui.TEMPLATE_COLORS
 import com.fitnote.app.ui.colorFromHex
 import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.GlassSegmentedTabs
-import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.GlassDialog
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.GlassInputField
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassMoreMenuButton
+import com.fitnote.app.ui.components.GlassMoreMenuItem
+import com.fitnote.app.ui.components.GlassMoreMenuStyle
 import com.fitnote.app.ui.components.GlassSearchField
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.LiquidGlassIconButton
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
-import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.PrivateShareSheet
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ProgressiveBlurFade
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.TextShareSheet
 import com.fitnote.app.ui.components.TopChrome
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.chromeHeight
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.fitFlatCardSurface
-import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.rememberTopChromeState
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.rememberGlassMoreMenuState
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.components.rememberTopChromeState
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -130,24 +120,13 @@ fun TemplateSharingRoute(
         onRequestOffline = vm::requestOffline,
         onCancelOffline = vm::cancelOffline,
         onConfirmOffline = vm::confirmOffline,
-        onCopyShare = { id ->
-            vm.shareText(id)?.let { clipboard.setText(AnnotatedString(it)) }
+        onCopyTextShare = {
+            state.textShare?.text?.let { clipboard.setText(AnnotatedString(it)) }
         },
         onDismissMessage = vm::dismissMessage,
         initialFocusId = initialFocusId,
-        onSharePrivate = vm::sharePrivateLink,
-        onDismissPrivateShare = vm::dismissPrivateShare,
-        onCopyPrivateLink = {
-            state.privateShare?.shareUrl?.let { clipboard.setText(AnnotatedString(it)) }
-        },
-        onCopyPrivateText = {
-            vm.privateShareText()?.let { clipboard.setText(AnnotatedString(it)) }
-        },
-        onRevokePrivateLink = vm::revokePrivateLink,
-        onRegeneratePrivateLink = vm::regeneratePrivateLink,
-        onPublishRecord = vm::publishRecord,
-        onRevokeRecord = vm::revokeRecord,
-        onRegenerateRecordLink = vm::regenerateRecordLink
+        onOpenTextShare = vm::openTextShare,
+        onDismissTextShare = vm::dismissTextShare
     )
 }
 
@@ -169,25 +148,19 @@ fun TemplateSharingScreen(
     onRequestOffline: (Long) -> Unit,
     onCancelOffline: () -> Unit,
     onConfirmOffline: () -> Unit,
-    onCopyShare: (Long) -> Unit,
+    onCopyTextShare: () -> Unit = {},
     onDismissMessage: () -> Unit,
     initialFocusId: Long? = null,
-    onSharePrivate: (String) -> Unit = {},
-    onDismissPrivateShare: () -> Unit = {},
-    onCopyPrivateLink: () -> Unit = {},
-    onCopyPrivateText: () -> Unit = {},
-    onRevokePrivateLink: () -> Unit = {},
-    onRegeneratePrivateLink: () -> Unit = {},
-    onPublishRecord: (Long) -> Unit = {},
-    onRevokeRecord: (Long) -> Unit = {},
-    onRegenerateRecordLink: (Long) -> Unit = {}
+    onOpenTextShare: (String) -> Unit = {},
+    onDismissTextShare: () -> Unit = {}
 ) {
     var keyword by rememberSaveable { mutableStateOf(state.keyword) }
     LaunchedEffect(state.keyword) { keyword = state.keyword }
     var subTab by rememberSaveable { mutableIntStateOf(if (initialFocusId != null) 1 else 0) }
     LaunchedEffect(initialFocusId) { if (initialFocusId != null) subTab = 1 }
-    BackHandler(enabled = state.form != null || state.pendingOffline != null) {
+    BackHandler(enabled = state.form != null || state.pendingOffline != null || state.textShare != null) {
         when {
+            state.textShare != null -> onDismissTextShare()
             state.pendingOffline != null -> onCancelOffline()
             state.form != null -> onCancelForm()
         }
@@ -209,26 +182,27 @@ fun TemplateSharingScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().testTag("sharing-list"),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = chromeHeight + 8.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = chromeHeight + 8.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 overscrollEffect = pageOverscrollEffect
             ) {
                 state.message?.let { message ->
                     item("message") { SharingMessage(message, state.messageIsError, onDismissMessage) }
                 }
                 if (subTab == 0) {
-                item("publish-title") {
-                    SectionTitle("从本地模板发布", "提交时保存当前模板快照，后续修改本地模板不会改写待审核分享。")
-                }
                 if (state.localLoading) {
                     item("local-loading") {
                         Row(
-                            modifier = Modifier.testTag("sharing-local-loading"),
+                            modifier = Modifier.testTag("sharing-local-loading").padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            CircularProgressIndicator(Modifier.heightIn(min = 20.dp, max = 20.dp))
-                            Text("正在读取本地模板…")
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                "正在读取本地模板…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -248,7 +222,7 @@ fun TemplateSharingScreen(
                         Text(
                             "暂无本地模板。请先在“训练”中创建模板，再回来分享。",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("sharing-local-empty")
+                            modifier = Modifier.testTag("sharing-local-empty").padding(vertical = 6.dp)
                         )
                     }
                 }
@@ -256,45 +230,40 @@ fun TemplateSharingScreen(
                     LocalTemplateShareCard(
                         template = template,
                         onPublish = { onBeginPublish(template.id) },
-                        onSharePrivate = { onSharePrivate(template.id) }
+                        onShareText = { onOpenTextShare(template.id) }
                     )
                 }
                 } else {
-                item("mine-title") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionTitle("我的分享", "待审核、已上架、驳回和下架状态均以服务器响应为准。")
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GlassSearchField(
-                                value = keyword,
-                                onValueChange = { keyword = it },
-                                placeholder = "搜索我的分享",
-                                onSearch = { onSearch(keyword) },
-                                modifier = Modifier.weight(1f),
-                                inputModifier = Modifier.testTag("sharing-search-input")
-                            )
-                            LiquidGlassButton(
-                                text = "搜索",
-                                onClick = { onSearch(keyword) },
-                                enabled = !state.sharesLoading,
-                                tint = MaterialTheme.colorScheme.primary,
-                                compact = true,
-                                modifier = Modifier.testTag("sharing-search-submit")
-                            )
-                        }
-                        if (state.keyword.isNotBlank()) {
-                            LiquidGlassButton(
-                                text = "清除搜索",
-                                onClick = {
-                                    keyword = ""
-                                    onSearch("")
-                                },
-                                compact = true,
-                                modifier = Modifier.testTag("sharing-search-clear")
-                            )
-                        }
+                item("search") {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassSearchField(
+                            value = keyword,
+                            onValueChange = { keyword = it },
+                            placeholder = "搜索我的分享",
+                            onSearch = { onSearch(keyword) },
+                            modifier = Modifier.weight(1f),
+                            inputModifier = Modifier.testTag("sharing-search-input"),
+                            height = 40.dp,
+                            leadingIconRes = R.drawable.ic_search,
+                            showClear = keyword.isNotBlank(),
+                            clearTestTag = "sharing-search-clear",
+                            onClear = {
+                                keyword = ""
+                                onSearch("")
+                            }
+                        )
+                        LiquidGlassButton(
+                            text = "搜索",
+                            onClick = { onSearch(keyword) },
+                            enabled = !state.sharesLoading,
+                            tint = MaterialTheme.colorScheme.primary,
+                            compact = true,
+                            modifier = Modifier.testTag("sharing-search-submit")
+                        )
                     }
                 }
                 if (state.sharesLoading) {
@@ -321,7 +290,7 @@ fun TemplateSharingScreen(
                             if (state.keyword.isBlank()) "还没有分享，选择上方的本地模板开始发布。"
                             else "没有找到匹配的分享。",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("sharing-empty")
+                            modifier = Modifier.testTag("sharing-empty").padding(vertical = 6.dp)
                         )
                     }
                 }
@@ -329,14 +298,9 @@ fun TemplateSharingScreen(
                     SharedTemplateCard(
                         record = record,
                         busy = state.busyShareId == record.id,
-                        canCopy = record.status.canCopyShareInfo || record.isLinkOnly,
                         onEdit = { onBeginEdit(record.id) },
-                        onCopy = { onCopyShare(record.id) },
                         onOffline = { onRequestOffline(record.id) },
-                        onResubmit = { onResubmit(record.id) },
-                        onPublish = { onPublishRecord(record.id) },
-                        onRevoke = { onRevokeRecord(record.id) },
-                        onRegenerate = { onRegenerateRecordLink(record.id) }
+                        onResubmit = { onResubmit(record.id) }
                     )
                 }
                 state.loadMoreError?.let { error ->
@@ -384,27 +348,22 @@ fun TemplateSharingScreen(
                         onClick = onBack,
                         modifier = Modifier.testTag("sharing-back")
                     )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "发布与管理分享",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            if (state.signedIn) state.serverUrl else "本地使用不受登录状态影响",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        "发布与管理分享",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (state.signedIn) {
                         val refreshing = if (subTab == 0) state.localLoading else state.sharesLoading
-                        LiquidGlassButton(
-                            text = if (refreshing) "刷新中" else "刷新",
+                        LiquidGlassIconButton(
+                            iconRes = R.drawable.ic_refresh,
+                            contentDescription = if (refreshing) "刷新中" else "刷新",
                             onClick = { if (subTab == 0) onReload() else onRefresh() },
                             enabled = !refreshing,
-                            compact = true,
+                            size = 40.dp,
                             modifier = Modifier.testTag("sharing-refresh")
                         )
                     }
@@ -433,7 +392,7 @@ fun TemplateSharingScreen(
         )
     }
     state.pendingOffline?.let { record ->
-        GlassDialog(visible = true, onDismissRequest = onCancelOffline) {
+        GlassDialogV4(visible = true, onDismissRequest = onCancelOffline) {
             Column(
                 Modifier.fillMaxWidth().padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -460,19 +419,14 @@ fun TemplateSharingScreen(
             }
         }
     }
-    state.privateShare?.let { share ->
-        PrivateShareSheet(
+    state.textShare?.let { share ->
+        TextShareSheet(
             kindLabel = "模板",
             name = share.name,
-            meta = "${share.actionCount} 个动作 · ${share.totalSets} 组",
-            shareCode = share.shareCode,
-            shareUrl = share.shareUrl,
-            busy = state.privateShareBusy,
-            onCopyLink = onCopyPrivateLink,
-            onCopyText = onCopyPrivateText,
-            onRevoke = onRevokePrivateLink,
-            onRegenerate = onRegeneratePrivateLink,
-            onDismiss = onDismissPrivateShare
+            meta = share.meta,
+            text = share.text,
+            onCopy = onCopyTextShare,
+            onDismiss = onDismissTextShare
         )
     }
 }
@@ -515,22 +469,52 @@ private fun SharingMessage(message: String, isError: Boolean, onDismiss: () -> U
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
             .testTag("sharing-message")
-            .background(tint, RoundedCornerShape(18.dp))
-            .padding(start = 14.dp, end = 6.dp),
+            .background(tint, RoundedCornerShape(16.dp))
+            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(message, Modifier.weight(1f).padding(vertical = 10.dp), color = foreground)
-        LiquidGlassButton(text = "知道了", onClick = onDismiss, compact = true)
+        Text(
+            message,
+            Modifier.weight(1f).padding(vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = foreground
+        )
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onDismiss)
+                .semantics { contentDescription = "知道了" }
+                .testTag("sharing-message-dismiss"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_close),
+                contentDescription = null,
+                tint = foreground,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
 }
 
 @Composable
-private fun SectionTitle(title: String, detail: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun StatusChip(
+    text: String,
+    container: Color,
+    content: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(shape = RoundedCornerShape(6.dp), color = container, modifier = modifier) {
+        Text(
+            text,
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = content,
+            maxLines = 1
+        )
     }
 }
 
@@ -538,222 +522,227 @@ private fun SectionTitle(title: String, detail: String) {
 private fun LocalTemplateShareCard(
     template: LocalShareTemplate,
     onPublish: () -> Unit,
-    onSharePrivate: () -> Unit = {}
+    onShareText: () -> Unit
 ) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Row(
         Modifier
             .fillMaxWidth()
             .testTag("sharing-local-template-${template.id}")
             .fitFlatCardSurface(
-                shape = RoundedCornerShape(24.dp),
-                shadowElevation = 14.dp,
-                shadowAlpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.32f else 0.12f
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 8.dp,
+                shadowAlpha = if (dark) 0.30f else 0.08f
             )
-            .padding(14.dp),
+            .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // 固定宽高，避免长模板名/大字号把右侧按钮挤出卡片。
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = parseColor(template.color, MaterialTheme.colorScheme.primary)
+            shape = RoundedCornerShape(10.dp),
+            color = parseColor(template.color, MaterialTheme.colorScheme.primary),
+            modifier = Modifier.size(36.dp)
         ) {
-            Spacer(Modifier.widthIn(min = 46.dp).heightIn(min = 46.dp))
+            Spacer(Modifier.fillMaxWidth())
         }
-        Column(Modifier.weight(1f)) {
-            Text(template.name.ifBlank { "未命名模板" }, fontWeight = FontWeight.Bold)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                template.name.ifBlank { "未命名模板" },
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 "${template.actionCount} 个动作 · 目标 ${template.totalSets} 组",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        LiquidGlassButton(
-            text = "分享给朋友",
-            onClick = onSharePrivate,
+        LiquidGlassIconButton(
+            iconRes = R.drawable.ic_share,
+            contentDescription = "文本分享",
+            onClick = onShareText,
             tint = MaterialTheme.colorScheme.primary,
-            compact = true,
-            modifier = Modifier.testTag("sharing-private-${template.id}")
+            size = 36.dp,
+            modifier = Modifier.testTag("sharing-text-${template.id}")
         )
         LiquidGlassButton(
-            text = "发布",
+            text = "发布到广场",
             onClick = onPublish,
+            tint = MaterialTheme.colorScheme.primary,
             compact = true,
             modifier = Modifier.testTag("sharing-publish-${template.id}")
         )
     }
 }
 
+/** 卡片「更多」菜单里的一条动作；主操作直接放在卡片上，其余动作收进 ⋯。 */
+private class ShareMoreAction(
+    val label: String,
+    val destructive: Boolean,
+    val divider: Boolean,
+    val onClick: () -> Unit
+)
+
+private val ShareMoreMenuStyle = GlassMoreMenuStyle(
+    panelWidth = 188.dp,
+    panelCornerRadius = 18.dp,
+    panelPadding = 6.dp,
+    itemHeight = 44.dp,
+    itemCornerRadius = 12.dp,
+    dividerInset = 10.dp,
+    screenMargin = 8.dp,
+    buttonSize = 34.dp
+)
+
 @Composable
 private fun SharedTemplateCard(
     record: SharedTemplateRecord,
     busy: Boolean,
-    canCopy: Boolean,
     onEdit: () -> Unit,
-    onCopy: () -> Unit,
     onOffline: () -> Unit,
-    onResubmit: () -> Unit,
-    onPublish: () -> Unit = {},
-    onRevoke: () -> Unit = {},
-    onRegenerate: () -> Unit = {}
+    onResubmit: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val status = record.status
+    val menuState = rememberGlassMoreMenuState()
+
+    // 只保留广场渠道：已驳回/已下架给「重新提交」，其余给「编辑」；待审/已上架可从 ⋯ 撤回或下架。
+    val primaryIsEdit = !(status == SharedTemplateStatus.REJECTED || status == SharedTemplateStatus.OFFLINE)
+    val primaryLabel = when {
+        !primaryIsEdit -> if (busy) "提交中…" else "重新提交"
+        else -> "编辑"
+    }
+    val primaryTag = if (!primaryIsEdit) "sharing-resubmit-${record.id}" else "sharing-edit-${record.id}"
+    val primaryAction = if (!primaryIsEdit) onResubmit else onEdit
+
+    val moreActions = buildList {
+        if (!primaryIsEdit) {
+            add(ShareMoreAction("编辑", destructive = false, divider = false, onClick = onEdit))
+        }
+        if (status == SharedTemplateStatus.PENDING || status == SharedTemplateStatus.APPROVED) {
+            add(
+                ShareMoreAction(
+                    label = if (status == SharedTemplateStatus.PENDING) "撤回分享" else "下架分享",
+                    destructive = true,
+                    divider = !primaryIsEdit,
+                    onClick = onOffline
+                )
+            )
+        }
+    }
+
+    // 紧凑行：① 色块 + 名称 + 徽标；② 一行 meta（有介绍才多一行）；③ 右下角主按钮 + ⋯。
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("sharing-record-${record.id}")
             .fitFlatCardSurface(
-                shape = RoundedCornerShape(24.dp),
-                shadowElevation = 14.dp,
-                shadowAlpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.32f else 0.12f
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 8.dp,
+                shadowAlpha = if (dark) 0.30f else 0.08f
             )
-            .padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+            .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    record.name,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                if (record.isLinkOnly) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            "仅链接可见",
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("sharing-visibility-${record.id}"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = statusColor(record.status)
-                ) {
-                    Text(
-                        record.status.label,
-                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("sharing-status-${record.id}"),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = parseColor(record.coverColor, colors.primary),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Spacer(Modifier.fillMaxWidth())
             }
             Text(
-                record.description.ifBlank { "暂无介绍" },
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                record.name,
+                Modifier.weight(1f),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+            val (container, content) = statusColors(status)
+            StatusChip(
+                text = status.label,
+                container = container,
+                content = content,
+                modifier = Modifier.testTag("sharing-status-${record.id}")
+            )
+        }
+        Text(
+            buildString {
+                append("${record.actionCount} 动作 · ${record.totalSets} 组 · 浏览 ${record.viewCount} · 下载 ${record.downloadCount}")
+                record.createTime?.let { append(" · ").append(shortShareTime(it)) }
+            },
+            Modifier.padding(start = 44.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (record.description.isNotBlank()) {
             Text(
-                "${record.actionCount} 个动作 · ${record.totalSets} 组 · 浏览 ${record.viewCount} · 下载 ${record.downloadCount}",
-                style = MaterialTheme.typography.labelMedium
+                record.description,
+                Modifier.padding(start = 44.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            record.createTime?.let {
-                Text("提交时间：${it.replace('T', ' ').take(16)}", style = MaterialTheme.typography.labelSmall)
-            }
-            if (record.status == SharedTemplateStatus.REJECTED ||
-                record.status == SharedTemplateStatus.OFFLINE
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .testTag("sharing-reason-${record.id}")
-                        .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(14.dp))
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        "原因：${record.rejectReason ?: if (record.status == SharedTemplateStatus.OFFLINE) "分享已下架，可修改后重新提交审核" else "未提供原因"}",
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                LiquidGlassButton(
-                    text = "编辑",
-                    onClick = onEdit,
-                    enabled = !busy,
-                    compact = true,
-                    modifier = Modifier.weight(1f).testTag("sharing-edit-${record.id}")
+        }
+        if (status == SharedTemplateStatus.REJECTED || status == SharedTemplateStatus.OFFLINE) {
+            Text(
+                "原因：${record.rejectReason ?: if (status == SharedTemplateStatus.OFFLINE) "分享已下架，可修改后重新提交审核" else "未提供原因"}",
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 44.dp, top = 2.dp)
+                    .testTag("sharing-reason-${record.id}"),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+        ) {
+            LiquidGlassButton(
+                text = primaryLabel,
+                onClick = primaryAction,
+                enabled = !busy,
+                tint = if (primaryIsEdit) null else colors.primary,
+                compact = true,
+                modifier = Modifier.testTag(primaryTag)
+            )
+            if (moreActions.isNotEmpty()) {
+                GlassMoreMenuButton(
+                    items = moreActions.map { GlassMoreMenuItem(it.label, it.destructive, it.divider) },
+                    onItemClick = { index ->
+                        // 单选菜单：点完任一项立即收起，再执行动作（弹窗/提示不会被菜单挡住）。
+                        menuState.close()
+                        if (!busy) moreActions.getOrNull(index)?.onClick?.invoke()
+                    },
+                    iconRes = R.drawable.ic_more_vertical,
+                    contentDescription = "更多操作",
+                    style = ShareMoreMenuStyle,
+                    state = menuState,
+                    modifier = Modifier.testTag("sharing-more-${record.id}")
                 )
-                when (record.status) {
-                    SharedTemplateStatus.APPROVED -> LiquidGlassButton(
-                        text = "复制分享信息",
-                        onClick = onCopy,
-                        enabled = canCopy && !busy,
-                        tint = MaterialTheme.colorScheme.primary,
-                        compact = true,
-                        modifier = Modifier.weight(1f).testTag("sharing-copy-${record.id}")
-                    )
-                    SharedTemplateStatus.PENDING -> if (record.isLinkOnly) LiquidGlassButton(
-                        text = "复制链接",
-                        onClick = onCopy,
-                        enabled = canCopy && !busy,
-                        tint = MaterialTheme.colorScheme.primary,
-                        compact = true,
-                        modifier = Modifier.weight(1f).testTag("sharing-copy-${record.id}")
-                    )
-                    SharedTemplateStatus.HIDDEN -> Unit
-                    SharedTemplateStatus.REJECTED,
-                    SharedTemplateStatus.OFFLINE -> LiquidGlassButton(
-                        text = if (busy) "提交中…" else "重新提交",
-                        onClick = onResubmit,
-                        enabled = !busy,
-                        tint = MaterialTheme.colorScheme.primary,
-                        compact = true,
-                        modifier = Modifier.weight(1f).testTag("sharing-resubmit-${record.id}")
-                    )
-                    else -> Unit
-                }
             }
-            if (record.isLinkOnly && record.status != SharedTemplateStatus.HIDDEN) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    LiquidGlassButton(
-                        text = "发布到广场",
-                        onClick = onPublish,
-                        enabled = !busy,
-                        tint = MaterialTheme.colorScheme.primary,
-                        compact = true,
-                        modifier = Modifier.weight(1f).testTag("sharing-publish-record-${record.id}")
-                    )
-                    LiquidGlassButton(
-                        text = "失效链接",
-                        onClick = onRevoke,
-                        enabled = !busy,
-                        compact = true,
-                        modifier = Modifier.weight(1f).testTag("sharing-revoke-record-${record.id}")
-                    )
-                    LiquidGlassButton(
-                        text = "重新生成",
-                        onClick = onRegenerate,
-                        enabled = !busy,
-                        compact = true,
-                        modifier = Modifier.weight(1f).testTag("sharing-regen-record-${record.id}")
-                    )
-                }
-            }
-            if (record.status == SharedTemplateStatus.PENDING ||
-                record.status == SharedTemplateStatus.APPROVED
-            ) {
-                if (!record.isLinkOnly) {
-                LiquidGlassButton(
-                    text = if (record.status == SharedTemplateStatus.PENDING) "撤回分享" else "下架分享",
-                    onClick = onOffline,
-                    enabled = !busy,
-                    compact = true,
-                    modifier = Modifier.align(Alignment.End).testTag("sharing-offline-${record.id}")
-                )
-                }
-            }
+        }
     }
 }
-
 @Composable
 private fun ShareFormDialog(
     form: TemplateShareForm,
@@ -764,8 +753,7 @@ private fun ShareFormDialog(
     onSubmit: () -> Unit
 ) {
     val publishing = form.mode == ShareFormMode.PUBLISH
-    val publishingRecord = form.mode == ShareFormMode.PUBLISH_RECORD
-    GlassDialog(visible = true, onDismissRequest = { if (!form.submitting) onCancel() }) {
+    GlassDialogV4(visible = true, onDismissRequest = { if (!form.submitting) onCancel() }) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -775,20 +763,13 @@ private fun ShareFormDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    when {
-                        publishing -> "发布本地模板"
-                        publishingRecord -> "发布到广场"
-                        else -> "编辑分享"
-                    },
+                    if (publishing) "发布到广场" else "编辑分享",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    when {
-                        publishing -> "来源：${form.sourceName} · ${form.actionCount} 个动作 · ${form.totalSets} 组"
-                        publishingRecord -> "来源：${form.sourceName} · ${form.actionCount} 个动作 · ${form.totalSets} 组。补齐展示信息后会显示在广场卡片与详情里，仅链接分享不受影响。"
-                        else -> "分享编号 ${form.recordId}。保存后回到待审核，避免未经审核的修改直接出现在广场。"
-                    },
+                    if (publishing) "来源：${form.sourceName} · ${form.actionCount} 个动作 · ${form.totalSets} 组"
+                    else "分享编号 ${form.recordId}。保存后回到待审核，避免未经审核的修改直接出现在广场。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 GlassInputField(
@@ -866,10 +847,9 @@ private fun ShareFormDialog(
                         )
                     }
                 }
-                if (publishing || publishingRecord) {
+                if (publishing) {
                     Text(
-                        if (publishingRecord) "提交后进入审核（机审可直接上架，存疑进人工队列）；仅链接分享与已发链接不受影响。"
-                        else "提交后进入待审核。服务失败时不会写入本地模板，也不会改动训练事实。",
+                        "提交后进入待审核。服务失败时不会写入本地模板，也不会改动训练事实。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -887,7 +867,7 @@ private fun ShareFormDialog(
                     LiquidGlassButton(
                         text = when {
                             form.submitting -> "正在提交…"
-                            publishing || publishingRecord -> "提交发布"
+                            publishing -> "提交发布"
                             else -> "保存并重新审核"
                         },
                         onClick = onSubmit,
@@ -973,14 +953,23 @@ private fun InlineProblem(
     }
 }
 
-@Composable
-private fun statusColor(status: SharedTemplateStatus): Color = when (status) {
-    SharedTemplateStatus.PENDING -> MaterialTheme.colorScheme.tertiaryContainer
-    SharedTemplateStatus.APPROVED -> Color(0xFFD9F7E6)
-    SharedTemplateStatus.REJECTED,
-    SharedTemplateStatus.OFFLINE,
-    SharedTemplateStatus.HIDDEN -> MaterialTheme.colorScheme.errorContainer
-    SharedTemplateStatus.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant
+/** 状态徽标配色（底色 + 文字色）：浅橙待审核 / 青绿已上架 / 玫红异常态 / 灰未知，深浅主题都保持可读。 */
+private fun statusColors(status: SharedTemplateStatus): Pair<Color, Color> {
+    val accent = when (status) {
+        SharedTemplateStatus.PENDING -> Color(0xFFD97A10)
+        SharedTemplateStatus.APPROVED -> Color(0xFF0E9A76)
+        SharedTemplateStatus.REJECTED,
+        SharedTemplateStatus.OFFLINE,
+        SharedTemplateStatus.HIDDEN -> Color(0xFFD23E66)
+        SharedTemplateStatus.UNKNOWN -> Color(0xFF6B7280)
+    }
+    return accent.copy(alpha = 0.16f) to accent
+}
+
+/** 元信息行里的提交时间只保留「月-日 时:分」：2026-12-31T11:42:00 → 12-31 11:42。 */
+private fun shortShareTime(raw: String): String {
+    val normalized = raw.replace('T', ' ')
+    return if (normalized.length >= 16) normalized.substring(5, 16) else normalized
 }
 
 private fun parseColor(raw: String, fallback: Color): Color = runCatching {

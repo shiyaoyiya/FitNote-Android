@@ -390,10 +390,9 @@ private fun BottomBarGlass(
     content: @Composable RowScope.() -> Unit
 ) {
     val capsuleShape: () -> Shape = remember { { Capsule() } }
-    val previewLight = isLightTheme && LocalFitLightEdgeHighlightPreview.current
-    val mainHighlight: () -> Highlight? = remember(rimHighlight, isLightTheme, previewLight) {
+    val mainHighlight: () -> Highlight? = remember(rimHighlight, isLightTheme) {
         // 深色模式 / 浅色高光预览：不用整圈高光描边，改由外层 fitGlassEdgeHighlight 画内收高光
-        { if (rimHighlight && isLightTheme && !previewLight) Highlight.Default else null }
+        { if (rimHighlight && isLightTheme) Highlight.Default else null }
     }
     val density = LocalDensity.current
     val pillWidthPx = with(density) { 72.dp.toPx() }
@@ -527,7 +526,6 @@ private fun BottomBarGlass(
             )
             .then(
                 when {
-                    previewLight && rimHighlight -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.8f, light = true)
                     !isLightTheme && rimHighlight -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.30f)
                     else -> Modifier
                 }

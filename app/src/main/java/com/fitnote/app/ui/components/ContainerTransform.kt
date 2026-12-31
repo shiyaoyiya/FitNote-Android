@@ -75,23 +75,19 @@ object ContainerMotion {
         1f - Ease.transform(1f - f)
     }
 
-    fun enterSpec(animatorScale: Float, motionScale: Float): TweenSpec<Float> =
-        tween(durationMs(animatorScale, motionScale, 1f), easing = Ease)
+    fun enterSpec(animatorScale: Float): TweenSpec<Float> =
+        tween(durationMs(animatorScale, 1f), easing = Ease)
 
-    fun exitSpec(animatorScale: Float, motionScale: Float, fromProgress: Float): TweenSpec<Float> =
-        tween(durationMs(animatorScale, motionScale, fromProgress), easing = ReverseEase)
+    fun exitSpec(animatorScale: Float, fromProgress: Float): TweenSpec<Float> =
+        tween(durationMs(animatorScale, fromProgress), easing = ReverseEase)
 
-    private fun durationMs(animatorScale: Float, motionScale: Float, fraction: Float): Int {
-        val slow = motionScale.coerceIn(0.25f, 8f)
+    private fun durationMs(animatorScale: Float, fraction: Float): Int {
         val anim = animatorScale.coerceIn(0.1f, 3f)
-        // 除以系统 animator duration scale 补偿：墙钟时长恒等于 420ms × 慢放倍率 × 剩余进度。
-        val ms = (DurationMs * slow * fraction.coerceIn(0.02f, 1f) / anim).roundToInt()
+        // 除以系统 animator duration scale 补偿：墙钟时长恒等于 420ms × 剩余进度。
+        val ms = (DurationMs * fraction.coerceIn(0.02f, 1f) / anim).roundToInt()
         return ms.coerceAtLeast(MinMs)
     }
 }
-
-/** 调试页慢放倍率：只有 `lab/container/{key}` 测试子页读取它（由调试页滑杆写入），业务页恒为 1×。 */
-val LocalContainerMotionScale = compositionLocalOf { 1f }
 
 /** 根布局下发系统 animator duration scale，用于时长补偿（墙钟时长不受系统动画缩放影响）。 */
 val LocalContainerAnimatorScale = compositionLocalOf { 1f }
@@ -144,7 +140,7 @@ val LocalContainerTransformBack = staticCompositionLocalOf<(() -> Unit)?> { null
  * - 元素自身的画面跟着容器一起放大并交叉淡出，目的页整页从同一矩形长出来、逐渐铺满全屏，不额外套悬浮卡片；
  * - 背景在展开过程逐渐压暗，容器铺满后交给目的页背景；
  * - 进入/收回同一条 [progress]（0=来源，1=全屏），预测性返回拖动由根布局统一接管（与训练页同款浮层），
- *   松手提交 = 剩余进度 × 总时长 × 慢放倍率；取消则回弹到整屏。
+ *   松手提交 = 剩余进度 × 总时长；取消则回弹到整屏。
  */
 @Composable
 fun ContainerTransformPage(
@@ -157,7 +153,6 @@ fun ContainerTransformPage(
     content: @Composable BoxScope.() -> Unit
 ) {
     val motionOn = LocalMotionEnabled.current
-    val motionScale = LocalContainerMotionScale.current
     val animatorScale = LocalContainerAnimatorScale.current
     val containerState = LocalContainerTransitionState.current
     val pageBackground = MaterialTheme.colorScheme.background
@@ -216,7 +211,7 @@ fun ContainerTransformPage(
             }
         }
         withFrameNanos { }
-        progress.animateTo(1f, ContainerMotion.enterSpec(animatorScale, motionScale))
+        progress.animateTo(1f, ContainerMotion.enterSpec(animatorScale))
         if (!reversing && !gestureActive && progress.value >= 0.999f) {
             settled = true
             alreadyEntered = true
@@ -244,7 +239,7 @@ fun ContainerTransformPage(
                 scope.launch {
                     if (progress.value > 0.01f) {
                         val from = progress.value.coerceIn(0.02f, 1f)
-                        progress.animateTo(0f, ContainerMotion.exitSpec(animatorScale, motionScale, from))
+                        progress.animateTo(0f, ContainerMotion.exitSpec(animatorScale, from))
                     }
                     // 收回来源落定的一帧再出栈，避免出栈早于最后一帧导致跳回整屏。
                     withFrameNanos { }

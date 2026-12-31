@@ -128,12 +128,6 @@ internal object FitDarkPalette {
 val LocalFitGlassInsideDialog = compositionLocalOf { false }
 
 /**
- * 浅色模式高光方案预览开关：仅在「浅色高光」调试页内打开，让原版浅色组件改用内收高光
- * （顶部白高光 + 两侧/底部淡灰阴影），用来和现状做前后对比；不影响业务默认。
- */
-val LocalFitLightEdgeHighlightPreview = compositionLocalOf { false }
-
-/**
  * 深色模式玻璃「内收极浅高光」：替代整圈高光描边。
  * - 沿形状内壁（往内缩 1dp）画一圈 0.75dp 细亮线，用 horizontalGradient 控制明暗：
  *   中间最亮（白 α≈0.26–0.30），向左右柔和渐隐；长胶囊/圆角矩形会顺着圆角自然过渡到两端圆弧，
@@ -330,13 +324,11 @@ fun Modifier.fitLiquidGlassSurface(
     shadowAlpha: Float? = null,
     shadowEnabled: Boolean = true,
     innerLight: Float? = null,
-    fallbackColor: Color? = null,
-    allowLightEdgeHighlight: Boolean = true
+    fallbackColor: Color? = null
 ): Modifier {
     val backdrop = LocalSurfaceBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val previewLight = !dark && allowLightEdgeHighlight && LocalFitLightEdgeHighlightPreview.current
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     if (!useGlass || backdrop == null) {
         if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
@@ -363,7 +355,7 @@ fun Modifier.fitLiquidGlassSurface(
     val baseSurface = surfaceColor ?: if (dark) FitDarkPalette.ButtonSurface.copy(alpha = FitDarkPalette.ButtonSurfaceAlpha)
         else Color(0xFFFAFAFA).copy(alpha = 0.5f)
     val resolvedShadowAlpha = shadowAlpha ?: if (dark) 0.32f else 0.12f
-    val resolvedInnerLight = innerLight ?: if (dark) 0.06f else if (previewLight) 0.10f else 0.5f
+    val resolvedInnerLight = innerLight ?: if (dark) 0.06f else 0.5f
     val noEdge = LocalFitGlassInsideDialog.current
     return this.then(
         Modifier.drawBackdrop(
@@ -379,14 +371,13 @@ fun Modifier.fitLiquidGlassSurface(
                     chromaticAberration = chromaticAberration
                 )
             },
-            highlight = { if (dark || previewLight) null else fitGlassHighlight() },
+            highlight = { if (dark) null else fitGlassHighlight() },
             shadow = if (shadowEnabled) {
                 {
                     Shadow(
                         radius = shadowRadius,
                         offset = DpOffset(0.dp, shadowOffsetY),
-                        color = if (previewLight) Color(0xFF5B6072).copy(alpha = 0.14f)
-                        else Color.Black.copy(alpha = resolvedShadowAlpha)
+                        color = Color.Black.copy(alpha = resolvedShadowAlpha)
                     )
                 }
             } else null,
@@ -409,7 +400,6 @@ fun Modifier.fitLiquidGlassSurface(
     ).then(
         when {
             dark && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.26f, circular = shape == CircleShape)
-            previewLight && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.8f, light = true)
             else -> Modifier
         }
     )
@@ -540,8 +530,7 @@ fun GlassSearchField(
                     refractionAmount = 26.dp,
                     depthEffect = true,
                     shadowRadius = 10.dp,
-                    shadowOffsetY = 2.dp,
-                    allowLightEdgeHighlight = false
+                    shadowOffsetY = 2.dp
                 )
                 .border(1.5.dp, colors.primary.copy(alpha = 0.55f * focusGlow), shape)
         }
@@ -664,8 +653,7 @@ fun GlassInputField(
                         refractionAmount = 22.dp,
                         shadowEnabled = false,
                         surfaceColor = if (isError) colors.errorContainer.copy(alpha = .45f) else null,
-                        fallbackColor = colors.surfaceVariant.copy(alpha = .45f),
-                        allowLightEdgeHighlight = false
+                        fallbackColor = colors.surfaceVariant.copy(alpha = .45f)
                     )
                     .border(
                         1.5.dp,

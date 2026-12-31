@@ -473,6 +473,7 @@ class DevicePlanSquareE2ETest {
         waitTag("sharing-card-$shareId", 25_000)
         waitText("已上架")
         assertFalse("收藏已下线：我的分享卡片不应出现收藏数", textExists("收藏", substring = true))
+        // 已上架卡片主操作是「编辑」（链接渠道已下线，不再有复制链接）。
         scrollClick("sharing-edit-$shareId")
         waitTag("plan-share-form")
         assertTrue("编辑弹窗标题应为修改展示信息", textExists("修改展示信息"))
@@ -495,7 +496,8 @@ class DevicePlanSquareE2ETest {
         step("12. 我的分享：下架")
         val planBeforeOffline = runBlocking { dao.plan()!! }
         val slotsBeforeOffline = runBlocking { dao.planSlots() }
-        scrollClick("sharing-offline-$shareId")
+        // 待审核非链接分享：主操作是「编辑」，下架收在 ⋯ 菜单里（待审核时叫「撤回分享」）。
+        clickMoreItem(shareId, "撤回分享")
         waitText("下架这份计划？")
         clickTag("sharing-offline-confirm")
         waitText("分享已下架，本地原计划和训练记录未改变", 20_000)
@@ -693,6 +695,14 @@ class DevicePlanSquareE2ETest {
         val node = visibleNode(tag)
         runCatching { node.performScrollTo() }
         node.performClick()
+    }
+
+    /** 点卡片右下角的 ⋯ 更多菜单，再点菜单里的文字项（点完菜单自动收起）。 */
+    private fun clickMoreItem(recordId: Long, label: String) {
+        scrollClick("sharing-more-$recordId")
+        compose.waitUntil(5_000) { textExists(label) }
+        compose.onNodeWithText(label).performClick()
+        compose.waitForIdle()
     }
 
     /** 反复点击 targetTag，直到 expectTag 出现（切页动画/入场 stagger 期间点击可能落空）。 */

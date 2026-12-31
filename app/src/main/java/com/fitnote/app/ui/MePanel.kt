@@ -65,7 +65,8 @@ import com.fitnote.app.account.SessionState as AccountSessionState
 import com.fitnote.app.backup.AutoBackupState
 import com.fitnote.app.domain.ThemeSettings
 import com.fitnote.app.ui.components.ContainerSourceShape
-import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import com.fitnote.app.ui.components.LocalGlassDialogStatic
 import com.fitnote.app.ui.components.containerSource
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
@@ -182,16 +183,11 @@ fun MePanelDialog(
     val sheetOverscrollEffect = rememberSpringVerticalOverscrollEffect()
     val accountSource = rememberContainerSource("account", ContainerSourceShape.Rounded(20.dp), colors.surface)
     // 合并四入口后条目变多，上限仍比内容矮一些，超出部分在弹窗内滚动。
-    GlassMorphDialog(
+    GlassV4Dialog(
         visible = true,
         sourceBounds = sourceBounds,
         onDismissRequest = onDismiss,
-        maxWidth = 560.dp,
-        maxHeightReduction = 300.dp,
-        verticalMargin = 24.dp,
-        contentPadding = 0.dp,
-        panelCornerRadius = 30.dp,
-        adaptiveMotion = true
+        style = GlassV4DialogStyles.LargeAdaptive.copy(maxHeightReduction = 300.dp)
     ) {
         Column(
             Modifier
@@ -368,41 +364,17 @@ fun MePanelDialog(
                 highlighted = highlightedKey == "guide"
             ) { onNavigate("guide") }
 
-            // 仅调试包（.debug）显示：给调试包测试组件用，正式包不出现入口。
+            // 仅调试包（.debug / .perf）显示：正式包不出现入口。
             if (!com.fitnote.app.update.UpdateCenter.isReleaseBuild(context)) {
                 MenuSectionLabel("调试")
                 MoreMenuRow(
                     R.drawable.ic_sparkle,
-                    "组件调试",
-                    "下拉菜单对照",
-                    testTag = "menu-row-component-lab",
-                    containerKey = "component-lab",
-                    highlighted = highlightedKey == "component-lab"
-                ) { onNavigate("component-lab") }
-                MoreMenuRow(
-                    R.drawable.ic_tune,
-                    "UI 调试",
-                    "视觉层级方案 Demo",
-                    testTag = "menu-row-ui-hierarchy-lab",
-                    containerKey = "ui-hierarchy-lab",
-                    highlighted = highlightedKey == "ui-hierarchy-lab"
-                ) { onNavigate("ui-hierarchy-lab") }
-                MoreMenuRow(
-                    R.drawable.ic_moon,
-                    "深色可读性",
-                    "深色模式对照 Demo",
-                    testTag = "menu-row-dark-readability-lab",
-                    containerKey = "dark-readability-lab",
-                    highlighted = highlightedKey == "dark-readability-lab"
-                ) { onNavigate("dark-readability-lab") }
-                MoreMenuRow(
-                    R.drawable.ic_sparkle,
-                    "浅色高光",
-                    "浅色模式高光对照 Demo",
-                    testTag = "menu-row-light-highlight-lab",
-                    containerKey = "light-highlight-lab",
-                    highlighted = highlightedKey == "light-highlight-lab"
-                ) { onNavigate("light-highlight-lab") }
+                    "弹窗动效测试",
+                    "GlassDialog / GlassAlert",
+                    testTag = "menu-row-dialog-motion-lab",
+                    containerKey = "dialog-motion-lab",
+                    highlighted = highlightedKey == "dialog-motion-lab"
+                ) { onNavigate("dialog-motion-lab") }
             }
 
             HorizontalDivider(

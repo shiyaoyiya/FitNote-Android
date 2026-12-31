@@ -23,8 +23,6 @@ data class GlassDropdownOption(
  *   按住不松可以直接滑到选项上松手选中；轻点则保持展开，点选项 / 点外面 / 返回键收起。
  *
  * 需要页面根布局挂载 [GlassMenuOverlayHost]（FitNoteRoot 已统一挂载）；缺失时自动退回普通 Popup 实底菜单。
- *
- * @param morphSpeed 动画速度倍率，1 = 原速，>1 放慢（组件调试页慢放对照用）；业务页保持默认即可。
  */
 @Composable
 fun GlassDropdown(
@@ -40,8 +38,7 @@ fun GlassDropdown(
     loadingText: String? = null,
     triggerHeight: Dp = 34.dp,
     textStyle: TextStyle? = null,
-    footer: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
-    morphSpeed: Float = 1f
+    footer: (@Composable (dismiss: () -> Unit) -> Unit)? = null
 ) {
     val items = remember(options, selectedValue, loadingText) {
         buildList {
@@ -74,7 +71,6 @@ fun GlassDropdown(
         maxMenuHeight = maxMenuHeight,
         triggerHeight = triggerHeight,
         textStyle = textStyle,
-        footer = footer,
-        morphSpeed = morphSpeed
+        footer = footer
     )
 }

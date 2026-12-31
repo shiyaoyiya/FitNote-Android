@@ -13,10 +13,11 @@ import com.fitnote.app.R
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassBubbleDialogButton
+import com.fitnote.app.ui.components.GlassV3DialogButton
+import com.fitnote.app.ui.components.GlassV3DialogStyles
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.FitMarqueeText
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalBottomContentInset
@@ -274,7 +275,7 @@ fun TemplateCenterScreen(vm: FitNoteViewModel, nav: NavController, accountState:
     TemplateExchangePreviewDialog(vm)
     pendingDelete?.let { target ->
         val colors = MaterialTheme.colorScheme
-        GlassDialog(visible = true, onDismissRequest = { pendingDelete = null }) {
+        GlassDialogV4(visible = true, onDismissRequest = { pendingDelete = null }) {
             Column(
                 Modifier.fillMaxWidth().testTag("delete-template-dialog").padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -415,14 +416,12 @@ private fun LocalTemplatesPane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GlassBubbleDialogButton(
+                    GlassV3DialogButton(
                         iconRes = R.drawable.ic_share,
                         contentDescription = "导入 / 导出模板",
                         modifier = Modifier.testTag("template-exchange-open"),
                         size = 52.dp,
-                        maxWidth = 560.dp,
-                        verticalMargin = 24.dp,
-                        panelCornerRadius = 30.dp
+                        style = GlassV3DialogStyles.Standard
                     ) { dismiss ->
                         val latestTemplates by vm.templates.collectAsStateWithLifecycle()
                         val deletedTemplates = remember(latestTemplates) {
@@ -1135,7 +1134,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String, o
 
     if (renameOpen) {
         val colors = MaterialTheme.colorScheme
-        GlassDialog(visible = true, onDismissRequest = { renameOpen = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { renameOpen = false }) {
             Column(
                 Modifier.fillMaxWidth().testTag("template-rename-dialog").padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1198,7 +1197,7 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String, o
         }
     }
     if (colorOpen) {
-        GlassDialog(visible = true, onDismissRequest = { colorOpen = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { colorOpen = false }) {
             Column(
                 Modifier.fillMaxWidth().testTag("template-color-dialog").padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)

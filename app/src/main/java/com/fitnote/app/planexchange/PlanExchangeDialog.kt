@@ -35,7 +35,7 @@ import com.fitnote.app.data.PlanSlotEntity
 import com.fitnote.app.data.TemplateActionEntity
 import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.LiquidGlassButton
 
 @Composable
@@ -61,7 +61,7 @@ fun PlanExchangeDialog(
     }
     val readyPreview = preview as? PlanImportResult.Ready
     // 液态玻璃弹窗：标题 + 右上角 × 关闭（原 AlertDialog 的「关闭」文字按钮），底部只保留「确认替换」。
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassDialogV4(visible = true, onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()

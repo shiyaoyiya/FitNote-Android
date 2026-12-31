@@ -28,8 +28,8 @@ android {
         applicationId = "com.fitnote.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 235
-        versionName = "1.2.135"
+        versionCode = 257
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -113,8 +113,6 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.kyant.backdrop)
     implementation(libs.kyant.shapes)
-    implementation(libs.mochi.compose)
-    implementation(libs.mochi.material3)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

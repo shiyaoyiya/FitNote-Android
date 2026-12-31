@@ -16,7 +16,6 @@ import com.fitnote.mapper.SharedPlanMapper;
 import com.fitnote.mapper.SharedPlanTagRelMapper;
 import com.fitnote.mapper.SysUserMapper;
 import com.fitnote.modules.plan.dto.PlanPageQuery;
-import com.fitnote.modules.plan.dto.PrivateSharePlanDTO;
 import com.fitnote.modules.plan.dto.SharePlanDTO;
 import com.fitnote.modules.plan.dto.UpdateSharePlanDTO;
 import com.fitnote.modules.plan.vo.MyPlanVO;
@@ -26,16 +25,13 @@ import com.fitnote.modules.sharing.ModerationDecision;
 import com.fitnote.modules.sharing.ModerationInput;
 import com.fitnote.modules.sharing.service.ModerationService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -46,10 +42,8 @@ import java.util.stream.Collectors;
 public class PlanUserServiceImpl implements PlanUserService {
 
     private static final java.util.regex.Pattern COLOR = java.util.regex.Pattern.compile("^#[0-9A-Fa-f]{6}$");
-    private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    private static final SecureRandom RANDOM = new SecureRandom();
 
-    /** visibility: 0 仅链接可见 / 1 广场可见 */
+    /** visibility: 1 广场可见（0 为已下线的仅链接记录，作废不再参与任何流程）。 */
     public static final int VISIBILITY_PRIVATE = 0;
     public static final int VISIBILITY_PUBLIC = 1;
 
@@ -62,9 +56,6 @@ public class PlanUserServiceImpl implements PlanUserService {
     private final ObjectMapper objectMapper;
     private final ModerationService moderationService;
     private final SysUserMapper sysUserMapper;
-
-    @Value("${fitnote.share.base-url:http://47.106.64.79:5303}")
-    private String shareBaseUrl;
 
     @Override
     @Transactional
@@ -86,156 +77,16 @@ public class PlanUserServiceImpl implements PlanUserService {
         plan.setDayStripJson(toJson(snapshot.getDayStrip()));
         plan.setPlanData(snapshot.getPlanData());
         plan.setStatus(0);
-        // 旧版提交入口：保持「申请上架广场」语义，等人工审核
+        // 仅保留广场渠道：本地计划发布即申请上架广场，等人工审核
         plan.setVisibility(VISIBILITY_PUBLIC);
         plan.setViewCount(0);
         plan.setCollectCount(0);
         plan.setDownloadCount(0);
-        String shareCode = nextShareCode();
-        plan.setShareCode(shareCode);
-        plan.setShareUrl(shareBaseUrl + "/share/plan/" + shareCode);
         sharedPlanMapper.insert(plan);
 
         replaceTags(plan.getId(), dto.getTagIds());
 
-        return Map.of(
-                "id", plan.getId(),
-                "shareCode", plan.getShareCode(),
-                "shareUrl", plan.getShareUrl()
-        );
-    }
-
-    @Override
-    @Transactional
-    public Map<String, Object> sharePrivate(PrivateSharePlanDTO dto, Long userId) {
-        PlanSnapshotValidator.Result snapshot = snapshotValidator.validate(dto.getPlanData());
-        String name = dto.getName().trim();
-        String description = dto.getDescription() == null ? "" : dto.getDescription().trim();
-        String coverColor = normalizeCoverColor(dto.getCoverColor());
-
-        ModerationDecision decision = moderate(userId, name, description, dto.getPlanData(), false, null);
-        if (decision.getAction() == ModerationDecision.Action.BLOCK) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
-        }
-
-        SharedPlan plan = new SharedPlan();
-        plan.setUserId(userId);
-        plan.setName(name);
-        plan.setDescription(description);
-        plan.setCoverColor(coverColor);
-        plan.setMode(snapshot.getMode());
-        plan.setLength(snapshot.getLength());
-        plan.setTrainingDayCount(snapshot.getTrainingDayCount());
-        plan.setTemplateCount(snapshot.getTemplateCount());
-        plan.setActionCount(snapshot.getActionCount());
-        plan.setTotalSets(snapshot.getTotalSets());
-        plan.setDayStripJson(toJson(snapshot.getDayStrip()));
-        plan.setPlanData(snapshot.getPlanData());
-        plan.setStatus(0);
-        plan.setVisibility(VISIBILITY_PRIVATE);
-        plan.setViewCount(0);
-        plan.setCollectCount(0);
-        plan.setDownloadCount(0);
-        String shareCode = nextShareCode();
-        plan.setShareCode(shareCode);
-        plan.setShareUrl(shareBaseUrl + "/share/plan/" + shareCode);
-        sharedPlanMapper.insert(plan);
-        replaceTags(plan.getId(), dto.getTagIds());
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", plan.getId());
-        out.put("shareCode", plan.getShareCode());
-        out.put("shareUrl", plan.getShareUrl());
-        out.put("visibility", plan.getVisibility());
-        out.put("status", plan.getStatus());
-        return out;
-    }
-
-    @Override
-    @Transactional
-    public Map<String, Object> publish(Long id, UpdateSharePlanDTO dto, Long userId) {
-        SharedPlan plan = requireOwned(id, userId);
-        if (plan.getStatus() != null && plan.getStatus() == 4) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "内容正在举报复核中，暂不能操作");
-        }
-        String name = dto.getName().trim();
-        String description = dto.getDescription().trim();
-        String coverColor = normalizeCoverColor(dto.getCoverColor());
-
-        ModerationDecision decision = moderate(userId, name, description, plan.getPlanData(), true, id);
-        if (decision.getAction() == ModerationDecision.Action.BLOCK) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
-        }
-        int newStatus = decision.getAction() == ModerationDecision.Action.PASS ? 1 : 0;
-
-        sharedPlanMapper.update(null, new LambdaUpdateWrapper<SharedPlan>()
-                .eq(SharedPlan::getId, id)
-                .eq(SharedPlan::getUserId, userId)
-                .set(SharedPlan::getName, name)
-                .set(SharedPlan::getDescription, description)
-                .set(SharedPlan::getCoverColor, coverColor)
-                .set(SharedPlan::getVisibility, VISIBILITY_PUBLIC)
-                .set(SharedPlan::getStatus, newStatus)
-                .set(SharedPlan::getRejectReason, null)
-                .set(SharedPlan::getRejectDaysJson, null)
-                .set(SharedPlan::getAuditAdminId, null)
-                .set(SharedPlan::getAuditTime, null));
-        replaceTags(id, dto.getTagIds());
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", id);
-        out.put("visibility", VISIBILITY_PUBLIC);
-        out.put("status", newStatus);
-        out.put("moderation", decision.getAction().name());
-        if (decision.getMessage() != null) out.put("message", decision.getMessage());
-        return out;
-    }
-
-    @Override
-    public void unpublish(Long id, Long userId) {
-        SharedPlan plan = requireOwned(id, userId);
-        if (plan.getStatus() != null && plan.getStatus() == 4) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "内容正在举报复核中，暂不能操作");
-        }
-        sharedPlanMapper.update(null, new LambdaUpdateWrapper<SharedPlan>()
-                .eq(SharedPlan::getId, id)
-                .eq(SharedPlan::getUserId, userId)
-                .set(SharedPlan::getVisibility, VISIBILITY_PRIVATE)
-                .set(SharedPlan::getStatus, 0)
-                .set(SharedPlan::getRejectReason, null)
-                .set(SharedPlan::getRejectDaysJson, null)
-                .set(SharedPlan::getAuditAdminId, null)
-                .set(SharedPlan::getAuditTime, null));
-    }
-
-    @Override
-    public void revoke(Long id, Long userId) {
-        requireOwned(id, userId);
-        sharedPlanMapper.update(null, new LambdaUpdateWrapper<SharedPlan>()
-                .eq(SharedPlan::getId, id)
-                .eq(SharedPlan::getUserId, userId)
-                .set(SharedPlan::getShareCode, null)
-                .set(SharedPlan::getShareUrl, null));
-    }
-
-    @Override
-    public Map<String, Object> regenerateLink(Long id, Long userId) {
-        SharedPlan plan = requireOwned(id, userId);
-        if (plan.getStatus() != null && plan.getStatus() == 4) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "内容正在举报复核中，暂不能操作");
-        }
-        String code = nextShareCode();
-        String url = shareBaseUrl + "/share/plan/" + code;
-        sharedPlanMapper.update(null, new LambdaUpdateWrapper<SharedPlan>()
-                .eq(SharedPlan::getId, id)
-                .eq(SharedPlan::getUserId, userId)
-                .set(SharedPlan::getShareCode, code)
-                .set(SharedPlan::getShareUrl, url));
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", id);
-        out.put("shareCode", code);
-        out.put("shareUrl", url);
-        return out;
+        return Map.of("id", plan.getId());
     }
 
     @Override
@@ -246,6 +97,8 @@ public class PlanUserServiceImpl implements PlanUserService {
         LambdaQueryWrapper<SharedPlan> wrapper = new LambdaQueryWrapper<>();
         wrapper.select(SharedPlan.class, t -> !"plan_data".equals(t.getColumn()));
         wrapper.eq(SharedPlan::getUserId, userId);
+        // 仅链接记录（visibility=0）已作废：不再进入「我的分享」
+        wrapper.eq(SharedPlan::getVisibility, VISIBILITY_PUBLIC);
         if (StringUtils.hasText(query.getKeyword())) {
             wrapper.like(SharedPlan::getName, query.getKeyword().trim());
         }
@@ -270,8 +123,8 @@ public class PlanUserServiceImpl implements PlanUserService {
             vo.setRejectReason(plan.getRejectReason());
             vo.setRejectDays(loadHelper.parseRejectDays(plan.getRejectDaysJson()));
             vo.setAuditTime(plan.getAuditTime());
-            vo.setShareCode(plan.getShareCode());
-            vo.setShareUrl(plan.getShareUrl());
+            vo.setShareCode(null);
+            vo.setShareUrl(null);
             return vo;
         }).collect(Collectors.toList());
         return new PageVO<>(result.getTotal(), vos);
@@ -285,18 +138,12 @@ public class PlanUserServiceImpl implements PlanUserService {
         String description = dto.getDescription().trim();
         String coverColor = normalizeCoverColor(dto.getCoverColor());
 
-        int vis = plan.getVisibility() == null ? VISIBILITY_PUBLIC : plan.getVisibility();
-        int newStatus;
-        if (vis == VISIBILITY_PUBLIC) {
-            // 公开内容改展示信息：重新走机审。秒过保持上架；存疑回到待审。
-            ModerationDecision decision = moderate(userId, name, description, plan.getPlanData(), true, id);
-            if (decision.getAction() == ModerationDecision.Action.BLOCK) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
-            }
-            newStatus = decision.getAction() == ModerationDecision.Action.PASS ? 1 : 0;
-        } else {
-            newStatus = 0;
+        // 改展示信息：重新走机审。秒过保持上架；存疑回到待审。
+        ModerationDecision decision = moderate(userId, name, description, plan.getPlanData(), true, id);
+        if (decision.getAction() == ModerationDecision.Action.BLOCK) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
         }
+        int newStatus = decision.getAction() == ModerationDecision.Action.PASS ? 1 : 0;
 
         sharedPlanMapper.update(null, new LambdaUpdateWrapper<SharedPlan>()
                 .eq(SharedPlan::getId, id)
@@ -337,7 +184,6 @@ public class PlanUserServiceImpl implements PlanUserService {
         sharedPlanMapper.update(null, new LambdaUpdateWrapper<SharedPlan>()
                 .eq(SharedPlan::getId, id)
                 .set(SharedPlan::getStatus, 0)
-                .set(SharedPlan::getVisibility, VISIBILITY_PUBLIC)
                 .set(SharedPlan::getRejectReason, null)
                 .set(SharedPlan::getRejectDaysJson, null)
                 .set(SharedPlan::getAuditAdminId, null)
@@ -413,8 +259,8 @@ public class PlanUserServiceImpl implements PlanUserService {
 
     private SharedPlan requireOwned(Long id, Long userId) {
         SharedPlan plan = sharedPlanMapper.selectById(id);
-        if (plan == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "计划不存在");
+        if (plan == null || (plan.getVisibility() != null && plan.getVisibility() != VISIBILITY_PUBLIC)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享不存在或已失效");
         }
         if (userId == null || !userId.equals(plan.getUserId())) {
             throw new BusinessException(ResultCode.FORBIDDEN, "无权操作他人计划");
@@ -509,21 +355,5 @@ public class PlanUserServiceImpl implements PlanUserService {
                 .userRegisterTime(registerTime)
                 .now(now)
                 .build());
-    }
-
-    private String nextShareCode() {
-        for (int attempt = 0; attempt < 5; attempt++) {
-            StringBuilder sb = new StringBuilder(8);
-            for (int i = 0; i < 8; i++) {
-                sb.append(CODE_ALPHABET.charAt(RANDOM.nextInt(CODE_ALPHABET.length())));
-            }
-            String code = sb.toString();
-            Long cnt = sharedPlanMapper.selectCount(new LambdaQueryWrapper<SharedPlan>()
-                    .eq(SharedPlan::getShareCode, code));
-            if (cnt == null || cnt == 0) {
-                return code;
-            }
-        }
-        throw new BusinessException(ResultCode.INTERNAL, "分享码生成失败，请重试");
     }
 }

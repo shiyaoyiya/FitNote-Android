@@ -1,6 +1,6 @@
 package com.fitnote.app.cloudbackup
 
-import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.GlassAlertV4
 import com.fitnote.app.ui.components.flatCardColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -98,7 +98,7 @@ fun CloudBackupPanel(
 
     val deletion = state.delete as? CloudDeleteState.Confirmation
     if (deletion != null) {
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = onCancelDelete,
             title = { Text("删除这份云端备份？") },
             text = {

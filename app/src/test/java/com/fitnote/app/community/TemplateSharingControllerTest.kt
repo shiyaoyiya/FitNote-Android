@@ -25,7 +25,7 @@ class TemplateSharingControllerTest {
         val api = ScriptedTemplateSharingApi().apply {
             shareHandler = { bearerToken, _ ->
                 assertEquals("jwt-sharing", bearerToken)
-                ApiResult.Success(PublishedTemplate(91, shareCode = null, shareUrl = null))
+                ApiResult.Success(PublishedTemplate(91))
             }
             mineHandler = { _, _, page ->
                 ApiResult.Success(
@@ -346,47 +346,27 @@ class TemplateSharingControllerTest {
     }
 
     @Test
-    fun onlyApprovedSharesExposeCopyableInformationUsingTheServerLinkWhenAvailable() = runBlocking {
-        val approved = sharedRecord(81, "可传播模板", status = 1).copy(
-            shareCode = "FN-CODE-81",
-            shareUrl = "https://fitnote.example/share/81"
-        )
-        val pending = sharedRecord(82, "未通过模板", status = 0)
-        val api = ScriptedTemplateSharingApi().apply {
-            mineHandler = { _, _, _ -> ApiResult.Success(sharedPage(1, approved, pending)) }
-        }
+    fun templateTextShareBuildsOfflineTextPreviewForLocalTemplate() = runBlocking {
         val controller = TemplateSharingController(
-            api,
-            MemoryLocalTemplateShareSource(emptyList()),
+            ScriptedTemplateSharingApi(),
+            MemoryLocalTemplateShareSource(
+                listOf(localTemplate("local-1", "推日模板", "#378BFF", 8))
+            ),
             server,
             token
         )
         controller.load()
 
-        val text = controller.shareText(81).orEmpty()
+        controller.openTextShare("local-1")
 
-        assertTrue(text.contains("可传播模板"))
-        assertTrue(text.contains("FN-CODE-81"))
-        assertTrue(text.contains("https://fitnote.example/share/81"))
-        assertTrue(text.contains(server))
-        assertNull(controller.shareText(82))
+        val share = controller.state.value.textShare!!
+        assertEquals("推日模板", share.name)
+        assertTrue(share.meta.contains("1 个动作"))
+        assertEquals("推日模板：\n哑铃卧推×8组", share.text)
 
-        val fallback = TemplateSharingController(
-            ScriptedTemplateSharingApi().apply {
-                mineHandler = { _, _, _ ->
-                    ApiResult.Success(sharedPage(1, sharedRecord(83, "无服务字段", status = 1)))
-                }
-            },
-            MemoryLocalTemplateShareSource(emptyList()),
-            server,
-            token
-        )
-        fallback.load()
-        val fallbackText = fallback.shareText(83).orEmpty()
-        assertTrue(fallbackText.contains("$server/api/template/square/83"))
-        assertFalse(fallbackText.contains("FN-83"))
+        controller.dismissTextShare()
+        assertNull(controller.state.value.textShare)
     }
-
     @Test
     fun switchingAccountClearsSharesDraftsAndUsesOnlyTheNewToken() = runBlocking {
         val api = ScriptedTemplateSharingApi().apply {
@@ -446,9 +426,7 @@ class TemplateSharingControllerTest {
         viewCount = 0,
         collectCount = 0,
         downloadCount = 0,
-        tags = emptyList(),
-        shareCode = null,
-        shareUrl = null
+        tags = emptyList()
     )
 
     private fun sharedPage(page: Int, vararg records: SharedTemplateRecord) =
@@ -457,7 +435,7 @@ class TemplateSharingControllerTest {
 
 private class ScriptedTemplateSharingApi : TemplateSharingApi {
     var shareHandler: suspend (String, ShareTemplateRequest) -> ApiResult<PublishedTemplate> = {
-            _, _ -> ApiResult.Success(PublishedTemplate(1, null, null))
+            _, _ -> ApiResult.Success(PublishedTemplate(1))
     }
     var mineHandler: suspend (String, String, Int) -> ApiResult<SharedTemplatePage> = { _, _, page ->
         ApiResult.Success(SharedTemplatePage(0, page, emptyList()))

@@ -64,12 +64,13 @@ import com.fitnote.app.ui.components.FitListSection
 import com.fitnote.app.ui.components.FitMenuItem
 import com.fitnote.app.ui.components.FitSegmentedControl
 import com.fitnote.app.ui.components.FitToastBus
-import com.fitnote.app.ui.components.GlassAlert
-import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.GlassAlertV4
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.fitGlassCardSurface
 import kotlinx.coroutines.delay
-import ui.feice.mochi.list.MochiListRow
+import com.fitnote.app.ui.components.FitListRow
 
 private val WEEKDAY_LABELS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -388,7 +389,7 @@ internal fun TrainingPlanEditorPanel(
                 val stored = storedSlot(index)
                 val missing = current == null && stored?.enabled == true &&
                     (stored.templateId == null || stored.templateId !in activeIds)
-                MochiListRow(
+                FitListRow(
                     title = dayLabel(index),
                     value = when {
                         current != null -> current.name
@@ -420,6 +421,9 @@ internal fun TrainingPlanEditorPanel(
                     },
                     chevron = true,
                     destructive = missing,
+                    showTopDivider = index > 0,
+                    roundTop = index == 0,
+                    roundBottom = index == count - 1,
                     onClick = {
                         pickerAnchor = pickerRowBounds[index] ?: Rect.Zero
                         pickerIndex = if (pickerIndex == index) null else index
@@ -443,15 +447,11 @@ internal fun TrainingPlanEditorPanel(
         val missing = current == null && stored?.enabled == true &&
             (stored.templateId == null || stored.templateId !in activeIds)
         val canDelete = mode == "cycle" && count > 1
-        GlassMorphDialog(
+        GlassV4Dialog(
             visible = true,
             sourceBounds = pickerAnchor,
             onDismissRequest = { pickerIndex = null },
-            maxWidth = 560.dp,
-            verticalMargin = 24.dp,
-            contentPadding = 0.dp,
-            panelCornerRadius = 30.dp,
-            anchorCornerRadius = 0.dp
+            style = GlassV4DialogStyles.Large.copy(anchorCornerRadius = 0.dp)
         ) {
             Column(
                 Modifier
@@ -486,7 +486,7 @@ internal fun TrainingPlanEditorPanel(
                 FitListSection(
                     modifier = Modifier.fillMaxWidth().testTag("plan-template-picker-list")
                 ) {
-                    MochiListRow(
+                    FitListRow(
                         title = "休息日",
                         subtitle = if (mode == "weekly") "按周计划本日休息" else "本日为休息，不计入力量训练容量",
                         leading = {
@@ -498,14 +498,16 @@ internal fun TrainingPlanEditorPanel(
                             )
                         },
                         checked = current == null && !missing,
+                        roundTop = true,
+                        roundBottom = active.isEmpty(),
                         onClick = {
                             activeSlots.remove(index)
                             pickerIndex = null
                         },
                         modifier = Modifier.testTag("plan-day-$index-rest-option")
                     )
-                    active.forEach { template ->
-                        MochiListRow(
+                    active.forEachIndexed { tIndex, template ->
+                        FitListRow(
                             title = template.name,
                             leading = {
                                 Box(
@@ -516,6 +518,8 @@ internal fun TrainingPlanEditorPanel(
                                 )
                             },
                             checked = current?.id == template.id,
+                            showTopDivider = true,
+                            roundBottom = tIndex == active.lastIndex,
                             onClick = {
                                 activeSlots[index] = template.id
                                 pickerIndex = null
@@ -528,9 +532,11 @@ internal fun TrainingPlanEditorPanel(
                     FitListSection(
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        MochiListRow(
+                        FitListRow(
                             title = "删除此日",
                             destructive = true,
+                            roundTop = true,
+                            roundBottom = true,
                             onClick = {
                                 // 带计划（已有模板或原模板不可用）的那天删除前要二次确认；纯休息日直接删。
                                 if (current != null || missing) {
@@ -552,7 +558,7 @@ internal fun TrainingPlanEditorPanel(
         val targetName = activeSlots[index]?.let { id -> active.firstOrNull { it.id == id }?.name }
         val storedName = storedSlot(index)?.templateName?.ifBlank { null } ?: "已缺失"
         val nextCount = (count - 1).coerceAtLeast(1)
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { pendingDeleteIndex = null },
             modifier = Modifier.testTag("plan-delete-day-dialog"),
             title = { Text("删除${dayLabel(index)}？") },

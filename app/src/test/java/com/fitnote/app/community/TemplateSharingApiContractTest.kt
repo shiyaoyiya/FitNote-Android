@@ -80,8 +80,6 @@ class TemplateSharingApiContractTest {
         assertEquals(2L, mine.value.total)
         val approved = mine.value.records[0]
         assertEquals(SharedTemplateStatus.APPROVED, approved.status)
-        assertEquals("FN-CODE-91", approved.shareCode)
-        assertEquals("https://fitnote.example/share/91", approved.shareUrl)
         assertEquals(listOf("胸部"), approved.tags.map { it.name })
         val rejected = mine.value.records[1]
         assertEquals(SharedTemplateStatus.REJECTED, rejected.status)
@@ -131,8 +129,6 @@ class TemplateSharingApiContractTest {
         ) as ApiResult.Success
 
         assertEquals(92L, result.value.id)
-        assertEquals("FN-92", result.value.shareCode)
-        assertEquals("https://fitnote.example/share/92", result.value.shareUrl)
     }
 
     @Test

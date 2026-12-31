@@ -207,7 +207,6 @@ fun LiquidGlassButton(
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val insideDialog = LocalFitGlassInsideDialog.current
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     // 深色弹窗内按钮：保留模糊玻璃（drawBackdrop 模糊+折射），只把灰底调薄一点、取消键也垫一层半透明灰，
     // 让按钮透出弹窗玻璃里的底图而不是整颗发蓝或完全透明。
     val useGlass = backdrop != null && !visual.useOpaqueFallback
@@ -240,7 +239,7 @@ fun LiquidGlassButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
-            highlight = { if (dark || previewLight) null else Highlight.Default },
+            highlight = { if (dark) null else Highlight.Default },
             layerBlock = if (enabled) {
                 {
                     val width = size.width
@@ -289,7 +288,6 @@ fun LiquidGlassButton(
                 // 深色按钮：上下极浅内收高光；弹窗里的按钮不加高光
                 when {
                     dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.26f)
-                    previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.8f, light = true)
                     else -> Modifier
                 }
             )
@@ -353,7 +351,6 @@ fun LiquidGlassIconButton(
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val insideDialog = LocalFitGlassInsideDialog.current
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     val isSurface = tint != null
     val dialogGlassAlpha = 0.42f
@@ -387,7 +384,7 @@ fun LiquidGlassIconButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
-            highlight = { if (dark || previewLight) null else Highlight.Default },
+            highlight = { if (dark) null else Highlight.Default },
             layerBlock = if (enabled) {
                 {
                     // 与 LiquidGlassButton 同一套 mochi 按压手感：放大 + 朝手指方向吸附并略微拉长。
@@ -447,7 +444,6 @@ fun LiquidGlassIconButton(
                     // 深色圆形按钮：沿圆内壁两段弧的极浅高光；弹窗里的按钮不加高光
                     when {
                         dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true)
-                        previewLight && !insideDialog -> Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.8f, circular = true, light = true)
                         else -> Modifier
                     }
                 )
@@ -531,7 +527,6 @@ fun LiquidGlassFilterChip(
     val visual = LocalVisualEffects.current
     val onGlass = LocalGlassOnGlass.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val accent = tint ?: if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -564,7 +559,7 @@ fun LiquidGlassFilterChip(
             },
             shadowAlpha = if (dark) 0.32f else 0.12f,
             // 深色只保留极弱的整体内光，避免整圈发亮；边缘高光交给外层 fitGlassEdgeHighlight
-            innerLight = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f,
+            innerLight = if (dark) 0.06f else 0.5f,
             shadowEnabled = !onGlass,
             // 缩放统一放到 Box 外层的 graphicsLayer（连同高光一起缩放），避免选中 1.04x / 按压时高光留在原位错位
             onSurface = {
@@ -577,7 +572,7 @@ fun LiquidGlassFilterChip(
                 }
             },
             // 深色不用整圈高光描边，改由外层 fitGlassEdgeHighlight 画极浅内收高光环
-            highlight = { if (dark || previewLight) null else Highlight.Default }
+            highlight = { if (dark) null else Highlight.Default }
         )
     } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
         Modifier
@@ -622,7 +617,6 @@ fun LiquidGlassFilterChip(
             .then(
                 when {
                     dark -> Modifier.fitGlassEdgeHighlight(GlassShape, alpha = 0.26f, circular = true)
-                    previewLight -> Modifier.fitGlassEdgeHighlight(GlassShape, alpha = 0.8f, circular = true, light = true)
                     else -> Modifier
                 }
             )
@@ -1203,25 +1197,20 @@ class GlassSheetHostState internal constructor() {
         private set
     internal var dismissCallback: () -> Unit = {}
         private set
-    /** 浅色内收高光预览覆写（「浅色高光」调试页对比用）。 */
-    internal var lightPreview: Boolean? by mutableStateOf(null)
-        private set
     /** 半屏→全屏进度（0..1）：根布局据此把底下的页面缩小下沉。 */
     internal var pageShrink: Float by mutableFloatStateOf(0f)
 
     fun show(
         onDismissRequest: () -> Unit,
-        lightPreview: Boolean? = null,
         content: @Composable () -> Unit
     ) {
         dismissCallback = onDismissRequest
-        this.lightPreview = lightPreview
         this.content = content
         visible = true
     }
 
     fun hide() {
-        // 只翻转可见性：dismissCallback / lightPreview 等到退场动画播完的 clear() 里再清，
+        // 只翻转可见性：dismissCallback 等到退场动画播完的 clear() 里再清，
         // 避免收起动画第一帧就因组合状态变化整棵抽屉子树重组；pageShrink 也交给 progress 连续回到 0。
         visible = false
     }
@@ -1232,14 +1221,12 @@ class GlassSheetHostState internal constructor() {
         dismissCallback = {}
         pageShrink = 0f
         content = null
-        lightPreview = null
     }
 
     /** 退场动画播完后由宿主调用，真正丢弃最后一份内容。 */
     internal fun clear() {
         content = null
         dismissCallback = {}
-        lightPreview = null
         if (!visible) pageShrink = 0f
     }
 }
@@ -1311,7 +1298,6 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val sheetSurfaceColor = MaterialTheme.colorScheme.surface
-    val previewLight = !dark && (state.lightPreview ?: LocalFitLightEdgeHighlightPreview.current)
     val sheetBackdrop = rememberLayerBackdrop()
     val shape: Shape = RoundedCornerShape(44.dp)
     val imeVisible = rememberImeVisible()
@@ -1781,9 +1767,9 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                                         depthEffect = true
                                     )
                                 },
-                                highlight = { if (dark || previewLight) null else Highlight.Default },
-                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = if (previewLight) Color(0xFF34405A).copy(alpha = 0.18f) else Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
-                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f)) },
+                                highlight = { if (dark) null else Highlight.Default },
+                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
+                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else 0.5f)) },
                                 exportedBackdrop = sheetBackdrop,
                                 onDrawSurface = { drawRect(if (dark) FitDarkPalette.DialogTint.copy(alpha = FitDarkPalette.DialogTintAlpha) else Color.White.copy(alpha = 0.5f)) }
                             )
@@ -1813,7 +1799,6 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 .then(
                     when {
                         dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
-                        previewLight -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.8f, light = true)
                         else -> Modifier
                     }
                 )
@@ -1823,8 +1808,7 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 LocalSurfaceBackdrop provides (if (useGlass && !fullOpaque && !moving) sheetBackdrop else null),
                 LocalGlassOnGlass provides (useGlass && !fullOpaque && !moving),
                 LocalStaticGlassStyle provides (imeDegraded || fullOpaque || moving),
-                LocalFitGlassInsideDialog provides true,
-                LocalFitLightEdgeHighlightPreview provides (state.lightPreview ?: LocalFitLightEdgeHighlightPreview.current)
+                LocalFitGlassInsideDialog provides true
             ) {
                 Column(Modifier.fillMaxWidth().then(if (tallSheet) Modifier.fillMaxHeight() else Modifier)) {
                     if (tallSheet) {
@@ -1975,16 +1959,21 @@ fun GlassDialogHost(
     // 进场：遮罩淡入 + 卡片淡入并轻微上浮（只做位移与透明度，不缩放，阴影随卡片整体移动不抖动）；
     // 退场：fast tween 淡出并回落 12dp。退场期间保留最后一份 entry，动画结束才清空；关闭动效或 instant 重开时直接落到终态。
     val progress = remember(entry.token) { Animatable(if (entry.instant || skipIntro) 1f else 0f) }
-    LaunchedEffect(visible, motion, entry.token, skipIntro) {
+    val debugTimeScale = GlassDialogDebugMotion.timeScale
+    LaunchedEffect(visible, motion, entry.token, skipIntro, debugTimeScale) {
         if (visible && (entry.instant || skipIntro)) {
             progress.snapTo(1f)
         } else if (!motion) {
             progress.snapTo(if (visible) 1f else 0f)
             if (!visible) state.clear(entry.token)
         } else if (visible) {
-            progress.animateTo(1f, Motion.spec(Motion.Bounce, 0.001f))
+            withGlassDialogWallClockMotion(enabled = debugTimeScale != 1f, timeScale = debugTimeScale) {
+                progress.animateTo(1f, Motion.spec(Motion.Bounce, 0.001f))
+            }
         } else {
-            progress.animateTo(0f, Motion.tweenFast())
+            withGlassDialogWallClockMotion(enabled = debugTimeScale != 1f, timeScale = debugTimeScale) {
+                progress.animateTo(0f, Motion.tweenFast())
+            }
             state.clear(entry.token)
         }
     }
@@ -1992,7 +1981,6 @@ fun GlassDialogHost(
     val backdrop = LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
     val cardBackdrop = rememberLayerBackdrop()
     val shape: Shape = RoundedCornerShape(30.dp)
     val imeVisible = rememberImeVisible()
@@ -2070,9 +2058,9 @@ fun GlassDialogHost(
                                             depthEffect = true
                                         )
                                     },
-                                    highlight = { if (dark || previewLight) null else Highlight.Default },
-                                    shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = if (previewLight) Color(0xFF34405A).copy(alpha = 0.18f) else Color.Black.copy(alpha = if (dark) 0.42f else 0.18f)) },
-                                    innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else if (previewLight) 0.10f else 0.5f)) },
+                                    highlight = { if (dark) null else Highlight.Default },
+                                    shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.42f else 0.18f)) },
+                                    innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else 0.5f)) },
                                     exportedBackdrop = cardBackdrop,
                                     onDrawSurface = { drawRect(if (dark) FitDarkPalette.DialogTint.copy(alpha = FitDarkPalette.DialogTintAlpha) else Color.White.copy(alpha = 0.52f)) }
                                 )
@@ -2091,7 +2079,6 @@ fun GlassDialogHost(
                     .then(
                         when {
                             dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
-                            previewLight -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.8f, light = true)
                             else -> Modifier
                         }
                     )

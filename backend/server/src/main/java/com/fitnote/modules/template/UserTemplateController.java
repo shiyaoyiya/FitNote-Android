@@ -6,7 +6,6 @@ import com.fitnote.common.Result;
 import com.fitnote.common.ResultCode;
 import com.fitnote.modules.sharing.dto.ReportSubmitDTO;
 import com.fitnote.modules.sharing.service.ReportService;
-import com.fitnote.modules.template.dto.PrivateShareTemplateDTO;
 import com.fitnote.modules.template.dto.ShareTemplateDTO;
 import com.fitnote.modules.template.dto.SquarePageQuery;
 import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
@@ -19,7 +18,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import jakarta.validation.Valid;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/template")
@@ -32,33 +30,6 @@ public class UserTemplateController {
     @PostMapping("/share")
     public Result<Long> share(@Valid @RequestBody ShareTemplateDTO dto) {
         return Result.ok(userTemplateService.share(dto, currentUser().getId()));
-    }
-
-    @PostMapping("/share/private")
-    public Result<Map<String, Object>> sharePrivate(@Valid @RequestBody PrivateShareTemplateDTO dto) {
-        return Result.ok(userTemplateService.sharePrivate(dto, currentUser().getId()));
-    }
-
-    @PostMapping("/share/{id}/publish")
-    public Result<Map<String, Object>> publish(@PathVariable Long id, @Valid @RequestBody UpdateShareTemplateDTO dto) {
-        return Result.ok(userTemplateService.publish(id, dto, currentUser().getId()));
-    }
-
-    @PostMapping("/share/{id}/unpublish")
-    public Result<?> unpublish(@PathVariable Long id) {
-        userTemplateService.unpublish(id, currentUser().getId());
-        return Result.ok();
-    }
-
-    @PostMapping("/share/{id}/revoke")
-    public Result<?> revoke(@PathVariable Long id) {
-        userTemplateService.revoke(id, currentUser().getId());
-        return Result.ok();
-    }
-
-    @PostMapping("/share/{id}/regen-link")
-    public Result<Map<String, Object>> regenerateLink(@PathVariable Long id) {
-        return Result.ok(userTemplateService.regenerateLink(id, currentUser().getId()));
     }
 
     @PostMapping("/report")

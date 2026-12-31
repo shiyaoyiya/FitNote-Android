@@ -96,7 +96,6 @@ class GlassBubbleDialogHostState {
         var panelCornerRadius by mutableStateOf(28.dp)
         var anchorCornerRadius by mutableStateOf<Dp?>(null)
         var anchorHole by mutableStateOf(true)
-        var morphSpeed by mutableFloatStateOf(1f)
         var iconTint by mutableStateOf<Color?>(null)
         var content by mutableStateOf<(@Composable () -> Unit)?>(null)
         var title by mutableStateOf("")
@@ -126,7 +125,6 @@ class GlassBubbleDialogHostState {
         token: Any,
         anchorWindow: Rect,
         maxWidth: Dp,
-        morphSpeed: Float,
         title: String,
         message: String?,
         iconRes: Int?,
@@ -151,7 +149,6 @@ class GlassBubbleDialogHostState {
         e.panelCornerRadius = panelCornerRadius
         e.anchorCornerRadius = anchorCornerRadius
         e.anchorHole = anchorHole
-        e.morphSpeed = morphSpeed.coerceIn(0.5f, 6f)
         e.iconTint = iconTint
         e.content = content
         e.title = title
@@ -205,7 +202,6 @@ fun GlassBubbleDialog(
     confirmDestructive: Boolean = true,
     onConfirm: () -> Unit = {},
     maxWidth: Dp = 312.dp,
-    morphSpeed: Float = 1f,
     maxHeightReduction: Dp = 0.dp,
     verticalMargin: Dp = 16.dp,
     panelCornerRadius: Dp = 28.dp,
@@ -253,7 +249,6 @@ fun GlassBubbleDialog(
                 token = token,
                 anchorWindow = sourceBounds,
                 maxWidth = maxWidth,
-                morphSpeed = morphSpeed,
                 title = title,
                 message = message,
                 iconRes = iconRes,
@@ -288,14 +283,12 @@ fun GlassBubbleDialogHost(state: GlassBubbleDialogHostState, modifier: Modifier 
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    val speed = entry.morphSpeed.coerceIn(0.5f, 6f)
-    val springScale = speed * speed
-    // 原速单程约 260~340ms，柔和顺滑、几乎不回弹；调试滑杆调大时按倍率平方放大时长。
-    val openSpec = remember(speed) {
-        spring(dampingRatio = 0.82f, stiffness = 185f / springScale, visibilityThreshold = 0.0005f)
+    // 单程约 260~340ms，柔和顺滑、几乎不回弹。
+    val openSpec = remember {
+        spring(dampingRatio = 0.82f, stiffness = 185f, visibilityThreshold = 0.0005f)
     }
-    val closeSpec = remember(speed) {
-        spring(dampingRatio = 0.88f, stiffness = 185f / springScale, visibilityThreshold = 0.0005f)
+    val closeSpec = remember {
+        spring(dampingRatio = 0.88f, stiffness = 185f, visibilityThreshold = 0.0005f)
     }
     val progress = remember(entry.token) { Animatable(0f) }
     LaunchedEffect(visible, motion, entry.token) {
@@ -417,8 +410,7 @@ private fun BubbleDialogLayer(
     val anchorCornerPx = entry.anchorCornerRadius?.let { with(density) { it.toPx() } }
     val padPx = with(density) { 34.dp.toPx() }
     val rimWidthPx = with(density) { 2.2.dp.toPx() }
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
-    val rimStrength = if (dark) 0.10f else if (previewLight) 0f else 0.55f
+    val rimStrength = if (dark) 0.10f else 0.55f
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
     val liquidShadowAlpha = if (dark) 0.40f else 0.16f
@@ -493,7 +485,6 @@ private fun BubbleDialogLayer(
                             // 深色弹窗面板：上下极浅内收高光（弹窗里的按钮由 LocalFitGlassInsideDialog 关闭高光）
                             when {
                                 dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
-                                previewLight -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.8f, light = true)
                                 else -> Modifier
                             }
                         )
@@ -661,7 +652,7 @@ private fun BubbleDialogLayer(
                             depthEffect = true
                         )
                     },
-                    highlight = { if (dark || previewLight) null else Highlight.Default },
+                    highlight = { if (dark) null else Highlight.Default },
                     shadow = {
                         Shadow(
                             radius = 20.dp,

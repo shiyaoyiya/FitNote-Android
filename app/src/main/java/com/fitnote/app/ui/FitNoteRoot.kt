@@ -3,7 +3,7 @@ package com.fitnote.app.ui
 import com.fitnote.app.ui.components.ContainerProgressHandle
 import com.fitnote.app.ui.components.ContainerTransitionState
 import com.fitnote.app.ui.components.LocalContainerTransitionState
-import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.GlassAlertV4
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -98,13 +98,16 @@ import com.fitnote.app.reminders.ReminderViewModel
 import com.fitnote.app.reminders.TrainingReminderScreen
 import com.fitnote.app.domain.SystemVisualState
 import com.fitnote.app.domain.VisualPreferences
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.GlassDialogHost
 import com.fitnote.app.ui.components.GlassDialogHostState
-import com.fitnote.app.ui.components.GlassBubbleDialog
-import com.fitnote.app.ui.components.GlassBubbleDialogHost
+import com.fitnote.app.ui.components.GlassV3Dialog
+import com.fitnote.app.ui.components.GlassV3DialogStyles
+import com.fitnote.app.ui.components.GlassV3DialogHost
 import com.fitnote.app.ui.components.GlassMorphDialogHost
 import com.fitnote.app.ui.components.GlassMorphDialogHostState
+import com.fitnote.app.ui.components.GlassV4StandaloneDialogHost
+import com.fitnote.app.ui.components.GlassV4StandaloneDialogHostState
 import com.fitnote.app.ui.components.GlassMenuOverlayHost
 import com.fitnote.app.ui.components.GlassSheetHost
 import com.fitnote.app.ui.components.LocalWorkoutShare
@@ -115,21 +118,23 @@ import com.fitnote.app.ui.components.GlassTabBarInset
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassBackdrop
 import com.fitnote.app.ui.components.LocalGlassDialogHost
-import com.fitnote.app.ui.components.LocalGlassBubbleDialog
+import com.fitnote.app.ui.components.LocalGlassV3Dialog
+import com.fitnote.app.ui.components.LocalGlassDialogWallClockMotion
 import com.fitnote.app.ui.components.LocalGlassMorphDialog
+import com.fitnote.app.ui.components.LocalGlassV4StandaloneDialog
 import com.fitnote.app.ui.components.LocalGlassMenuOverlay
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LiquidBottomBar
-import ui.feice.mochi.navigation.mochiGuideAnchor
 import com.fitnote.app.ui.components.LiquidTab
 import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.LocalVisualEffects
 import com.fitnote.app.ui.components.ProgressiveBlurFade
 import com.fitnote.app.ui.components.rememberGlassDialogHostState
-import com.fitnote.app.ui.components.rememberGlassBubbleDialogHostState
+import com.fitnote.app.ui.components.rememberGlassV3DialogHostState
 import com.fitnote.app.ui.components.rememberGlassMorphDialogHostState
+import com.fitnote.app.ui.components.rememberGlassV4StandaloneDialogHostState
 import com.fitnote.app.ui.components.rememberGlassMenuOverlayState
 import com.fitnote.app.ui.components.rememberGlassSheetHostState
 import com.fitnote.app.ui.theme.*
@@ -704,7 +709,7 @@ private fun rememberFitNoteNavHostController(): FitNoteNavHostController {
 private fun isContainerChildRoute(route: String): Boolean =
     com.fitnote.app.ui.components.ContainerRoutes.isContainerRoute(route)
 
-private enum class ContainerDialogScene { None, LabDialog, MePanel }
+private enum class ContainerDialogScene { None, MePanel }
 
 /** 每个容器子页路由对应的一帧“来源页”冻结快照 + 来源页上是否有需要静态复刻的弹窗场景 + 来源页所在的顶部 tab。 */
 private data class ContainerUnderlayFrame(
@@ -886,17 +891,17 @@ fun FitNoteRoot(
     var homeTourStep by rememberSaveable { mutableIntStateOf(-1) }
     val homeTourSteps = remember {
         listOf(
-            ui.feice.mochi.navigation.MochiGuideStep(
+            DemoMochiGuideStep(
                 anchorKey = "guide-today",
                 title = "开始今天的训练",
                 message = "点这里选模板或添加动作，练完这里会显示今天的训练量。"
             ),
-            ui.feice.mochi.navigation.MochiGuideStep(
+            DemoMochiGuideStep(
                 anchorKey = "guide-calendar",
                 title = "翻看每一天",
                 message = "左右滑切换月份，点日期格查看或补记当天的训练。"
             ),
-            ui.feice.mochi.navigation.MochiGuideStep(
+            DemoMochiGuideStep(
                 anchorKey = "guide-tabs",
                 title = "底栏切换功能",
                 message = "模板、动作、统计和「我的」都在底栏。轻点空白处看下一步。"
@@ -980,13 +985,7 @@ fun FitNoteRoot(
                 // 出栈回到已存在的容器子页时保留它进入时抓好的快照，不能被弹出页的画面覆盖。
                 if (containerUnderlayFrames.containsKey(destId)) return
                 val sourceRoute = controller.previousBackStackEntry?.destination?.route.orEmpty()
-                val dialogScene = when {
-                    destRoute == "lab/container/{key}" &&
-                        sourceRoute == "component-lab" &&
-                        ContainerLabDialogState.open -> ContainerDialogScene.LabDialog
-                    mePanelNavPending[0] -> ContainerDialogScene.MePanel
-                    else -> ContainerDialogScene.None
-                }
+                val dialogScene = if (mePanelNavPending[0]) ContainerDialogScene.MePanel else ContainerDialogScene.None
                 mePanelNavPending[0] = false
                 val layer = rootSnapshotLayer
                 // API 28+ 的 toImageBitmap 是同步的（Picture→Bitmap），UNDISPATCHED 在 navigate 当帧立刻抓，
@@ -1006,9 +1005,10 @@ fun FitNoteRoot(
     val sheetHost = rememberGlassSheetHostState()
     val dialogHost = rememberGlassDialogHostState()
     val morphDialogHost = rememberGlassMorphDialogHostState()
-    // 更多弹窗专用宿主：与页面内其他 GlassMorphDialog 隔离，容器变换期间才能单独冻结到来源场景层。
-    val mePanelMorphHost = rememberGlassMorphDialogHostState()
-    val bubbleDialogHost = rememberGlassBubbleDialogHostState()
+    // 更多弹窗专用宿主：与页面内其他 V4 弹窗隔离，容器变换期间才能单独冻结到来源场景层。
+    val mePanelMorphHost = rememberGlassV4StandaloneDialogHostState()
+    val v4StandaloneDialogHost = rememberGlassV4StandaloneDialogHostState()
+    val v3DialogHost = rememberGlassV3DialogHostState()
     val menuOverlayHost = rememberGlassMenuOverlayState()
     val colors = MaterialTheme.colorScheme
     val snackbar = remember { SnackbarHostState() }
@@ -1655,14 +1655,15 @@ fun FitNoteRoot(
         LocalGlassSheetHost provides sheetHost,
         LocalGlassDialogHost provides dialogHost,
         LocalGlassMorphDialog provides morphDialogHost,
-        LocalGlassBubbleDialog provides bubbleDialogHost,
+        LocalGlassV4StandaloneDialog provides v4StandaloneDialogHost,
+        LocalGlassV3Dialog provides v3DialogHost,
+        LocalGlassDialogWallClockMotion provides true,
         LocalGlassMenuOverlay provides menuOverlayHost,
         LocalBottomContentInset provides if (immersive || enteringImmersive) 0.dp else GlassTabBarInset,
         LocalWorkoutShare provides workoutShare,
         LocalContainerTransitionState provides containerTransition
     ) {
-    com.fitnote.app.ui.components.FitNoteMochiTheme {
-    ui.feice.mochi.navigation.MochiGuideHost(
+    DemoMochiGuideHost(
         step = homeTourSteps.getOrNull(homeTourStep),
         onDismiss = {
             homeTourStep = if (homeTourStep >= homeTourSteps.lastIndex) -1 else homeTourStep + 1
@@ -1895,9 +1896,6 @@ fun FitNoteRoot(
         val returnSceneFrame = if (containerReturnHold) holdUnderlayFrame else (currentUnderlayFrame ?: holdUnderlayFrame)
         val canShowBottomBarOnReturn =
             containerReturning && returnSceneFrame?.dialogScene == ContainerDialogScene.None
-        // 组件调试页弹窗 / 更多弹窗 → 子页：弹窗不消失，而是作为冻结来源场景留在容器页下面；
-        // 返回落定后由返回封面短暂承接，再无缝交还给根布局顶层的真实弹窗宿主。
-        val labDialogSceneActive = snapshotSceneDrawn && underlayFrame?.dialogScene == ContainerDialogScene.LabDialog
         val mePanelSceneActive = snapshotSceneDrawn && underlayFrame?.dialogScene == ContainerDialogScene.MePanel
         // 底部抽屉全屏时底页会缩小下沉，露出来的底层固定为纯黑，深浅色模式一致。
         Box(
@@ -2354,68 +2352,13 @@ fun FitNoteRoot(
                             }
                         }
                     }
-                    composable("motion-demo") { ImmersivePage(dark) { MotionDemoScreen(onBack = { nav.popBackStack() }) } }
-                    composable("ui-hierarchy-lab") {
+                    composable("dialog-motion-lab") {
                         ImmersivePage(dark, containerTransform = true) {
                             com.fitnote.app.ui.components.ContainerTransformRoute(
-                                sourceKey = "ui-hierarchy-lab",
+                                sourceKey = "dialog-motion-lab",
                                 onPopBack = immediateContainerPop
                             ) { back ->
-                                UiHierarchyDemoScreen(onBack = back)
-                            }
-                        }
-                    }
-                    composable("dark-readability-lab") {
-                        ImmersivePage(dark, containerTransform = true) {
-                            com.fitnote.app.ui.components.ContainerTransformRoute(
-                                sourceKey = "dark-readability-lab",
-                                onPopBack = immediateContainerPop
-                            ) { back ->
-                                DarkReadabilityDemoScreen(onBack = back)
-                            }
-                        }
-                    }
-                    composable("light-highlight-lab") {
-                        ImmersivePage(dark, containerTransform = true) {
-                            com.fitnote.app.ui.components.ContainerTransformRoute(
-                                sourceKey = "light-highlight-lab",
-                                onPopBack = immediateContainerPop
-                            ) { back ->
-                                LightHighlightDemoScreen(onBack = back)
-                            }
-                        }
-                    }
-                    composable("component-lab") {
-                        ImmersivePage(dark, containerTransform = true) {
-                            com.fitnote.app.ui.components.ContainerTransformRoute(
-                                sourceKey = "component-lab",
-                                onPopBack = immediateContainerPop
-                            ) { back ->
-                                ComponentLabScreen(
-                                    onBack = back,
-                                    onNavigate = { target -> nav.navigate(target) { launchSingleTop = true } }
-                                )
-                            }
-                        }
-                    }
-                    composable(
-                        "lab/container/{key}",
-                        arguments = listOf(androidx.navigation.navArgument("key") {
-                            type = androidx.navigation.NavType.StringType
-                            defaultValue = ""
-                        })
-                    ) { back ->
-                        val labKey = back.arguments?.getString("key").orEmpty()
-                        // 组件调试页的容器变换测试子页：慢放倍率由调试页滑杆写入 ContainerLabMotion.scale，
-                        // 业务页不包这层 Provider（恒 1×）；测试页与业务页共用同一个 ContainerTransformPage 引擎。
-                        CompositionLocalProvider(
-                            com.fitnote.app.ui.components.LocalContainerMotionScale provides ContainerLabMotion.scale
-                        ) {
-                            ImmersivePage(dark, containerTransform = true) {
-                                LabContainerPage(
-                                    sourceKey = labKey.takeIf { it.isNotEmpty() && it != "none" },
-                                    onBack = immediateContainerPop
-                                )
+                                DialogMotionLabScreen(dark = dark, onBack = back)
                             }
                         }
                     }
@@ -2515,7 +2458,7 @@ fun FitNoteRoot(
                     selectedIndex = selectedTabIndex,
                     onSelect = onTabSelect,
                     modifier = Modifier.navigationBarsPadding()
-                        .mochiGuideAnchor("guide-tabs")
+                        .demoMochiGuideAnchor("guide-tabs")
                         .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp).height(72.dp),
                     // The bubble-pill look is now fixed on; the 气泡填充 preference only controls the
                     // training-page "上次第 N 组" history bubble.
@@ -2657,32 +2600,17 @@ fun FitNoteRoot(
                 }
             }
         }
-        // 组件调试页“弹窗菜单行”弹窗：挂在根布局，跨测试页路由保持同一份组成（不再随调试页销毁而消失）。
-        if (ContainerLabDialogState.open) {
-            GlassDialog(
-                visible = true,
-                onDismissRequest = { ContainerLabDialogState.open = false },
-                maxWidth = 340.dp
-            ) {
-                LabContainerRowDialogContent(onNavigate = { target ->
-                    nav.navigate(target) { launchSingleTop = true }
-                })
-            }
-            // 点行进入测试页时把 entry 标成 instant，返回后宿主重新接管时直接落终态，不重播进场动画。
-            SideEffect {
-                if (ContainerLabDialogState.instant) dialogHost.markInstant()
-            }
-        }
         // 弹窗作为冻结来源场景时由底层/返回封面里的场景宿主绘制，这里不再叠一层顶层宿主。
-        if (!labDialogSceneActive) GlassDialogHost(dialogHost)
+        GlassDialogHost(dialogHost)
         GlassMorphDialogHost(morphDialogHost)
-        if (!mePanelSceneActive) GlassMorphDialogHost(mePanelMorphHost)
-        GlassBubbleDialogHost(bubbleDialogHost)
+        if (!mePanelSceneActive) GlassV4StandaloneDialogHost(mePanelMorphHost)
+        GlassV4StandaloneDialogHost(v4StandaloneDialogHost)
+        GlassV3DialogHost(v3DialogHost)
         GlassMenuOverlayHost(menuOverlayHost)
         GlassSheetHost(sheetHost)
         com.fitnote.app.ui.components.FitToastHost()
         if (showMePanel) {
-            CompositionLocalProvider(LocalGlassMorphDialog provides mePanelMorphHost) {
+            CompositionLocalProvider(LocalGlassV4StandaloneDialog provides mePanelMorphHost) {
                 MePanelDialog(
                     accountState = accountState,
                     dark = dark,
@@ -2715,17 +2643,12 @@ fun FitNoteRoot(
             }
         }
         if (showAutoBackupDialog) {
-            GlassBubbleDialog(
+            GlassV3Dialog(
                 visible = true,
                 sourceBounds = autoBackupAnchor,
                 onDismissRequest = { showAutoBackupDialog = false },
-                title = "",
+                style = GlassV3DialogStyles.FloatingButton,
                 iconRes = null,
-                maxWidth = 560.dp,
-                verticalMargin = 24.dp,
-                panelCornerRadius = 30.dp,
-                anchorCornerRadius = 14.dp,
-                anchorHole = false,
                 content = {
                     AutoBackupSettingsDialogContent(
                         state = autoBackup,
@@ -2737,7 +2660,7 @@ fun FitNoteRoot(
             )
         }
         if (showFirstWorkoutGuide) {
-            GlassDialog(visible = true, onDismissRequest = closeFirstWorkoutGuide) {
+            GlassDialogV4(visible = true, onDismissRequest = closeFirstWorkoutGuide) {
                 FirstWorkoutGuideDialogContent(
                     dontShowAgain = guideDontShowAgain,
                     onDontShowAgainChange = { guideDontShowAgain = it },
@@ -2782,58 +2705,6 @@ fun FitNoteRoot(
     }
     }
     }
-    }
-}
-
-/**
- * 容器变换的“弹窗来源场景”层：用来源页冻结快照铺底并录制为独立 backdrop，
- * 再把同一份玻璃弹窗以非交互、无进场动画的静态终态画在上面；
- * 容器页在它上面展开/收回时，弹窗始终留在底下自然被盖住和露出，不会先消失再出现。
- */
-@Composable
-private fun LabDialogSceneOverlay(
-    snapshot: ImageBitmap,
-    dialogHost: GlassDialogHostState,
-    modifier: Modifier = Modifier,
-    blockInput: Boolean = false
-) {
-    val sceneBackdrop = rememberLayerBackdrop()
-    Box(modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().layerBackdrop(sceneBackdrop)) {
-            // 快照必须作为 layerBackdrop 的子节点绘制，才会被录进 sceneBackdrop 供弹窗玻璃采样
-            // （写在同一个 Modifier 链的 drawBehind 里不会进入 backdrop）。
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawBehind { drawImage(snapshot) }
-            )
-        }
-        CompositionLocalProvider(
-            LocalGlassBackdrop provides sceneBackdrop,
-            LocalSurfaceBackdrop provides sceneBackdrop
-        ) {
-            GlassDialogHost(
-                state = dialogHost,
-                modifier = Modifier.fillMaxSize(),
-                interactive = false,
-                skipIntro = true
-            )
-        }
-        if (blockInput) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
-                    }
-            )
-        }
-    }
 }
 
 /**
@@ -2844,7 +2715,7 @@ private fun LabDialogSceneOverlay(
 @Composable
 private fun MePanelSceneOverlay(
     snapshot: ImageBitmap,
-    morphDialogHost: GlassMorphDialogHostState,
+    morphDialogHost: GlassV4StandaloneDialogHostState,
     modifier: Modifier = Modifier,
     blockInput: Boolean = false
 ) {
@@ -2861,7 +2732,7 @@ private fun MePanelSceneOverlay(
             LocalGlassBackdrop provides sceneBackdrop,
             LocalSurfaceBackdrop provides sceneBackdrop
         ) {
-            GlassMorphDialogHost(
+            GlassV4StandaloneDialogHost(
                 state = morphDialogHost,
                 modifier = Modifier.fillMaxSize(),
                 interactive = false,
@@ -2964,7 +2835,7 @@ private fun WorkoutShareContainer(session: ShareSession, dark: Boolean, rimColor
 private fun ImportDialog(vm: FitNoteViewModel, busy: Boolean) {
     val p by vm.pendingImport.collectAsStateWithLifecycle()
     val value = p ?: return
-    GlassAlert(onDismissRequest = { if (!busy) vm.cancelImport() }, title = { Text("确认导入这份备份？") }, text = {
+    GlassAlertV4(onDismissRequest = { if (!busy) vm.cancelImport() }, title = { Text("确认导入这份备份？") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("文件日期键 ${value.summary.rawDayKeys} · 有效日 ${value.summary.days}")
             Text("当前动作 ${value.summary.actions} · 模板 ${value.summary.templates}")

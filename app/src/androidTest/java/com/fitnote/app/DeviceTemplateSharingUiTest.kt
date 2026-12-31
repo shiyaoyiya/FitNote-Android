@@ -139,7 +139,6 @@ class DeviceTemplateSharingUiTest {
                 shares = listOf(approved, rejected)
             )
         )
-        var copied = 0L
         var edited = 0L
         var offline = 0L
         compose.setContent {
@@ -147,7 +146,6 @@ class DeviceTemplateSharingUiTest {
                 Host(
                     state = state.value,
                     actions = noops().copy(
-                        onCopyShare = { copied = it },
                         onBeginEdit = { edited = it },
                         onRequestOffline = {
                             offline = it
@@ -170,11 +168,11 @@ class DeviceTemplateSharingUiTest {
 
         compose.onNodeWithTag("sharing-list").performScrollToNode(hasTestTag("sharing-record-91"))
         compose.onNodeWithTag("sharing-status-91").assertTextContains("已上架")
-        compose.onNodeWithTag("sharing-copy-91").performClick()
-        assertEquals(91L, copied)
+        // 只保留广场渠道：已上架主操作是「编辑」，下架收在卡片右下角的 ⋯ 更多菜单里（点完自动收起）。
         compose.onNodeWithTag("sharing-edit-91").performClick()
         assertEquals(91L, edited)
-        compose.onNodeWithTag("sharing-offline-91").performClick()
+        compose.onNodeWithTag("sharing-more-91").performClick()
+        compose.onNodeWithText("下架分享").performClick()
         assertEquals(91L, offline)
         compose.onNodeWithTag("sharing-offline-confirm").assertIsDisplayed().performClick()
         compose.waitForIdle()
@@ -203,9 +201,7 @@ class DeviceTemplateSharingUiTest {
         viewCount = 3,
         collectCount = 1,
         downloadCount = 2,
-        tags = emptyList(),
-        shareCode = "FN-$id",
-        shareUrl = "https://fitnote.example/share/$id"
+        tags = emptyList()
     )
 
     private fun noops(): SharingActions = SharingActions()
@@ -227,7 +223,9 @@ private data class SharingActions(
     val onRequestOffline: (Long) -> Unit = {},
     val onCancelOffline: () -> Unit = {},
     val onConfirmOffline: () -> Unit = {},
-    val onCopyShare: (Long) -> Unit = {},
+    val onOpenTextShare: (String) -> Unit = {},
+    val onCopyTextShare: () -> Unit = {},
+    val onDismissTextShare: () -> Unit = {},
     val onDismissMessage: () -> Unit = {}
 )
 
@@ -250,7 +248,9 @@ private fun Host(state: TemplateSharingUiState, actions: SharingActions) {
         onRequestOffline = actions.onRequestOffline,
         onCancelOffline = actions.onCancelOffline,
         onConfirmOffline = actions.onConfirmOffline,
-        onCopyShare = actions.onCopyShare,
-        onDismissMessage = actions.onDismissMessage
+        onCopyTextShare = actions.onCopyTextShare,
+        onDismissMessage = actions.onDismissMessage,
+        onOpenTextShare = actions.onOpenTextShare,
+        onDismissTextShare = actions.onDismissTextShare
     )
 }

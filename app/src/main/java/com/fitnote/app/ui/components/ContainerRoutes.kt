@@ -13,7 +13,6 @@ import android.os.Bundle
 object ContainerRoutes {
     const val TEMPLATE_PATTERN = "template/{id}"
     const val ACTION_HISTORY_PATTERN = "action-history/{actionId}"
-    const val LAB_CONTAINER_PATTERN = "lab/container/{key}"
     const val YEAR_PATTERN = "year/{year}"
     const val WORKOUT_PATTERN = "workout/{date}"
     const val FEEDBACK_PATTERN = "feedback?focus={focus}"
@@ -31,11 +30,8 @@ object ContainerRoutes {
         FEEDBACK_PATTERN to "feedback",
         "reminders" to "reminders",
         "guide" to "guide",
-        "component-lab" to "component-lab",
-        "ui-hierarchy-lab" to "ui-hierarchy-lab",
-        "dark-readability-lab" to "dark-readability-lab",
-        "light-highlight-lab" to "light-highlight-lab",
-        TEMPLATE_SHARING_PATTERN to "template-sharing",
+        "dialog-motion-lab" to "dialog-motion-lab",
+            TEMPLATE_SHARING_PATTERN to "template-sharing",
         PLAN_SHARING_PATTERN to "plan-sharing",
     )
 
@@ -44,7 +40,6 @@ object ContainerRoutes {
         route in staticRouteKeys ||
             route == TEMPLATE_PATTERN ||
             route == ACTION_HISTORY_PATTERN ||
-            route == LAB_CONTAINER_PATTERN ||
             route == YEAR_PATTERN ||
             route == WORKOUT_PATTERN
 
@@ -55,7 +50,6 @@ object ContainerRoutes {
     fun sourceKey(route: String, arguments: Bundle? = null): String? = when (route) {
         TEMPLATE_PATTERN -> arguments?.getString("id")?.let { "template/${Uri.decode(it)}" }
         ACTION_HISTORY_PATTERN -> arguments?.getString("actionId")?.let { "action-history/$it" }
-        LAB_CONTAINER_PATTERN -> arguments?.getString("key").orEmpty().takeIf { it.isNotEmpty() && it != "none" }
         YEAR_PATTERN -> arguments?.let { args ->
             if (args.containsKey("year")) args.getInt("year") else null
         }?.takeIf { it > 0 }?.let { "year/$it" }

@@ -3,13 +3,10 @@ package com.fitnote.app.planshare
 enum class ShareField { NAME, DESCRIPTION, COVER_COLOR, TAGS, SOURCE }
 
 enum class ShareFormMode {
-    /** 从本地计划首次分享。 */
+    /** 从本地计划发布到广场。 */
     PUBLISH,
 
-    /** 把已有私链计划申请上架广场：补齐展示信息后调用 publish，仅链接访问不受影响。 */
-    PUBLISH_RECORD,
-
-    /** 修改已有分享的展示信息。 */
+    /** 修改已有广场分享的展示信息。 */
     EDIT
 }
 
@@ -18,6 +15,13 @@ data class FrozenLocalPlan(
     val snapshot: PlanSnapshot,
     val mode: String,
     val length: Int
+)
+
+/** 文本分享弹层展示的数据（离线文本，复制后由对方粘贴导入）。 */
+data class PlanTextShare(
+    val name: String,
+    val meta: String,
+    val text: String
 )
 
 data class PlanShareForm(
@@ -54,9 +58,8 @@ data class PlanSharingUiState(
     val message: String? = null,
     val messageIsError: Boolean = false,
     val lastPublished: PublishedPlan? = null,
-    /** 非空时展示私链分享弹层（复制链接 / 复制文本 / 失效 / 重新生成）。 */
-    val privateShare: PrivatePlanLink? = null,
-    val privateShareBusy: Boolean = false
+    /** 非空时展示文本分享弹层（预览离线文本 + 一键复制）。 */
+    val textShare: PlanTextShare? = null
 ) {
     val requiresLogin: Boolean
         get() = !signedIn
@@ -69,4 +72,8 @@ data class PlanSharingUiState(
 interface LocalPlanShareSource {
     /** 读取当前本地计划并冻结快照；不合法时返回可读的失败结果。 */
     suspend fun freeze(): Result<FrozenLocalPlan>
+
+    /** 导出当前已保存计划的离线文本（与「交换分化计划文本」的导出格式一致）。 */
+    suspend fun exportText(): Result<String> =
+        Result.failure(IllegalStateException("当前版本不支持导出计划文本"))
 }

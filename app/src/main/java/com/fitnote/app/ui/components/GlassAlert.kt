@@ -40,6 +40,28 @@ fun GlassAlert(
     modifier: Modifier = Modifier,
     dismissButton: (@Composable () -> Unit)? = null,
 ) {
+    GlassDialog(visible = true, onDismissRequest = onDismissRequest) {
+        GlassAlertContent(
+            onDismissRequest = onDismissRequest,
+            title = title,
+            text = text,
+            confirmButton = confirmButton,
+            modifier = modifier,
+            dismissButton = dismissButton,
+        )
+    }
+}
+
+/** GlassAlert / GlassAlertV4 共用的警示图标 + 标题 + 说明 + 操作按钮内容。 */
+@Composable
+internal fun GlassAlertContent(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     val motionEnabled = LocalMotionEnabled.current
     val iconStroke = remember { Animatable(0f) }
@@ -52,8 +74,7 @@ fun GlassAlert(
             iconStroke.snapTo(1f)
         }
     }
-    GlassDialog(visible = true, onDismissRequest = onDismissRequest) {
-        Column(modifier.fillMaxWidth().padding(20.dp)) {
+    Column(modifier.fillMaxWidth().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Canvas(Modifier.size(34.dp)) {
                     val stroke = 2.2.dp.toPx()
@@ -103,5 +124,4 @@ fun GlassAlert(
                 confirmButton()
             }
         }
-    }
 }

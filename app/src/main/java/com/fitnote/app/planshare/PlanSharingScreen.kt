@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,37 +42,32 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fitnote.app.R
 import com.fitnote.app.account.AccountUiState
 import com.fitnote.app.account.SessionState
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.GlassDialog
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.GlassInputField
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassMoreMenuButton
+import com.fitnote.app.ui.components.GlassMoreMenuItem
+import com.fitnote.app.ui.components.GlassMoreMenuStyle
 import com.fitnote.app.ui.components.GlassPanel
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassSearchField
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalBottomContentInset
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ProgressiveBlurFade
-import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.PrivateShareSheet
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.TextShareSheet
 import com.fitnote.app.ui.components.TopChrome
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.chromeHeight
-import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.fitFlatCardSurface
+import com.fitnote.app.ui.components.rememberGlassMoreMenuState
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
-import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.rememberTopChromeState
 import com.fitnote.app.ui.colorFromHex
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -121,24 +118,12 @@ fun PlanSharingRoute(
         onRequestOffline = vm::requestOffline,
         onCancelOffline = vm::cancelOffline,
         onConfirmOffline = vm::confirmOffline,
-        onCopyShare = { id ->
-            vm.shareText(id)?.let { clipboard.setText(AnnotatedString(it)) }
+        onCopyTextShare = {
+            state.textShare?.text?.let { clipboard.setText(AnnotatedString(it)) }
         },
         onDismissMessage = vm::dismissMessage,
-        onSharePrivate = vm::sharePrivateLink,
-        onDismissPrivateShare = vm::dismissPrivateShare,
-        onCopyPrivateLink = {
-            state.privateShare?.shareUrl?.let { clipboard.setText(AnnotatedString(it)) }
-        },
-        onCopyPrivateText = {
-            vm.privateShareText()?.let { clipboard.setText(AnnotatedString(it)) }
-        },
-        onRevokePrivateLink = vm::revokePrivateLink,
-        onRegeneratePrivateLink = vm::regeneratePrivateLink,
-        onPublishRecord = vm::publishRecord,
-        onUnpublishRecord = vm::unpublishRecord,
-        onRevokeRecord = vm::revokeRecord,
-        onRegenerateRecordLink = vm::regenerateRecordLink
+        onOpenTextShare = vm::openTextShare,
+        onDismissTextShare = vm::dismissTextShare
     )
 }
 
@@ -160,26 +145,18 @@ fun PlanSharingScreen(
     onRequestOffline: (Long) -> Unit,
     onCancelOffline: () -> Unit,
     onConfirmOffline: () -> Unit,
-    onCopyShare: (Long) -> Unit,
+    onCopyTextShare: () -> Unit = {},
     onDismissMessage: () -> Unit,
-    onSharePrivate: () -> Unit = {},
-    onDismissPrivateShare: () -> Unit = {},
-    onCopyPrivateLink: () -> Unit = {},
-    onCopyPrivateText: () -> Unit = {},
-    onRevokePrivateLink: () -> Unit = {},
-    onRegeneratePrivateLink: () -> Unit = {},
-    onPublishRecord: (Long) -> Unit = {},
-    onUnpublishRecord: (Long) -> Unit = {},
-    onRevokeRecord: (Long) -> Unit = {},
-    onRegenerateRecordLink: (Long) -> Unit = {}
+    onOpenTextShare: () -> Unit = {},
+    onDismissTextShare: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     var searchInput by rememberSaveable { mutableStateOf(state.keyword) }
     LaunchedEffect(state.keyword) { searchInput = state.keyword }
-    // 表单/下架确认弹窗打开时，系统返回键先关弹窗而不是退出页面。
-    BackHandler(enabled = state.form != null || state.pendingOffline != null || state.privateShare != null) {
+    // 表单/下架确认/文本分享弹窗打开时，系统返回键先关弹窗而不是退出页面。
+    BackHandler(enabled = state.form != null || state.pendingOffline != null || state.textShare != null) {
         when {
-            state.privateShare != null -> onDismissPrivateShare()
+            state.textShare != null -> onDismissTextShare()
             state.pendingOffline != null -> onCancelOffline()
             state.form != null -> onCancelForm()
         }
@@ -216,20 +193,34 @@ fun PlanSharingScreen(
                 }
             } else {
                 item("sharing-search") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassInputField(
+                    // 搜索框与「搜索」按钮同高 44dp：搜索框用紧凑胶囊搜索栏（无悬浮 label），按钮固定同高。
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassSearchField(
                             value = searchInput,
                             onValueChange = { searchInput = it },
-                            label = "搜索我的分享",
+                            placeholder = "搜索我的分享",
+                            onSearch = { onSearch(searchInput) },
                             modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            inputModifier = Modifier.testTag("sharing-search-input")
+                            inputModifier = Modifier.testTag("sharing-search-input"),
+                            height = 44.dp,
+                            leadingIconRes = R.drawable.ic_search,
+                            showClear = searchInput.isNotEmpty() || state.keyword.isNotBlank(),
+                            clearContentDescription = "清除搜索",
+                            clearTestTag = "sharing-search-clear",
+                            onClear = {
+                                searchInput = ""
+                                if (state.keyword.isNotBlank()) onSearch("")
+                            }
                         )
                         LiquidGlassButton(
                             "搜索",
                             onClick = { onSearch(searchInput) },
                             compact = true,
-                            modifier = Modifier.testTag("sharing-search-submit")
+                            modifier = Modifier.height(44.dp).testTag("sharing-search-submit")
                         )
                     }
                 }
@@ -259,12 +250,7 @@ fun PlanSharingScreen(
                             busy = state.busyShareId == record.id,
                             onBeginEdit = { onBeginEdit(record.id) },
                             onResubmit = { onResubmit(record.id) },
-                            onRequestOffline = { onRequestOffline(record.id) },
-                            onCopyShare = { onCopyShare(record.id) },
-                            onPublish = { onPublishRecord(record.id) },
-                            onUnpublish = { onUnpublishRecord(record.id) },
-                            onRevoke = { onRevokeRecord(record.id) },
-                            onRegenerate = { onRegenerateRecordLink(record.id) }
+                            onRequestOffline = { onRequestOffline(record.id) }
                         )
                     }
                 }
@@ -327,10 +313,10 @@ fun PlanSharingScreen(
                         fontWeight = FontWeight.Bold
                     )
                     LiquidGlassButton(
-                        "分享给朋友",
-                        onClick = onSharePrivate,
+                        "文本分享",
+                        onClick = onOpenTextShare,
                         compact = true,
-                        modifier = Modifier.testTag("sharing-private-local")
+                        modifier = Modifier.testTag("sharing-text-local")
                     )
                     LiquidGlassButton(
                         "从本地计划发布",
@@ -353,7 +339,7 @@ fun PlanSharingScreen(
         }
 
         state.pendingOffline?.let { record ->
-            GlassDialog(visible = true, onDismissRequest = onCancelOffline) {
+            GlassDialogV4(visible = true, onDismissRequest = onCancelOffline) {
                 Column(
                     Modifier.fillMaxWidth().padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -380,28 +366,19 @@ fun PlanSharingScreen(
             }
         }
 
-        state.privateShare?.let { share ->
-            PrivateShareSheet(
+        state.textShare?.let { share ->
+            TextShareSheet(
                 kindLabel = "计划",
                 name = share.name,
-                meta = if (share.length > 0) {
-                    "${share.length} 天 · ${share.actionCount} 个动作 · ${share.totalSets} 组"
-                } else {
-                    "${share.actionCount} 个动作 · ${share.totalSets} 组"
-                },
-                shareCode = share.shareCode,
-                shareUrl = share.shareUrl,
-                busy = state.privateShareBusy,
-                onCopyLink = onCopyPrivateLink,
-                onCopyText = onCopyPrivateText,
-                onRevoke = onRevokePrivateLink,
-                onRegenerate = onRegeneratePrivateLink,
-                onDismiss = onDismissPrivateShare
+                meta = share.meta,
+                text = share.text,
+                onCopy = onCopyTextShare,
+                onDismiss = onDismissTextShare
             )
         }
 
         state.message?.let { message ->
-            GlassDialog(visible = true, onDismissRequest = onDismissMessage) {
+            GlassDialogV4(visible = true, onDismissRequest = onDismissMessage) {
                 Column(
                     Modifier.fillMaxWidth().padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -430,157 +407,201 @@ fun PlanSharingScreen(
     }
 }
 
+/** 计划分享卡片「更多」菜单里的一条动作；主操作直接放在卡片上，其余动作收进 ⋯。 */
+private class PlanShareMoreAction(
+    val label: String,
+    val destructive: Boolean,
+    val divider: Boolean,
+    val onClick: () -> Unit
+)
+
+private val PlanShareMoreMenuStyle = GlassMoreMenuStyle(
+    panelWidth = 188.dp,
+    panelCornerRadius = 18.dp,
+    panelPadding = 6.dp,
+    itemHeight = 44.dp,
+    itemCornerRadius = 12.dp,
+    dividerInset = 10.dp,
+    screenMargin = 8.dp,
+    buttonSize = 34.dp
+)
+
 @Composable
 private fun MyShareCard(
     record: MyPlanRecord,
     busy: Boolean,
     onBeginEdit: () -> Unit,
     onResubmit: () -> Unit,
-    onRequestOffline: () -> Unit,
-    onCopyShare: () -> Unit,
-    onPublish: () -> Unit = {},
-    onUnpublish: () -> Unit = {},
-    onRevoke: () -> Unit = {},
-    onRegenerate: () -> Unit = {}
+    onRequestOffline: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    GlassPanel(Modifier.fillMaxWidth().testTag("sharing-card-${record.id}")) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val dark = colors.background.luminance() < 0.5f
+    val status = record.status
+    val menuState = rememberGlassMoreMenuState()
+
+    // 与模板分享页同一规则：只保留广场渠道。已驳回/已下架给「重新提交」，其余给「编辑」；
+    // 待审/已上架可从 ⋯ 撤回或下架。
+    val primaryIsEdit = !(status == PlanShareStatus.REJECTED || status == PlanShareStatus.OFFLINE)
+    val primaryLabel = when {
+        !primaryIsEdit -> if (busy) "提交中…" else "重新提交"
+        else -> "编辑"
+    }
+    val primaryTag = if (!primaryIsEdit) "sharing-resubmit-${record.id}" else "sharing-edit-${record.id}"
+    val primaryAction = if (!primaryIsEdit) onResubmit else onBeginEdit
+
+    val moreActions = buildList {
+        if (!primaryIsEdit) {
+            add(PlanShareMoreAction("编辑", destructive = false, divider = false, onClick = onBeginEdit))
+        }
+        if (status == PlanShareStatus.PENDING || status == PlanShareStatus.APPROVED) {
+            add(
+                PlanShareMoreAction(
+                    label = if (status == PlanShareStatus.PENDING) "撤回分享" else "下架分享",
+                    destructive = true,
+                    divider = !primaryIsEdit,
+                    onClick = onRequestOffline
+                )
+            )
+        }
+    }
+
+    // 紧凑行：① 色块 + 名称 + 徽标；② 一行 meta + 细日程色条；③ 右下角主按钮 + ⋯。
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("sharing-card-${record.id}")
+            .fitFlatCardSurface(
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 8.dp,
+                shadowAlpha = if (dark) 0.30f else 0.08f
+            )
+            .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colorFromHex(record.coverColor, colors.primary),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Spacer(Modifier.fillMaxWidth())
+            }
             Text(
                 record.name,
                 Modifier.weight(1f),
                 fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            StatusBadge(record.status, Modifier.testTag("sharing-status-${record.id}"))
-            if (record.isLinkOnly) {
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.primary.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                        .testTag("sharing-visibility-${record.id}")
-                ) {
-                    Text("仅链接可见", color = colors.primary, style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            val accent = statusAccent(status)
+            PlanStatusChip(
+                text = status.label,
+                container = accent.copy(alpha = 0.16f),
+                content = accent,
+                modifier = Modifier.testTag("sharing-status-${record.id}")
+            )
         }
-        Text(record.modeLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-        PlanStrip(record.dayStrip, highlightDays = record.rejectDays.toSet())
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("动作 ${record.actionCount} · 组数 ${record.totalSets}", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.weight(1f))
-            Text("下载 ${record.downloadCount}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Text(
+            "${record.modeLabel} · 动作 ${record.actionCount} · 组数 ${record.totalSets} · 下载 ${record.downloadCount}",
+            Modifier.padding(start = 44.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (record.dayStrip.isNotEmpty()) {
+            PlanStrip(
+                record.dayStrip,
+                highlightDays = record.rejectDays.toSet(),
+                modifier = Modifier.padding(start = 44.dp, top = 2.dp),
+                barHeight = 6.dp
+            )
         }
         record.rejectReason?.let { reason ->
             Text(
-                if (record.status == PlanShareStatus.OFFLINE) "下架原因：$reason" else "驳回理由：$reason",
+                if (status == PlanShareStatus.OFFLINE) "下架原因：$reason" else "驳回理由：$reason",
+                Modifier
+                    .padding(start = 44.dp, top = 2.dp)
+                    .testTag("sharing-reject-reason-${record.id}"),
                 color = colors.error,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.testTag("sharing-reject-reason-${record.id}")
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             if (record.rejectDays.isNotEmpty()) {
                 Text(
                     "涉及天数：第 ${record.rejectDays.joinToString("、")} 天",
+                    Modifier
+                        .padding(start = 44.dp)
+                        .testTag("sharing-reject-days-${record.id}"),
                     color = colors.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("sharing-reject-days-${record.id}")
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+        ) {
             LiquidGlassButton(
-                "编辑",
-                onClick = onBeginEdit,
-                compact = true,
+                text = primaryLabel,
+                onClick = primaryAction,
                 enabled = !busy,
-                modifier = Modifier.testTag("sharing-edit-${record.id}")
-            )
-            if (record.status == PlanShareStatus.REJECTED || record.status == PlanShareStatus.OFFLINE) {
-                LiquidGlassButton(
-                    "重提",
-                    onClick = onResubmit,
-                    compact = true,
-                    enabled = !busy,
-                    modifier = Modifier.testTag("sharing-resubmit-${record.id}")
-                )
-            }
-            if (record.status == PlanShareStatus.PENDING || record.status == PlanShareStatus.APPROVED) {
-                LiquidGlassButton(
-                    "下架",
-                    onClick = onRequestOffline,
-                    compact = true,
-                    enabled = !busy,
-                    tint = colors.error,
-                    modifier = Modifier.testTag("sharing-offline-${record.id}")
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            LiquidGlassButton(
-                "复制链接",
-                onClick = onCopyShare,
+                tint = if (primaryIsEdit) null else colors.primary,
                 compact = true,
-                modifier = Modifier.testTag("sharing-copy-${record.id}")
+                modifier = Modifier.testTag(primaryTag)
             )
-        }
-        if (record.isLinkOnly && record.status != PlanShareStatus.HIDDEN) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LiquidGlassButton(
-                    "发布到广场",
-                    onClick = onPublish,
-                    compact = true,
-                    enabled = !busy,
-                    tint = colors.primary,
-                    modifier = Modifier.testTag("sharing-publish-record-${record.id}")
-                )
-                LiquidGlassButton(
-                    "失效链接",
-                    onClick = onRevoke,
-                    compact = true,
-                    enabled = !busy,
-                    modifier = Modifier.testTag("sharing-revoke-record-${record.id}")
-                )
-                LiquidGlassButton(
-                    "重新生成",
-                    onClick = onRegenerate,
-                    compact = true,
-                    enabled = !busy,
-                    modifier = Modifier.testTag("sharing-regen-record-${record.id}")
+            if (moreActions.isNotEmpty()) {
+                GlassMoreMenuButton(
+                    items = moreActions.map { GlassMoreMenuItem(it.label, it.destructive, it.divider) },
+                    onItemClick = { index ->
+                        // 单选菜单：点完任一项立即收起，再执行动作（弹窗/提示不会被菜单挡住）。
+                        menuState.close()
+                        if (!busy) moreActions.getOrNull(index)?.onClick?.invoke()
+                    },
+                    iconRes = R.drawable.ic_more_vertical,
+                    contentDescription = "更多操作",
+                    style = PlanShareMoreMenuStyle,
+                    state = menuState,
+                    modifier = Modifier.testTag("sharing-more-${record.id}")
                 )
             }
-        }
-        if (!record.isLinkOnly && record.status == PlanShareStatus.APPROVED) {
-            LiquidGlassButton(
-                "撤回广场",
-                onClick = onUnpublish,
-                compact = true,
-                enabled = !busy,
-                modifier = Modifier.testTag("sharing-unpublish-record-${record.id}")
-            )
         }
     }
 }
-
 @Composable
-private fun StatusBadge(status: PlanShareStatus, modifier: Modifier = Modifier) {
-    val color = when (status) {
-        PlanShareStatus.PENDING -> Color(0xFFF59E42)
-        PlanShareStatus.APPROVED -> Color(0xFF18B68C)
-        PlanShareStatus.REJECTED -> Color(0xFFE56388)
-        PlanShareStatus.OFFLINE -> Color(0xFF8A8F98)
-        PlanShareStatus.HIDDEN -> Color(0xFFE56388)
-        PlanShareStatus.UNKNOWN -> Color(0xFF8A8F98)
+private fun PlanStatusChip(
+    text: String,
+    container: Color,
+    content: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(shape = RoundedCornerShape(6.dp), color = container, modifier = modifier) {
+        Text(
+            text,
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = content,
+            maxLines = 1
+        )
     }
-    Box(
-        modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(color.copy(alpha = 0.18f))
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-    ) {
-        Text(status.label, color = color, style = MaterialTheme.typography.bodySmall)
-    }
+}
+
+/** 状态徽标配色：与模板分享页一致（浅橙待审核 / 青绿已上架 / 玫红异常态 / 灰未知）。 */
+private fun statusAccent(status: PlanShareStatus): Color = when (status) {
+    PlanShareStatus.PENDING -> Color(0xFFD97A10)
+    PlanShareStatus.APPROVED -> Color(0xFF0E9A76)
+    PlanShareStatus.REJECTED,
+    PlanShareStatus.OFFLINE,
+    PlanShareStatus.HIDDEN -> Color(0xFFD23E66)
+    PlanShareStatus.UNKNOWN -> Color(0xFF6B7280)
 }
 
 private val PRESET_COLORS = listOf("#378BFF", "#18B68C", "#F59E42", "#E56388", "#8B6CE8", "#5CA8A8")
@@ -599,28 +620,17 @@ private fun PlanShareFormDialog(
     val colorError = form.fieldErrors[ShareField.COVER_COLOR]
     val tagError = form.fieldErrors[ShareField.TAGS]
     val publishing = form.mode == ShareFormMode.PUBLISH
-    val publishingRecord = form.mode == ShareFormMode.PUBLISH_RECORD
-    GlassDialog(visible = true, onDismissRequest = onCancel) {
+
+    GlassDialogV4(visible = true, onDismissRequest = onCancel) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).testTag("plan-share-form"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                when {
-                    publishing -> "发布计划分享"
-                    publishingRecord -> "发布到广场"
-                    else -> "修改展示信息"
-                },
+                if (publishing) "发布到广场" else "修改展示信息",
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleLarge
             )
-            if (publishingRecord) {
-                Text(
-                    "来源：${form.sourceName}。补齐展示信息后会显示在广场卡片与详情里，仅链接分享不受影响。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-            }
 
             form.frozenSnapshot?.let { snapshot ->
                 GlassPanel(Modifier.fillMaxWidth()) {
@@ -707,13 +717,6 @@ private fun PlanShareFormDialog(
                 }
             }
 
-            if (publishingRecord) {
-                Text(
-                    "提交后进入审核（机审可直接上架，存疑进人工队列）；仅链接分享不受影响。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-            }
 
             form.serverError?.let {
                 Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
@@ -727,7 +730,7 @@ private fun PlanShareFormDialog(
                     enabled = !form.submitting
                 )
                 LiquidGlassButton(
-                    if (form.mode == ShareFormMode.PUBLISH) "提交分享" else if (form.mode == ShareFormMode.PUBLISH_RECORD) "提交发布" else "保存修改",
+                    if (form.mode == ShareFormMode.PUBLISH) "提交发布" else "保存修改",
                     onClick = onSubmit,
                     modifier = Modifier.weight(1f).testTag("plan-share-submit"),
                     enabled = !form.submitting

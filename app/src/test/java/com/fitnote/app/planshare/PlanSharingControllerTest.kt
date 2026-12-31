@@ -26,7 +26,7 @@ class PlanSharingControllerTest {
         trainingDayCount = 2, templateCount = 1, actionCount = 2, totalSets = 8, dayStrip = emptyList(),
         viewCount = 10, downloadCount = 1, createTime = null, userName = "我",
         tags = emptyList(), status = status, rejectReason = null, rejectDays = emptyList(),
-        auditTime = null, shareCode = "ABC${id}", shareUrl = null
+        auditTime = null
     )
 
     private inner class FakeApi : PlanSharingApi {

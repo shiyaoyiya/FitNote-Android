@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnote.app.ui.components.fitInkSecondary
@@ -73,7 +74,7 @@ import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.NoticeDialog
 import com.fitnote.app.ui.components.ReportDialog
-import com.fitnote.app.ui.components.ReportMenuButton
+import com.fitnote.app.ui.components.ReportIconButton
 import com.fitnote.app.ui.components.TransientMessagePill
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
@@ -190,10 +191,15 @@ fun PlanSquareScreen(
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
     // 记录被点卡片的窗口坐标，V1 液滴从这个卡片的位置吐出来；深链直接打开时为空，回退普通弹窗。
     var detailAnchor by remember { mutableStateOf(Rect.Zero) }
+    // 记录被点「举报」按钮的窗口坐标，举报弹层走 V3 液态水滴飞行动效。
+    var reportAnchor by remember { mutableStateOf(Rect.Zero) }
     // 详情/导入确认/导入完成弹窗打开时，系统返回键先关弹窗而不是退出页面（与模板广场一致）。
     BackHandler(enabled = state.reportTargetId != null || state.importPreview != null || state.importMessage != null || state.detail != null) {
         when {
-            state.reportTargetId != null -> onCancelReport()
+            state.reportTargetId != null -> {
+                reportAnchor = Rect.Zero
+                onCancelReport()
+            }
             state.importPreview != null -> onCancelImport()
             state.importMessage != null -> onDismissImportMessage()
             state.detail != null -> {
@@ -282,7 +288,10 @@ fun PlanSquareScreen(
                         StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = enterGate) {
                             PlanSquareCard(
                                 plan = plan,
-                                onReport = { if (signedIn) onRequestReport(plan.id, plan.name) else onLogin() },
+                                onReport = { bounds ->
+                                    reportAnchor = bounds
+                                    if (signedIn) onRequestReport(plan.id, plan.name) else onLogin()
+                                },
                                 onClick = { bounds ->
                                     detailAnchor = bounds
                                     onOpenDetail(plan.id)
@@ -459,9 +468,13 @@ fun PlanSquareScreen(
                 targetName = state.reportTargetName,
                 submitting = state.reportSubmitting,
                 error = state.reportError,
-                onDismiss = onCancelReport,
+                onDismiss = {
+                    reportAnchor = Rect.Zero
+                    onCancelReport()
+                },
                 onSubmit = onSubmitReport,
-                testTag = "plan-report-dialog"
+                testTag = "plan-report-dialog",
+                sourceBounds = reportAnchor
             )
 
             importPreview != null -> PlanImportDialog(
@@ -495,14 +508,7 @@ fun PlanSquareScreen(
                     },
                     onRetry = onRetryDetail,
                     onLogin = onLogin,
-                    onRequestImport = onRequestImport,
-                    onReport = {
-                        if (signedIn) {
-                            onRequestReport(detail.summary.id, detail.summary.name)
-                        } else {
-                            onLogin()
-                        }
-                    }
+                    onRequestImport = onRequestImport
                 )
             }
         }
@@ -516,7 +522,7 @@ fun PlanSquareScreen(
 }
 
 @Composable
-private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: (Rect) -> Unit) {
+private fun PlanSquareCard(plan: PlanSummary, onReport: (Rect) -> Unit, onClick: (Rect) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     GlassPanel(onClick = { onClick(cardCoords?.boundsInWindow() ?: Rect.Zero) }, modifier = Modifier.fillMaxWidth().onGloballyPositioned { cardCoords = it }.testTag("plan-square-item-${plan.id}")) {
@@ -542,10 +548,9 @@ private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: (Re
                 Text(plan.modeLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = fitInkSecondary())
             }
             Spacer(Modifier.width(2.dp))
-            ReportMenuButton(
+            ReportIconButton(
                 onReport = onReport,
-                testTag = "plan-report-${plan.id}",
-                menuTestTag = "plan-report-menu-${plan.id}"
+                testTag = "plan-report-${plan.id}"
             )
         }
         if (plan.description.isNotBlank()) {
@@ -568,9 +573,14 @@ private fun PlanSquareCard(plan: PlanSummary, onReport: () -> Unit, onClick: (Re
 }
 
 @Composable
-fun PlanStrip(strip: List<PlanStripDay>, highlightDays: Set<Int> = emptySet()) {
+fun PlanStrip(
+    strip: List<PlanStripDay>,
+    highlightDays: Set<Int> = emptySet(),
+    modifier: Modifier = Modifier,
+    barHeight: Dp = 10.dp
+) {
     Row(
-        Modifier.fillMaxWidth(),
+        modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         strip.forEach { day ->
@@ -581,7 +591,7 @@ fun PlanStrip(strip: List<PlanStripDay>, highlightDays: Set<Int> = emptySet()) {
             Box(
                 Modifier
                     .weight(1f)
-                    .height(10.dp)
+                    .height(barHeight)
                     .background(color, RoundedCornerShape(3.dp))
                     .then(
                         if (highlighted) {

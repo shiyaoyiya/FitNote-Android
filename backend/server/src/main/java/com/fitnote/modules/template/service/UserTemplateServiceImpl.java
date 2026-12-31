@@ -17,7 +17,6 @@ import com.fitnote.mapper.UserTemplateCollectMapper;
 import com.fitnote.modules.sharing.ModerationDecision;
 import com.fitnote.modules.sharing.ModerationInput;
 import com.fitnote.modules.sharing.service.ModerationService;
-import com.fitnote.modules.template.dto.PrivateShareTemplateDTO;
 import com.fitnote.modules.template.dto.ShareTemplateDTO;
 import com.fitnote.modules.template.dto.SquarePageQuery;
 import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
@@ -25,12 +24,10 @@ import com.fitnote.modules.template.vo.MyTemplateVO;
 import com.fitnote.modules.template.vo.TagVO;
 import com.fitnote.modules.template.vo.SquareTemplateVO;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -46,10 +43,8 @@ import java.util.stream.Collectors;
 public class UserTemplateServiceImpl implements UserTemplateService {
 
     private static final Pattern COLOR = Pattern.compile("^#[0-9A-Fa-f]{6}$");
-    private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    private static final SecureRandom RANDOM = new SecureRandom();
 
-    /** visibility: 0 仅链接可见 / 1 广场可见 */
+    /** visibility: 1 广场可见（0 为已下线的仅链接记录，作废不再参与任何流程）。 */
     public static final int VISIBILITY_PRIVATE = 0;
     public static final int VISIBILITY_PUBLIC = 1;
 
@@ -60,9 +55,6 @@ public class UserTemplateServiceImpl implements UserTemplateService {
     private final TemplateCountService countService;
     private final ModerationService moderationService;
     private final SysUserMapper sysUserMapper;
-
-    @Value("${fitnote.share.base-url:http://47.106.64.79:5303}")
-    private String shareBaseUrl;
 
     @Override
     public Long share(ShareTemplateDTO dto, Long userId) {
@@ -75,11 +67,8 @@ public class UserTemplateServiceImpl implements UserTemplateService {
         t.setTotalSets(dto.getTotalSets());
         t.setTemplateData(dto.getTemplateData());
         t.setStatus(0);
-        // 旧版提交入口：保持「申请上架广场」语义，等人工审核
+        // 仅保留广场渠道：本地模板发布即申请上架广场，等人工审核
         t.setVisibility(VISIBILITY_PUBLIC);
-        String code = nextShareCode();
-        t.setShareCode(code);
-        t.setShareUrl(shareBaseUrl + "/share/template/" + code);
         t.setIsOfficial(0);
         t.setSortWeight(0);
         t.setViewCount(0);
@@ -99,145 +88,18 @@ public class UserTemplateServiceImpl implements UserTemplateService {
 
     @Override
     @Transactional
-    public Map<String, Object> sharePrivate(PrivateShareTemplateDTO dto, Long userId) {
-        String name = dto.getName().trim();
-        String description = dto.getDescription() == null ? "" : dto.getDescription().trim();
-        String coverColor = normalizeCoverColor(dto.getCoverColor());
-
-        ModerationDecision decision = moderate(userId, name, description, dto.getTemplateData(), false, null);
-        if (decision.getAction() == ModerationDecision.Action.BLOCK) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
-        }
-
-        SharedTemplate t = new SharedTemplate();
-        t.setUserId(userId);
-        t.setName(name);
-        t.setDescription(description);
-        t.setCoverColor(coverColor);
-        t.setActionCount(dto.getActionCount());
-        t.setTotalSets(dto.getTotalSets());
-        t.setTemplateData(dto.getTemplateData());
-        t.setStatus(0);
-        t.setVisibility(VISIBILITY_PRIVATE);
-        String code = nextShareCode();
-        t.setShareCode(code);
-        t.setShareUrl(shareBaseUrl + "/share/template/" + code);
-        t.setIsOfficial(0);
-        t.setSortWeight(0);
-        t.setViewCount(0);
-        t.setCollectCount(0);
-        t.setDownloadCount(0);
-        sharedTemplateMapper.insert(t);
-        replaceTags(t.getId(), dto.getTagIds());
-
-        return resultMap(t);
-    }
-
-    @Override
-    @Transactional
-    public Map<String, Object> publish(Long id, UpdateShareTemplateDTO dto, Long userId) {
-        SharedTemplate t = requireOwned(id, userId);
-        if (t.getStatus() != null && t.getStatus() == 4) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "内容正在举报复核中，暂不能操作");
-        }
-        String name = dto.getName().trim();
-        String description = dto.getDescription().trim();
-        String coverColor = normalizeCoverColor(dto.getCoverColor());
-
-        ModerationDecision decision = moderate(userId, name, description, t.getTemplateData(), true, id);
-        if (decision.getAction() == ModerationDecision.Action.BLOCK) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
-        }
-        int newStatus = decision.getAction() == ModerationDecision.Action.PASS ? 1 : 0;
-
-        sharedTemplateMapper.update(null, new LambdaUpdateWrapper<SharedTemplate>()
-                .eq(SharedTemplate::getId, id)
-                .eq(SharedTemplate::getUserId, userId)
-                .set(SharedTemplate::getName, name)
-                .set(SharedTemplate::getDescription, description)
-                .set(SharedTemplate::getCoverColor, coverColor)
-                .set(SharedTemplate::getVisibility, VISIBILITY_PUBLIC)
-                .set(SharedTemplate::getStatus, newStatus)
-                .set(SharedTemplate::getRejectReason, null)
-                .set(SharedTemplate::getAuditAdminId, null)
-                .set(SharedTemplate::getAuditTime, null));
-        replaceTags(id, dto.getTagIds());
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", id);
-        out.put("visibility", VISIBILITY_PUBLIC);
-        out.put("status", newStatus);
-        out.put("moderation", decision.getAction().name());
-        if (decision.getMessage() != null) out.put("message", decision.getMessage());
-        return out;
-    }
-
-    @Override
-    public void unpublish(Long id, Long userId) {
-        SharedTemplate t = requireOwned(id, userId);
-        if (t.getStatus() != null && t.getStatus() == 4) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "内容正在举报复核中，暂不能操作");
-        }
-        sharedTemplateMapper.update(null, new LambdaUpdateWrapper<SharedTemplate>()
-                .eq(SharedTemplate::getId, id)
-                .eq(SharedTemplate::getUserId, userId)
-                .set(SharedTemplate::getVisibility, VISIBILITY_PRIVATE)
-                .set(SharedTemplate::getStatus, 0)
-                .set(SharedTemplate::getRejectReason, null)
-                .set(SharedTemplate::getAuditAdminId, null)
-                .set(SharedTemplate::getAuditTime, null));
-    }
-
-    @Override
-    public void revoke(Long id, Long userId) {
-        requireOwned(id, userId);
-        sharedTemplateMapper.update(null, new LambdaUpdateWrapper<SharedTemplate>()
-                .eq(SharedTemplate::getId, id)
-                .eq(SharedTemplate::getUserId, userId)
-                .set(SharedTemplate::getShareCode, null)
-                .set(SharedTemplate::getShareUrl, null));
-    }
-
-    @Override
-    public Map<String, Object> regenerateLink(Long id, Long userId) {
-        SharedTemplate t = requireOwned(id, userId);
-        if (t.getStatus() != null && t.getStatus() == 4) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "内容正在举报复核中，暂不能操作");
-        }
-        String code = nextShareCode();
-        String url = shareBaseUrl + "/share/template/" + code;
-        sharedTemplateMapper.update(null, new LambdaUpdateWrapper<SharedTemplate>()
-                .eq(SharedTemplate::getId, id)
-                .eq(SharedTemplate::getUserId, userId)
-                .set(SharedTemplate::getShareCode, code)
-                .set(SharedTemplate::getShareUrl, url));
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", id);
-        out.put("shareCode", code);
-        out.put("shareUrl", url);
-        return out;
-    }
-
-    @Override
-    @Transactional
     public void update(Long id, UpdateShareTemplateDTO dto, Long userId) {
         SharedTemplate t = requireOwned(id, userId);
         String name = dto.getName().trim();
         String description = dto.getDescription().trim();
         String coverColor = normalizeCoverColor(dto.getCoverColor() == null ? null : dto.getCoverColor());
 
-        int vis = t.getVisibility() == null ? VISIBILITY_PUBLIC : t.getVisibility();
-        int newStatus = t.getStatus() == null ? 0 : t.getStatus();
-        if (vis == VISIBILITY_PUBLIC) {
-            // 公开内容改展示信息：重新走机审。秒过直接保持上架；存疑回到待审。
-            ModerationDecision decision = moderate(userId, name, description, t.getTemplateData(), true, id);
-            if (decision.getAction() == ModerationDecision.Action.BLOCK) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
-            }
-            newStatus = decision.getAction() == ModerationDecision.Action.PASS ? 1 : 0;
-        } else {
-            newStatus = 0;
+        // 改展示信息：重新走机审。秒过直接保持上架；存疑回到待审。
+        ModerationDecision decision = moderate(userId, name, description, t.getTemplateData(), true, id);
+        if (decision.getAction() == ModerationDecision.Action.BLOCK) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, decision.getMessage());
         }
+        int newStatus = decision.getAction() == ModerationDecision.Action.PASS ? 1 : 0;
 
         sharedTemplateMapper.update(null, new LambdaUpdateWrapper<SharedTemplate>()
                 .eq(SharedTemplate::getId, id)
@@ -281,14 +143,13 @@ public class UserTemplateServiceImpl implements UserTemplateService {
                 .set(SharedTemplate::getStatus, 0)
                 .set(SharedTemplate::getAuditAdminId, null)
                 .set(SharedTemplate::getAuditTime, null)
-                .set(SharedTemplate::getRejectReason, null)
-                .set(SharedTemplate::getVisibility, VISIBILITY_PUBLIC));
+                .set(SharedTemplate::getRejectReason, null));
     }
 
     private SharedTemplate requireOwned(Long id, Long userId) {
         SharedTemplate template = sharedTemplateMapper.selectById(id);
-        if (template == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "模板不存在");
+        if (template == null || (template.getVisibility() != null && template.getVisibility() != VISIBILITY_PUBLIC)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "分享不存在或已失效");
         }
         if (userId == null || !userId.equals(template.getUserId())) {
             throw new BusinessException(ResultCode.FORBIDDEN, "无权操作他人模板");
@@ -307,16 +168,6 @@ public class UserTemplateServiceImpl implements UserTemplateService {
             rel.setTagId(tagId);
             templateTagRelMapper.insert(rel);
         }
-    }
-
-    private Map<String, Object> resultMap(SharedTemplate t) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", t.getId());
-        out.put("shareCode", t.getShareCode());
-        out.put("shareUrl", t.getShareUrl());
-        out.put("visibility", t.getVisibility());
-        out.put("status", t.getStatus());
-        return out;
     }
 
     private String normalizeCoverColor(String raw) {
@@ -385,20 +236,6 @@ public class UserTemplateServiceImpl implements UserTemplateService {
                 .build());
     }
 
-    private String nextShareCode() {
-        for (int attempt = 0; attempt < 5; attempt++) {
-            StringBuilder sb = new StringBuilder(8);
-            for (int i = 0; i < 8; i++) {
-                sb.append(CODE_ALPHABET.charAt(RANDOM.nextInt(CODE_ALPHABET.length())));
-            }
-            String code = sb.toString();
-            Long cnt = sharedTemplateMapper.selectCount(new LambdaQueryWrapper<SharedTemplate>()
-                    .eq(SharedTemplate::getShareCode, code));
-            if (cnt == null || cnt == 0) return code;
-        }
-        throw new BusinessException(ResultCode.INTERNAL, "分享码生成失败，请重试");
-    }
-
     @Override
     public void collect(Long id, Long userId) {
         SharedTemplate t = sharedTemplateMapper.selectById(id);
@@ -436,6 +273,8 @@ public class UserTemplateServiceImpl implements UserTemplateService {
         LambdaQueryWrapper<SharedTemplate> wrapper = new LambdaQueryWrapper<>();
         wrapper.select(SharedTemplate.class, t -> !"template_data".equals(t.getColumn()));
         wrapper.eq(SharedTemplate::getUserId, userId);
+        // 仅链接记录（visibility=0）已作废：不再进入「我的分享」
+        wrapper.eq(SharedTemplate::getVisibility, VISIBILITY_PUBLIC);
         if (StringUtils.hasText(query.getKeyword())) {
             wrapper.like(SharedTemplate::getName, query.getKeyword().trim());
         }
@@ -459,8 +298,8 @@ public class UserTemplateServiceImpl implements UserTemplateService {
                             tagMap.getOrDefault(t.getId(), Collections.emptyList()), userName);
                     vo.setStatus(t.getStatus());
                     vo.setVisibility(t.getVisibility() == null ? VISIBILITY_PUBLIC : t.getVisibility());
-                    vo.setShareCode(t.getShareCode());
-                    vo.setShareUrl(t.getShareUrl());
+                    vo.setShareCode(null);
+                    vo.setShareUrl(null);
                     vo.setRejectReason(t.getRejectReason());
                     vo.setAuditTime(t.getAuditTime());
                     return vo;

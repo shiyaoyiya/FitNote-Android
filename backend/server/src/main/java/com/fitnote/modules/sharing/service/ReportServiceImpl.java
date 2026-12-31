@@ -106,10 +106,7 @@ public class ReportServiceImpl implements ReportService {
 
     private void maybeAutoHide(String type, Long targetId, Target target) {
         Integer status = target.status();
-        Integer visibility = target.visibility();
-        boolean hideable = status != null
-                && (status == STATUS_APPROVED
-                || (visibility != null && visibility == 0 && status == STATUS_PENDING));
+        boolean hideable = status != null && status == STATUS_APPROVED;
         if (!hideable) return;
 
         LocalDateTime since = LocalDateTime.now().minusHours(AUTO_HIDE_WINDOW_HOURS);
@@ -262,9 +259,8 @@ public class ReportServiceImpl implements ReportService {
 
         // action == 2：不违规 → 若处于隐藏态则恢复；并把该目标的待处理举报记为不实举报（计入举报者信用）
         Integer curStatus = target.status();
-        Integer curVisibility = target.visibility();
         if (curStatus != null && curStatus == STATUS_HIDDEN) {
-            int restore = curVisibility != null && curVisibility == 0 ? STATUS_PENDING : STATUS_APPROVED;
+            int restore = STATUS_APPROVED;
             if (type.equals(TYPE_TEMPLATE)) {
                 templateMapper.update(null, new LambdaUpdateWrapper<SharedTemplate>()
                         .eq(SharedTemplate::getId, targetId)
@@ -325,11 +321,11 @@ public class ReportServiceImpl implements ReportService {
                 p.getVisibility() == null ? 1 : p.getVisibility());
     }
 
-    /** 可被举报的状态：私密未上架（可解析私链）或公开已上架。 */
+    /** 可被举报的状态：仅广场已上架的公开内容（仅链接记录已随链接渠道下线作废）。 */
     private boolean isAccessible(Integer visibility, Integer status) {
         if (status == null) return false;
         int vis = visibility == null ? 1 : visibility;
-        return (vis == 0 && status == STATUS_PENDING) || (vis == 1 && status == STATUS_APPROVED);
+        return vis == 1 && status == STATUS_APPROVED;
     }
 
     private String normalizeType(String targetType) {

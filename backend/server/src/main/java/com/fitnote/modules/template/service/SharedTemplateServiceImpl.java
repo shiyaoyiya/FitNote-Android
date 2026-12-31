@@ -143,32 +143,8 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
 
     @Override
     public TemplateDetailVO detailByCode(String shareCode) {
-        if (!StringUtils.hasText(shareCode)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        SharedTemplate t = sharedTemplateMapper.selectOne(new LambdaQueryWrapper<SharedTemplate>()
-                .eq(SharedTemplate::getShareCode, shareCode.trim()));
-        if (t == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        int visibility = t.getVisibility() == null ? 1 : t.getVisibility();
-        int status = t.getStatus() == null ? -1 : t.getStatus();
-        boolean accessible = (status == 0 && (visibility == 0 || visibility == 1)) || (visibility == 1 && status == 1);
-        if (!accessible) {
-            if (status == 4) {
-                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
-            }
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        TemplateDetailVO vo = new TemplateDetailVO();
-        loadHelper.fillSquareBase(vo, t,
-                loadHelper.loadTags(Collections.singletonList(t.getId()))
-                        .getOrDefault(t.getId(), Collections.emptyList()),
-                loadHelper.resolveUserName(t.getUserId()));
-        vo.setTemplateData(t.getTemplateData());
-        vo.setRejectReason(null);
-        vo.setCollected(false);
-        return vo;
+        // 链接分享已下线：仅保留广场渠道
+        throw new BusinessException(ResultCode.BAD_REQUEST, "链接分享已下线");
     }
 
     @Override
@@ -184,25 +160,8 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
 
     @Override
     public String downloadByCode(String shareCode) {
-        if (!StringUtils.hasText(shareCode)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        SharedTemplate t = sharedTemplateMapper.selectOne(new LambdaQueryWrapper<SharedTemplate>()
-                .eq(SharedTemplate::getShareCode, shareCode.trim()));
-        if (t == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        int visibility = t.getVisibility() == null ? 1 : t.getVisibility();
-        int status = t.getStatus() == null ? -1 : t.getStatus();
-        boolean accessible = (status == 0 && (visibility == 0 || visibility == 1)) || (visibility == 1 && status == 1);
-        if (!accessible) {
-            if (status == 4) {
-                throw new BusinessException(ResultCode.NOT_FOUND, "该分享因被举报正在复核，暂不可查看");
-            }
-            throw new BusinessException(ResultCode.NOT_FOUND, "分享已失效");
-        }
-        countService.incrDownload(t.getId());
-        return t.getTemplateData();
+        // 链接分享已下线：仅保留广场渠道
+        throw new BusinessException(ResultCode.BAD_REQUEST, "链接分享已下线");
     }
 
     @Override

@@ -52,7 +52,7 @@ import com.fitnote.app.data.TemplateEntity
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.GlassBackButton
@@ -270,7 +270,7 @@ private fun TemplateExchangeImportDialog(vm: FitNoteViewModel, preview: Template
         actionId?.let { id -> preview.localActions.firstOrNull { it.id == id }?.name ?: id }
     }
 
-    GlassDialog(visible = true, onDismissRequest = vm::cancelTemplateExchange) {
+    GlassDialogV4(visible = true, onDismissRequest = vm::cancelTemplateExchange) {
         val currentMapping = mappingAction
         if (currentMapping == null) {
             Column(

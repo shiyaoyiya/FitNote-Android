@@ -52,7 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.ui.components.CompactPullRefreshIndicator
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.fitFlatCardSurface
@@ -134,7 +134,7 @@ fun NotificationInboxScreen(
         }
     }
     state.selected?.let { selected ->
-        GlassDialog(visible = true, onDismissRequest = onDismissDetail) {
+        GlassDialogV4(visible = true, onDismissRequest = onDismissDetail) {
             Column(
                 Modifier
                     .fillMaxWidth()

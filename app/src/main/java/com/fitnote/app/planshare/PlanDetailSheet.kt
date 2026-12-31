@@ -28,10 +28,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
-import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.GlassDialogV4
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.ReportMenuButton
 import com.fitnote.app.ui.components.fitFlatCardSurface
 import com.fitnote.app.ui.colorFromHex
 
@@ -50,8 +50,7 @@ fun PlanDetailDialog(
     onClose: () -> Unit,
     onRetry: () -> Unit,
     onLogin: () -> Unit,
-    onRequestImport: () -> Unit,
-    onReport: () -> Unit = {}
+    onRequestImport: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
@@ -99,14 +98,7 @@ fun PlanDetailDialog(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                // 更多（举报）与关闭按钮放在弹窗右上角（模式徽标右侧），底部不再保留关闭按钮。
-                if (summary.id > 0L) {
-                    ReportMenuButton(
-                        onReport = onReport,
-                        testTag = "plan-detail-report",
-                        menuTestTag = "plan-detail-report-menu"
-                    )
-                }
+                // 关闭按钮放在弹窗右上角（模式徽标右侧），底部不再保留关闭按钮。
                 DialogCloseIcon(
                     onClick = onClose,
                     modifier = Modifier.testTag("plan-detail-close")
@@ -216,18 +208,14 @@ fun PlanDetailDialog(
         }
     }
     if (sourceBounds.width > 0f && sourceBounds.height > 0f) {
-        GlassMorphDialog(
+        GlassV4Dialog(
             visible = true,
             sourceBounds = sourceBounds,
             onDismissRequest = onClose,
-            maxWidth = 560.dp,
-            verticalMargin = 24.dp,
-            contentPadding = 0.dp,
-            panelCornerRadius = 30.dp,
-            adaptiveMotion = true
+            style = GlassV4DialogStyles.LargeAdaptive
         ) { detailContent() }
     } else {
-        GlassDialog(visible = true, onDismissRequest = onClose) { detailContent() }
+        GlassDialogV4(visible = true, onDismissRequest = onClose) { detailContent() }
     }
 }
 
@@ -322,7 +310,7 @@ fun PlanImportDialog(
     onCancel: () -> Unit
 ) {
     val preview = state.importPreview ?: return
-    GlassDialog(visible = true, onDismissRequest = onCancel) {
+    GlassDialogV4(visible = true, onDismissRequest = onCancel) {
         Column(
             Modifier.fillMaxWidth().padding(20.dp).testTag("plan-import-dialog"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -377,7 +365,7 @@ fun PlanImportMessageDialog(
     message: String,
     onDismiss: () -> Unit
 ) {
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassDialogV4(visible = true, onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(20.dp).testTag("plan-import-message-dialog"),
             verticalArrangement = Arrangement.spacedBy(12.dp)

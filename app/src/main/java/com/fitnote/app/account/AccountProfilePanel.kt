@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.Panel
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassFilterChip
 import java.io.ByteArrayOutputStream
@@ -308,7 +308,7 @@ internal fun AccountProfilePanel(
 
     // 头像大图预览：选择“修改头像”或“保存头像到本地”。
     if (showAvatarDialog) {
-        GlassDialog(visible = true, onDismissRequest = { showAvatarDialog = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { showAvatarDialog = false }) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp).testTag("account-avatar-dialog"),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -417,7 +417,7 @@ internal fun AccountProfilePanel(
 
     // 昵称修改弹窗
     if (showNicknameDialog && snapshot != null) {
-        GlassDialog(visible = true, onDismissRequest = { showNicknameDialog = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { showNicknameDialog = false }) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp).testTag("account-nickname-dialog"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -459,7 +459,7 @@ internal fun AccountProfilePanel(
 
     // 用户名修改弹窗（需要绑定邮箱验证）
     if (showUsernameDialog && snapshot != null) {
-        GlassDialog(visible = true, onDismissRequest = { showUsernameDialog = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { showUsernameDialog = false }) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp).testTag("account-username-dialog"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -510,7 +510,7 @@ internal fun AccountProfilePanel(
     // 邮箱修改弹窗
     if (showEmailDialog && snapshot != null) {
         val emailBound = snapshot.profile.emailBound
-        GlassDialog(visible = true, onDismissRequest = { showEmailDialog = false }) {
+        GlassDialogV4(visible = true, onDismissRequest = { showEmailDialog = false }) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp).testTag("account-email-dialog"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)

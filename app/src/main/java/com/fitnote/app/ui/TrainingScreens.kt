@@ -1,15 +1,16 @@
 package com.fitnote.app.ui
 
-import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.GlassAlertV4
 import com.fitnote.app.ui.components.AnimatedCardEnter
 import com.fitnote.app.ui.components.AnimatedSetRow
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import com.fitnote.app.ui.components.MochiDropdownSelector
 import com.fitnote.app.ui.components.GlassDropdownOption
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.LocalGlassBackdrop
-import com.fitnote.app.ui.components.LocalGlassDialogHost
+import com.fitnote.app.ui.components.LocalGlassV4StandaloneDialog
 import com.fitnote.app.ui.components.LocalContainerTransformBack
 import com.fitnote.app.ui.components.LocalGlassSheetHost
 import com.fitnote.app.ui.components.LocalMotionEnabled
@@ -627,7 +628,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     }
     pendingDayActionRemoval?.let { (actionId, validSetCount) ->
         val actionName = actions.firstOrNull { it.id == actionId }?.name ?: "该动作"
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { pendingDayActionRemoval = null },
             modifier = Modifier.testTag("day-action-remove-dialog"),
             title = { Text("从当天移除“$actionName”？") },
@@ -655,7 +656,7 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
         )
     }
     if (confirmFinish) {
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { confirmFinish = false },
             title = { Text("结束今天的训练？") },
             text = { Text("结束后训练状态立即变为“已完成”；再录入、修改或删除有效组会重新进入训练中。") },
@@ -1238,8 +1239,12 @@ private fun RestCountdownDialog(
             }
         }
     }
-    if (LocalGlassDialogHost.current != null) {
-        GlassDialog(visible = true, onDismissRequest = onDismiss, maxWidth = 304.dp) { dialogContent() }
+    if (LocalGlassV4StandaloneDialog.current != null) {
+        GlassDialogV4(
+            visible = true,
+            onDismissRequest = onDismiss,
+            style = GlassV4DialogStyles.Large.copy(maxWidth = 304.dp)
+        ) { dialogContent() }
     } else {
         Dialog(onDismissRequest = onDismiss) {
             Surface(
@@ -1981,7 +1986,7 @@ private fun ActionEntryCard(
         }
     }
     pendingDelete?.let { entry ->
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { pendingDelete = null },
             modifier = Modifier.testTag("set-delete-dialog-$actionId"),
             title = { Text(if (entry.isPlaceholder) "删除这个占位组？" else "删除这组记录？") },

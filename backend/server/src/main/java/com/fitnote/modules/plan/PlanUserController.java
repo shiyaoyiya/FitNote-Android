@@ -3,7 +3,6 @@ package com.fitnote.modules.plan;
 import com.fitnote.common.PageVO;
 import com.fitnote.common.Result;
 import com.fitnote.modules.plan.dto.PlanPageQuery;
-import com.fitnote.modules.plan.dto.PrivateSharePlanDTO;
 import com.fitnote.modules.plan.dto.SharePlanDTO;
 import com.fitnote.modules.plan.dto.UpdateSharePlanDTO;
 import com.fitnote.modules.plan.service.PlanUserService;
@@ -29,33 +28,6 @@ public class PlanUserController {
     @PostMapping("/share")
     public Result<Map<String, Object>> share(@Valid @RequestBody SharePlanDTO dto) {
         return Result.ok(planUserService.share(dto, SecurityUtils.getUserIdOrThrow()));
-    }
-
-    @PostMapping("/share/private")
-    public Result<Map<String, Object>> sharePrivate(@Valid @RequestBody PrivateSharePlanDTO dto) {
-        return Result.ok(planUserService.sharePrivate(dto, SecurityUtils.getUserIdOrThrow()));
-    }
-
-    @PostMapping("/share/{id}/publish")
-    public Result<Map<String, Object>> publish(@PathVariable Long id, @Valid @RequestBody UpdateSharePlanDTO dto) {
-        return Result.ok(planUserService.publish(id, dto, SecurityUtils.getUserIdOrThrow()));
-    }
-
-    @PostMapping("/share/{id}/unpublish")
-    public Result<?> unpublish(@PathVariable Long id) {
-        planUserService.unpublish(id, SecurityUtils.getUserIdOrThrow());
-        return Result.ok();
-    }
-
-    @PostMapping("/share/{id}/revoke")
-    public Result<?> revoke(@PathVariable Long id) {
-        planUserService.revoke(id, SecurityUtils.getUserIdOrThrow());
-        return Result.ok();
-    }
-
-    @PostMapping("/share/{id}/regen-link")
-    public Result<Map<String, Object>> regenerateLink(@PathVariable Long id) {
-        return Result.ok(planUserService.regenerateLink(id, SecurityUtils.getUserIdOrThrow()));
     }
 
     @PostMapping("/report")

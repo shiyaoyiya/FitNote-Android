@@ -63,7 +63,8 @@ import com.fitnote.app.domain.StatRangeMode
 import com.fitnote.app.domain.StatTrainingStatus
 import com.fitnote.app.ui.components.Motion
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.rememberDragReorderState
@@ -422,14 +423,11 @@ fun StatBaselineSettingsDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var invalidPart by remember { mutableStateOf<String?>(null) }
 
-    GlassMorphDialog(
+    GlassV4Dialog(
         visible = true,
         sourceBounds = sourceBounds,
         onDismissRequest = onDismiss,
-        maxWidth = 560.dp,
-        verticalMargin = 24.dp,
-        contentPadding = 0.dp,
-        panelCornerRadius = 30.dp
+        style = GlassV4DialogStyles.Large
     ) {
         Column(
             Modifier.fillMaxWidth().testTag("stat-baseline-dialog").padding(20.dp),

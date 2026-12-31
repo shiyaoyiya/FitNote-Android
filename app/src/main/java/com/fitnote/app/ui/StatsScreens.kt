@@ -1,7 +1,8 @@
 package com.fitnote.app.ui
 
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import com.fitnote.app.ui.components.MochiDropdownSelector
 import com.fitnote.app.ui.components.GlassDropdownOption
@@ -38,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -210,6 +213,7 @@ private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp, replayEpoch: I
     // 选中的月份 / 部位跨标签切换保留，切走再回来不会被打回当前月和默认部位。
     var selectedMonth by rememberSaveable(stateSaver = YearMonthSaver) { mutableStateOf(thisMonth) }
     var pickerOpen by remember { mutableStateOf(false) }
+    var pickerAnchor by remember { mutableStateOf(Rect.Zero) }
     var selectedTargetId by rememberSaveable { mutableStateOf(PartTrendCalculator.ORIGINAL_CHEST) }
 
     // 汇总 / 最早月份 / 部位趋势都放到后台线程算：进入页面第一帧先出框架，数据算完自动补上。
@@ -292,7 +296,9 @@ private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp, replayEpoch: I
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 TextButton(
                     onClick = { pickerOpen = true },
-                    modifier = Modifier.testTag("stats-month-picker-open")
+                    modifier = Modifier
+                        .onGloballyPositioned { pickerAnchor = it.boundsInWindow() }
+                        .testTag("stats-month-picker-open")
                 ) {
                     Text("$periodLabel ▾", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
@@ -445,6 +451,7 @@ private fun TrainingSetsTab(vm: FitNoteViewModel, topPadding: Dp, replayEpoch: I
             initial = selectedMonth,
             minimum = minimumMonth,
             maximum = thisMonth,
+            sourceBounds = pickerAnchor,
             onSelect = { picked ->
                 selectedMonth = picked
                 pickerOpen = false
@@ -459,13 +466,20 @@ private fun YearMonthPickerDialog(
     initial: YearMonth,
     minimum: YearMonth,
     maximum: YearMonth,
+    sourceBounds: Rect,
     onSelect: (YearMonth) -> Unit,
     onDismiss: () -> Unit
 ) {
     var year by remember { mutableIntStateOf(initial.year) }
     val colors = MaterialTheme.colorScheme
-    // 与其余弹窗统一：交给 GlassDialog 宿主绘制液态玻璃面板，右上角圆形 × 关闭。
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    // 改用 V4 动效（V1 原版液态玻璃 + 触发控件原位吐泡/飞回），但触发入口保留原来的文字按钮，
+    // 面板尺寸、圆角、内边距与内容排版和原 GlassDialog 保持一致。
+    GlassV4Dialog(
+        visible = true,
+        sourceBounds = sourceBounds,
+        onDismissRequest = onDismiss,
+        style = GlassV4DialogStyles.Large.copy(anchorCornerRadius = 20.dp)
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()

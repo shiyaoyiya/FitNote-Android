@@ -198,11 +198,10 @@ class ReportServiceTest {
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
-    void notViolationRestoresHiddenPrivateShareBackToPrivatePending() {
+    void notViolationRestoresHiddenPublicShareBackToApproved() {
         ShareReportMapper reportMapper = mock(ShareReportMapper.class);
         SharedTemplateMapper templateMapper = mock(SharedTemplateMapper.class);
         SharedTemplate hidden = publicTemplate(10L, 7L);
-        hidden.setVisibility(0);
         hidden.setStatus(4);
         when(templateMapper.selectById(10L)).thenReturn(hidden);
 
@@ -211,6 +210,6 @@ class ReportServiceTest {
         ArgumentCaptor<LambdaUpdateWrapper<SharedTemplate>> wrapper =
                 ArgumentCaptor.forClass((Class) LambdaUpdateWrapper.class);
         verify(templateMapper).update(isNull(), wrapper.capture());
-        assertTrue(wrapper.getValue().getParamNameValuePairs().values().contains(0));
+        assertTrue(wrapper.getValue().getParamNameValuePairs().values().contains(1));
     }
 }

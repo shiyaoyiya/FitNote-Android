@@ -5,12 +5,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -23,14 +21,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.fitnote.app.R
 
 /** 举报理由：与后端 ReportSubmitDTO.reason 的 1..5 对应。 */
@@ -43,64 +39,32 @@ val REPORT_REASONS: List<Pair<Int, String>> = listOf(
 )
 
 /**
- * 「···」更多菜单：点开后在按钮下方弹出实底玻璃菜单，当前只有「举报」一项。
- * 广场卡片和详情弹窗共用，未登录时由调用方先引导登录。
+ * 广场卡片右上角的「举报」按钮：直接展示旗帜 SVG 图标（不再弹「···」更多菜单），
+ * 点击时把按钮当前窗口坐标交给调用方，用于举报弹层的 V3 液态水滴飞行动效。
  */
 @Composable
-fun ReportMenuButton(
-    onReport: () -> Unit,
+fun ReportIconButton(
+    onReport: (Rect) -> Unit,
     modifier: Modifier = Modifier,
     testTag: String? = null,
-    buttonSize: androidx.compose.ui.unit.Dp = 34.dp,
-    menuTestTag: String? = null
+    buttonSize: Dp = 34.dp
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier) {
-        LiquidGlassIconButton(
-            iconRes = R.drawable.ic_more_vertical,
-            contentDescription = "更多操作",
-            onClick = { expanded = true },
-            size = buttonSize,
-            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
-        )
-        if (expanded) {
-            Popup(
-                alignment = Alignment.BottomEnd,
-                offset = IntOffset(0, 6),
-                onDismissRequest = { expanded = false },
-                properties = PopupProperties(focusable = true)
-            ) {
-                GlassPanel(
-                    modifier = if (menuTestTag != null) Modifier.testTag(menuTestTag) else Modifier,
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(4.dp),
-                    solidSurface = true,
-                    floating = true
-                ) {
-                    Row(
-                        Modifier
-                            .widthIn(min = 108.dp)
-                            .clickable {
-                                expanded = false
-                                onReport()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "举报",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        }
-    }
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    LiquidGlassIconButton(
+        iconRes = R.drawable.ic_report,
+        contentDescription = "举报",
+        onClick = { onReport(bounds) },
+        onCircleBoundsChanged = { bounds = it },
+        contentColor = MaterialTheme.colorScheme.error,
+        size = buttonSize,
+        modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
+    )
 }
 
-/** 举报弹层：关闭统一走右上角 ×；理由必选，补充说明可选（≤200 字）。 */
+/**
+ * 举报弹层：关闭统一走右上角 ×；理由必选，补充说明可选（≤200 字）。
+ * 传入 [sourceBounds]（触发按钮的窗口坐标）时走 V3 液态水滴飞行弹窗；缺失时退回普通 [GlassDialog]。
+ */
 @Composable
 fun ReportDialog(
     targetName: String,
@@ -108,12 +72,14 @@ fun ReportDialog(
     error: String?,
     onDismiss: () -> Unit,
     onSubmit: (reason: Int, detail: String) -> Unit,
-    testTag: String = "report-dialog"
+    testTag: String = "report-dialog",
+    sourceBounds: Rect? = null
 ) {
     var reason by remember { mutableIntStateOf(0) }
     var detail by remember { mutableStateOf("") }
     val colors = MaterialTheme.colorScheme
-    GlassDialog(visible = true, onDismissRequest = { if (!submitting) onDismiss() }) {
+    val dismissRequest = { if (!submitting) onDismiss() }
+    val content: @Composable () -> Unit = {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -238,6 +204,18 @@ fun ReportDialog(
             }
         }
     }
+    if (sourceBounds != null && sourceBounds.width > 0f && sourceBounds.height > 0f) {
+        GlassV3Dialog(
+            visible = true,
+            sourceBounds = sourceBounds,
+            onDismissRequest = dismissRequest,
+            style = GlassV3DialogStyles.Standard,
+            iconRes = R.drawable.ic_report,
+            iconTint = colors.error
+        ) { content() }
+    } else {
+        GlassDialogV4(visible = true, onDismissRequest = dismissRequest) { content() }
+    }
 }
 
 /** 分享链接打不开等轻提示弹窗：只有右上角 × 关闭。 */
@@ -248,7 +226,7 @@ fun NoticeDialog(
     onDismiss: () -> Unit,
     testTag: String = "notice-dialog"
 ) {
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassDialogV4(visible = true, onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()

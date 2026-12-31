@@ -195,7 +195,7 @@ function coverColor(g) {
 function targetStatusText(g) {
   if (g.targetStatus === 4) return '被举报隐藏待复核'
   if (g.targetVisibility === 0) {
-    return g.targetStatus === 0 ? '私链可见（未公开）' : '私链已失效'
+    return '旧链接分享已下线（已作废）'
   }
   if (g.targetStatus === 1) return '广场已上架'
   if (g.targetStatus === 0) return '广场审核中'
@@ -265,8 +265,8 @@ async function handleCommand(cmd, g) {
   const action = cmd === 'violation' ? 1 : 2
   const title = action === 1 ? '确认违规' : '判定不违规'
   const msg = action === 1
-    ? `确认「${g.targetName || g.targetId}」违规？将立即下架（私链同时失效）并通知作者，所有待处理举报记为成立。`
-    : `判定「${g.targetName || g.targetId}」不违规？将恢复展示/私链解析并通知作者，同时把待处理举报记为不实举报（影响举报者信用）。`
+    ? `确认「${g.targetName || g.targetId}」违规？将立即下架并通知作者，所有待处理举报记为成立。`
+    : `判定「${g.targetName || g.targetId}」不违规？将恢复广场展示并通知作者，同时把待处理举报记为不实举报（影响举报者信用）。`
   try {
     await ElMessageBox.confirm(msg, title, { type: action === 1 ? 'warning' : 'info' })
     await handleReport({ targetType: g.targetType, targetId: g.targetId, action })

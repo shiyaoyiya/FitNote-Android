@@ -29,14 +29,12 @@ import androidx.compose.ui.unit.dp
  *     iconRes = R.drawable.ic_delete,
  *     contentDescription = "删除记录",
  *     tint = MaterialTheme.colorScheme.error,
- *     morphSpeed = 1f, // 调试时传 1f..5f 可慢放
  * ) { dismiss ->
- *     LabDialogContent(onClose = dismiss)
+ *     content { dismiss -> /* 弹窗内容 */ }
  * }
  * ```
  *
  * @param content 弹窗内容；参数 `dismiss` 调用后会播放收起动画并关闭弹窗。
- * @param morphSpeed 动画速度倍率，1 = 原速，>1 放慢（调试页慢放对照用）。
  */
 @Composable
 fun GlassMorphDialogButton(
@@ -49,7 +47,6 @@ fun GlassMorphDialogButton(
     size: Dp = 44.dp,
     tooltip: String? = contentDescription,
     maxWidth: Dp = 320.dp,
-    morphSpeed: Float = 1f,
     content: @Composable (dismiss: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -73,8 +70,7 @@ fun GlassMorphDialogButton(
         visible = open,
         sourceBounds = anchorWindow,
         onDismissRequest = { open = false },
-        maxWidth = maxWidth,
-        morphSpeed = morphSpeed
+        maxWidth = maxWidth
     ) {
         content { open = false }
     }

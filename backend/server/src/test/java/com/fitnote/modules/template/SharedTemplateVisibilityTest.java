@@ -61,31 +61,21 @@ class SharedTemplateVisibilityTest {
     }
 
     @Test
-    void detailByCodeServesPrivateShare() {
+    void detailByCodeReportsLinkShareDiscontinued() {
         SharedTemplateMapper mapper = mock(SharedTemplateMapper.class);
         when(mapper.selectOne(any())).thenReturn(row(0, 0));
 
-        TemplateDetailVO vo = service(mapper).detailByCode("CODE2345");
-        assertEquals("{\"actions\":[]}", vo.getTemplateData());
-        assertNotNull(vo);
+        BusinessException e = assertThrows(BusinessException.class, () -> service(mapper).detailByCode("CODE2345"));
+        assertTrue(e.getMessage().contains("链接分享已下线"));
     }
 
     @Test
-    void detailByCodeRejectsPendingPublicShare() {
+    void downloadByCodeReportsLinkShareDiscontinued() {
         SharedTemplateMapper mapper = mock(SharedTemplateMapper.class);
-        when(mapper.selectOne(any())).thenReturn(row(1, 0));
+        when(mapper.selectOne(any())).thenReturn(row(1, 1));
 
-        BusinessException e = assertThrows(BusinessException.class, () -> service(mapper).detailByCode("CODE2345"));
-        assertTrue(e.getMessage().contains("已失效"));
-    }
-
-    @Test
-    void detailByCodeReportsHiddenOnReview() {
-        SharedTemplateMapper mapper = mock(SharedTemplateMapper.class);
-        when(mapper.selectOne(any())).thenReturn(row(1, 4));
-
-        BusinessException e = assertThrows(BusinessException.class, () -> service(mapper).detailByCode("CODE2345"));
-        assertTrue(e.getMessage().contains("复核"));
+        BusinessException e = assertThrows(BusinessException.class, () -> service(mapper).downloadByCode("CODE2345"));
+        assertTrue(e.getMessage().contains("链接分享已下线"));
     }
 
     @Test

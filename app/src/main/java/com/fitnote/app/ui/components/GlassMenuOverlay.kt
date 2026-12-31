@@ -139,10 +139,8 @@ class GlassMenuOverlayState {
         var maxHeightPx by mutableFloatStateOf(0f)
         var menuTestTag by mutableStateOf<String?>(null)
         /** 变形动画速度倍率：1 = 原速，>1 放慢（组件调试页用来慢速观察液态开合）。 */
-        var morphSpeed by mutableFloatStateOf(1f)
-        /** 浅色内收高光预览覆写（「浅色高光」调试页对比用；null 跟随后续 CompositionLocal）。 */
-        var lightPreview by mutableStateOf<Boolean?>(null)
-        var items by mutableStateOf<List<GlassMenuItem>>(emptyList())
+            /** 浅色内收高光预览覆写（「浅色高光」调试页对比用；null 跟随后续 CompositionLocal）。 */
+            var items by mutableStateOf<List<GlassMenuItem>>(emptyList())
         var onItemClick by mutableStateOf<(Int) -> Unit>({})
         var onDismissRequest by mutableStateOf<() -> Unit>({})
         var footer by mutableStateOf<(@Composable (dismiss: () -> Unit) -> Unit)?>(null)
@@ -173,18 +171,14 @@ class GlassMenuOverlayState {
         onItemClick: (Int) -> Unit,
         onDismissRequest: () -> Unit,
         footer: (@Composable (dismiss: () -> Unit) -> Unit)?,
-        morphSpeed: Float = 1f,
         anchorSlopPx: Float = 0f,
-        lightPreview: Boolean? = null,
     ) {
         val e = entry?.takeIf { it.token === token } ?: Entry(token)
-        e.lightPreview = lightPreview
         e.anchorWindow = anchorWindow
         e.anchorSlopPx = anchorSlopPx
         e.widthPx = widthPx
         e.maxHeightPx = maxHeightPx
         e.menuTestTag = menuTestTag
-        e.morphSpeed = morphSpeed.coerceIn(0.5f, 6f)
         e.items = items
         e.ensureItemRects(items.size)
         e.onItemClick = onItemClick
@@ -281,20 +275,13 @@ fun GlassMenuOverlayHost(state: GlassMenuOverlayState, modifier: Modifier = Modi
     val density = LocalDensity.current
     val useGlass = backdrop != null && !visual.useOpaqueFallback
 
-    // 开合弹簧照 Mochi 分离式菜单：展开 0.754 / 400，收起 0.8 / 165（收得慢一点、软一点，像水滴被吸回）。
-    // morphSpeed > 1 时按平方缩小刚度，形状轨迹不变、整体放慢，调试页用来看清液态过程。
-    val morphSpeed = entry.morphSpeed.coerceIn(0.5f, 6f)
-    // 调试页慢放时再额外放慢一档（只影响 slow>1 的调试对照），保证 ×5 时能看清「先鼓出小泡泡、脱离后再摊开」。
-    val effectiveSpeed = if (morphSpeed > 1f) morphSpeed * 1.35f else morphSpeed
-    val springScale = effectiveSpeed * effectiveSpeed
-    // 展开比原先再放慢一档（用户反馈展开太快、想再长一点）：只拉长展开弹簧，收起保持原来的节奏。
-    // 刚度按放慢倍率平方缩小 → 弹簧轨迹形状不变、时间整体等比拉长。
-    val openScale = springScale * 1.6f * 1.6f
-    val openSpec = remember(morphSpeed) {
-        spring(dampingRatio = 0.754f, stiffness = 400f / openScale, visibilityThreshold = 0.0005f)
+    // 开合弹簧照 Mochi 分离式菜单：展开 0.754 / 156.25（400 按 1.6×1.6 放慢），
+    // 收起 0.8 / 165（收得慢一点、软一点，像水滴被吸回）。
+    val openSpec = remember {
+        spring(dampingRatio = 0.754f, stiffness = 156.25f, visibilityThreshold = 0.0005f)
     }
-    val closeSpec = remember(morphSpeed) {
-        spring(dampingRatio = 0.8f, stiffness = 165f / springScale, visibilityThreshold = 0.0005f)
+    val closeSpec = remember {
+        spring(dampingRatio = 0.8f, stiffness = 165f, visibilityThreshold = 0.0005f)
     }
 
     val progress = remember(entry.token) { Animatable(0f) }
@@ -613,9 +600,7 @@ private fun GlassMenuPanel(
     // 液态融合玻璃（kyant drawPlainBackdrop + AGSL）：把「触发胶囊」和「长出来的面板」用 smooth-min 融成一块，
     // 中间带液体颈；真实触发胶囊一直画在页面层，所以着色器把胶囊内部挖空、只画从它边缘流出来的部分。
     val shaderSupported = remember { isRuntimeShaderSupported() }
-    val previewLight = !dark && (entry.lightPreview ?: LocalFitLightEdgeHighlightPreview.current)
-    // 浅色高光预览走回退绘制的 drawBackdrop + fitGlassEdgeHighlight（可按面板真实轮廓画内收高光），不走着色器 rim。
-    val liquid = useGlass && backdrop != null && shaderSupported && !staticGlass && !visual.useOpaqueFallback && !previewLight
+    val liquid = useGlass && backdrop != null && shaderSupported && !staticGlass && !visual.useOpaqueFallback
     val liquidGeom = remember(entry.token) { FloatArray(11) }
     // 液态面板的最终圆角轮廓（相对玻璃画布）：给深色面板补和弹窗同款的圆角内收高光。
     val panelEdgeGeom = remember(entry.token) { FloatArray(5) }
@@ -697,19 +682,19 @@ private fun GlassMenuPanel(
                     depthEffect = true
                 )
             },
-            highlight = { if (dark || previewLight) null else Highlight.Default },
+            highlight = { if (dark) null else Highlight.Default },
             shadow = {
                 Shadow(
                     radius = 20.dp,
                     offset = DpOffset(0.dp, 6.dp),
-                    color = if (previewLight) Color(0xFF34405A).copy(alpha = 0.18f) else Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
+                    color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
                 )
             },
             innerShadow = {
                 InnerShadow(
                     radius = 8.dp,
                     offset = DpOffset(0.dp, 1.dp),
-                    color = Color.White.copy(alpha = if (dark) 0.06f else if (previewLight) 0.10f else 0.52f)
+                    color = Color.White.copy(alpha = if (dark) 0.06f else 0.52f)
                 )
             },
             onDrawSurface = {
@@ -807,7 +792,6 @@ private fun GlassMenuPanel(
                                     )
                                 }
                             }
-                            previewLight -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(cornerFor(progress())), alpha = 0.8f, light = true)
                             else -> Modifier
                         }
                     )
@@ -1050,8 +1034,6 @@ fun GlassMenuDropdown(
     triggerHeight: Dp = 34.dp,
     textStyle: TextStyle? = null,
     footer: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
-    morphSpeed: Float = 1f,
-    lightHighlightPreview: Boolean? = null,
 ) {
     val host = LocalGlassMenuOverlay.current
     if (host == null) {
@@ -1131,10 +1113,8 @@ fun GlassMenuDropdown(
                 onItemClick = { i -> latestOnItemClick(i) },
                 onDismissRequest = { expanded = false },
                 footer = latestFooter,
-                morphSpeed = morphSpeed,
                 // 胶囊边缘的按压缩放会让本地坐标略有偏差，留几 dp 容差，避免边缘处误判出胶囊。
-                anchorSlopPx = with(density) { 8.dp.toPx() },
-                lightPreview = lightHighlightPreview
+                anchorSlopPx = with(density) { 8.dp.toPx() }
             )
         }
     }
@@ -1545,10 +1525,11 @@ half4 main(float2 coord) {
     float3 glass = mix(src, tintRgb, tintAlpha);
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float da = sdRoundBox(q - aCenter, aHalf, aRadius);
-    float ds = trailWeight > 0.001
-        ? bField(q - shadowOffset)
-        : sdRoundBox(q - shadowOffset - bCenter, bHalf, bRadius);
-    float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha;
+    // 投影只跟随当前形态，不并入拖影：收起时拖影里还留着上一帧更大的轮廓，
+    // 会把投影拖成一大块滞后的暗影（中心锚点原地缩小时尤其明显）。
+    float ds = sdRoundBox(q - shadowOffset - bCenter, bHalf, bRadius);
+    // 与玻璃体一起按 vAlpha 淡出：否则最后一帧玻璃体透明后，投影还会残留在屏幕上才突然消失。
+    float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha * vAlpha;
     // 投影也不要糊到真实触发胶囊上（只让它出现在胶囊外侧）；脱离锚点后恢复正常投影。
     shadow *= mix(1.0, smoothstep(0.0, max(holeMargin * 2.0, 1.0), da), anchorWeight);
     float ga = bodyMask * vAlpha;

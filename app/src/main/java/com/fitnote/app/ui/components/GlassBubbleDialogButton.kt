@@ -38,13 +38,11 @@ import com.fitnote.app.R
  *     tint = MaterialTheme.colorScheme.error,
  *     onConfirm = { viewModel.delete() },
  *     onDismiss = { /* 已关闭 */ },
- *     morphSpeed = 1f, // 调试时传 1f..5f 可慢放
  * )
  * ```
  *
  * @param onConfirm 点击确认按钮时回调；回调后弹窗会自动播放收起动画。
  * @param onDismiss 弹窗关闭（取消 / 确认 / 点外部 / 返回）时回调。
- * @param morphSpeed 动画速度倍率，1 = 原速，>1 放慢（调试页慢放对照用）。
  */
 @Composable
 fun GlassBubbleDialogButton(
@@ -64,7 +62,6 @@ fun GlassBubbleDialogButton(
     onConfirm: () -> Unit = {},
     onDismiss: () -> Unit = {},
     maxWidth: Dp = 320.dp,
-    morphSpeed: Float = 1f,
 ) {
     var open by remember { mutableStateOf(false) }
     var anchorWindow by remember { mutableStateOf(Rect.Zero) }
@@ -115,8 +112,7 @@ fun GlassBubbleDialogButton(
         confirmLabel = confirmLabel,
         confirmDestructive = confirmDestructive,
         onConfirm = onConfirm,
-        maxWidth = maxWidth,
-        morphSpeed = morphSpeed
+        maxWidth = maxWidth
     )
 }
 
@@ -137,7 +133,6 @@ fun GlassBubbleDialogButton(
     size: Dp = 44.dp,
     tooltip: String? = contentDescription,
     maxWidth: Dp = 560.dp,
-    morphSpeed: Float = 1f,
     verticalMargin: Dp = 24.dp,
     panelCornerRadius: Dp = 30.dp,
     content: @Composable (dismiss: () -> Unit) -> Unit,
@@ -185,7 +180,6 @@ fun GlassBubbleDialogButton(
         iconRes = iconRes,
         iconTint = iconTint,
         maxWidth = maxWidth,
-        morphSpeed = morphSpeed,
         verticalMargin = verticalMargin,
         panelCornerRadius = panelCornerRadius,
         content = { content { open = false } }

@@ -67,6 +67,7 @@ public class SecurityConfig {
                     "/api/plan/tag/list",
                     "/api/plan/share/*",
                     "/share/**",
+                    "/s/**",
                     "/api/announce/list",
                     "/api/announce/*",
                     "/avatars/**").permitAll()

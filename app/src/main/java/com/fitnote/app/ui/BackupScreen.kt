@@ -2,7 +2,7 @@ package com.fitnote.app.ui
 
 import com.fitnote.app.ui.components.FitWheelPicker
 import com.fitnote.app.ui.components.FitWheelPickerGroup
-import com.fitnote.app.ui.components.GlassAlert
+import com.fitnote.app.ui.components.GlassAlertV4
 import com.fitnote.app.ui.components.UnderlineTextTabs
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -113,7 +113,7 @@ import com.fitnote.app.ui.components.LiquidGlassIconButton
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LiquidGlassToggle
 import com.fitnote.app.ui.components.GlassSegmentedTabs
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -450,7 +450,7 @@ private fun TextBackupTabRoute(
     }
 
     pendingTrainingCsvName?.let { fileName ->
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { pendingTrainingCsvName = null },
             modifier = Modifier.testTag("training-csv-export-dialog"),
             title = { Text("导出个人训练 CSV") },
@@ -709,7 +709,7 @@ private fun LocalBackupTab(
 
     val deleteTarget = pendingDelete
     if (deleteTarget != null) {
-        GlassAlert(
+        GlassAlertV4(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除这份本地备份？") },
             text = {
@@ -1056,7 +1056,7 @@ private fun CloudBackupTab(
     // 恢复确认/结果
     when (val download = cloudState.download) {
         is CloudDownloadState.Preview -> {
-            GlassAlert(
+            GlassAlertV4(
                 onDismissRequest = onCancelRestore,
                 title = { Text("恢复云端备份") },
                 text = {
@@ -1121,7 +1121,7 @@ private fun CloudBackupTab(
     }
     when (val deletion = cloudState.delete) {
         is CloudDeleteState.Confirmation -> {
-            GlassAlert(
+            GlassAlertV4(
                 onDismissRequest = onCancelDelete,
                 title = { Text("删除这份云端备份？") },
                 text = { Text("将从账号云端永久删除“${deletion.record.fileName}”这条记录及云端文件，不会删除本机训练与本地备份。") },
@@ -1164,7 +1164,7 @@ private fun CloudNoticeDialog(
     retryLabel: String? = null,
     onRetry: (() -> Unit)? = null
 ) {
-    GlassDialog(visible = true, onDismissRequest = onDismiss) {
+    GlassDialogV4(visible = true, onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(20.dp).testTag(testTag),
             verticalArrangement = Arrangement.spacedBy(12.dp)

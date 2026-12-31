@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
@@ -80,6 +81,8 @@ import kotlin.math.sqrt
 class GlassMorphDialogHostState {
     internal class Entry(val token: Any) {
         var anchorWindow by mutableStateOf(Rect.Zero)
+        // 无触发控件（空锚点 / Rect.Zero）：液滴起点与回收到屏幕中心，而不是某个按钮位置。
+        var centerAnchor by mutableStateOf(false)
         var maxWidth by mutableStateOf(320.dp)
         var maxHeightReduction by mutableStateOf(0.dp)
         var verticalMargin by mutableStateOf(16.dp)
@@ -88,7 +91,6 @@ class GlassMorphDialogHostState {
         var anchorCornerRadius by mutableStateOf<Dp?>(null)
         // 距离中心越远的弹窗展开/收起越慢，并在飞行阶段补上路径拖影；近距离弹窗保持原节奏。
         var adaptiveMotion by mutableStateOf(false)
-        var morphSpeed by mutableFloatStateOf(1f)
         var onDismissRequest by mutableStateOf<() -> Unit>({})
         var instant by mutableStateOf(false)
         var content by mutableStateOf<(@Composable () -> Unit)?>(null)
@@ -111,8 +113,7 @@ class GlassMorphDialogHostState {
         token: Any,
         anchorWindow: Rect,
         maxWidth: Dp,
-        morphSpeed: Float,
-        onDismissRequest: () -> Unit,
+                onDismissRequest: () -> Unit,
         maxHeightReduction: Dp = 0.dp,
         verticalMargin: Dp = 16.dp,
         contentPadding: Dp = 20.dp,
@@ -123,6 +124,7 @@ class GlassMorphDialogHostState {
     ) {
         val e = entry?.takeIf { it.token === token } ?: Entry(token)
         e.anchorWindow = anchorWindow
+        e.centerAnchor = anchorWindow.width <= 0f || anchorWindow.height <= 0f
         e.maxWidth = maxWidth
         e.maxHeightReduction = maxHeightReduction
         e.verticalMargin = verticalMargin
@@ -130,7 +132,6 @@ class GlassMorphDialogHostState {
         e.panelCornerRadius = panelCornerRadius
         e.anchorCornerRadius = anchorCornerRadius
         e.adaptiveMotion = adaptiveMotion
-        e.morphSpeed = morphSpeed.coerceIn(0.5f, 6f)
         e.onDismissRequest = onDismissRequest
         e.content = content
         if (entry !== e) entry = e
@@ -174,7 +175,6 @@ fun GlassMorphDialog(
     sourceBounds: Rect,
     onDismissRequest: () -> Unit,
     maxWidth: Dp = 320.dp,
-    morphSpeed: Float = 1f,
     maxHeightReduction: Dp = 0.dp,
     verticalMargin: Dp = 16.dp,
     contentPadding: Dp = 20.dp,
@@ -202,7 +202,6 @@ fun GlassMorphDialog(
                 token = token,
                 anchorWindow = sourceBounds,
                 maxWidth = maxWidth,
-                morphSpeed = morphSpeed,
                 onDismissRequest = { latestDismiss() },
                 maxHeightReduction = maxHeightReduction,
                 verticalMargin = verticalMargin,
@@ -234,8 +233,6 @@ fun GlassMorphDialogHost(
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    val speed = entry.morphSpeed.coerceIn(0.5f, 6f)
-    val springScale = speed * speed
     // 距离自适应：锚点离屏幕中心越远，飞行路径越长。近距离保持原节奏，远距离放慢并延长“吐泡脱离”阶段，
     // 否则 1000px 的位移被压进 200 多毫秒，即使 60fps 一直满帧也会因每帧位移过大而像闪现。
     val config = LocalConfiguration.current
@@ -254,16 +251,18 @@ fun GlassMorphDialogHost(
     val openStiffness = lerp(185f, 90f, farT)
     val closeStiffness = lerp(165f, 110f, farT)
     // 弹簧参数与下拉菜单对齐：展开快、中段形变大、末端轻微过冲回弹；收起稍软像被吸回按钮。
-    val openSpec = remember(speed, openStiffness) {
-        spring(dampingRatio = 0.76f, stiffness = openStiffness / springScale, visibilityThreshold = 0.0005f)
+    val openSpec = remember(openStiffness) {
+        spring(dampingRatio = 0.76f, stiffness = openStiffness, visibilityThreshold = 0.0005f)
     }
-    val closeSpec = remember(speed, closeStiffness) {
-        spring(dampingRatio = 0.80f, stiffness = closeStiffness / springScale, visibilityThreshold = 0.0005f)
+    val closeSpec = remember(closeStiffness) {
+        spring(dampingRatio = 0.80f, stiffness = closeStiffness, visibilityThreshold = 0.0005f)
     }
     val progress = remember(entry.token) {
         Animatable(if (!interactive || skipIntro || entry.instant) 1f else 0f)
     }
-    LaunchedEffect(visible, motion, entry.token, interactive, skipIntro, entry.instant) {
+    val wallClockMotion = LocalGlassDialogWallClockMotion.current
+    val debugTimeScale = GlassDialogDebugMotion.timeScale
+    LaunchedEffect(visible, motion, wallClockMotion, debugTimeScale, entry.token, interactive, skipIntro, entry.instant) {
         when {
             !interactive || skipIntro -> progress.snapTo(1f)
             !motion -> {
@@ -272,10 +271,16 @@ fun GlassMorphDialogHost(
             }
             visible -> {
                 if (entry.instant) progress.snapTo(1f)
-                else if (progress.value < 1f) progress.animateTo(1f, openSpec)
+                else if (progress.value < 1f) {
+                    withGlassDialogWallClockMotion(wallClockMotion, debugTimeScale) {
+                        progress.animateTo(1f, openSpec)
+                    }
+                }
             }
             else -> {
-                progress.animateTo(0f, closeSpec)
+                withGlassDialogWallClockMotion(wallClockMotion, debugTimeScale) {
+                    progress.animateTo(0f, closeSpec)
+                }
                 state.clear(entry.token)
             }
         }
@@ -293,6 +298,23 @@ fun GlassMorphDialogHost(
     }
 
     var hostOrigin by remember { mutableStateOf(Offset.Zero) }
+    var hostSize by remember { mutableStateOf(IntSize.Zero) }
+    val holeSlop = with(density) { 2.dp.toPx() }
+    val anchorHoleLocal = if (entry.centerAnchor) {
+        Rect(
+            hostSize.width / 2f,
+            hostSize.height / 2f,
+            hostSize.width / 2f,
+            hostSize.height / 2f
+        )
+    } else {
+        Rect(
+            entry.anchorWindow.left - hostOrigin.x - holeSlop,
+            entry.anchorWindow.top - hostOrigin.y - holeSlop,
+            entry.anchorWindow.right - hostOrigin.x + holeSlop,
+            entry.anchorWindow.bottom - hostOrigin.y + holeSlop
+        )
+    }
     val scrimTarget = if (dark) 0.45f else 0.28f
     androidx.compose.runtime.DisposableEffect(state) {
         state.drawnFrames = 0
@@ -302,7 +324,10 @@ fun GlassMorphDialogHost(
         modifier
             .fillMaxSize()
             .semantics { dialog() }
-            .onGloballyPositioned { hostOrigin = it.positionInWindow() }
+            .onGloballyPositioned {
+                hostOrigin = it.positionInWindow()
+                hostSize = it.size
+            }
             .then(
                 Modifier.drawWithContent {
                     state.warmTick
@@ -322,14 +347,8 @@ fun GlassMorphDialogHost(
                 .background(Color.Black)
         )
         if (visible && interactive) {
-            val holeSlop = with(density) { 2.dp.toPx() }
             OutsideTapScrim(
-                anchorLocal = Rect(
-                    entry.anchorWindow.left - hostOrigin.x - holeSlop,
-                    entry.anchorWindow.top - hostOrigin.y - holeSlop,
-                    entry.anchorWindow.right - hostOrigin.x + holeSlop,
-                    entry.anchorWindow.bottom - hostOrigin.y + holeSlop
-                ),
+                anchorLocal = anchorHoleLocal,
                 onClick = { state.dismissFromHost() }
             )
         }
@@ -343,14 +362,8 @@ fun GlassMorphDialogHost(
         // 收起动画期间在弹窗之上铺一层透明拦截：除了原位触发按钮的洞，其它位置的点击全部吞掉，
         // 既不会点到正在缩回的弹窗内容，也不会穿透到弹窗下面的页面控件；按钮洞仍可立刻再次点开（高频重播）。
         if (interactive && !visible) {
-            val holeSlop = with(density) { 2.dp.toPx() }
             OutsideTapScrim(
-                anchorLocal = Rect(
-                    entry.anchorWindow.left - hostOrigin.x - holeSlop,
-                    entry.anchorWindow.top - hostOrigin.y - holeSlop,
-                    entry.anchorWindow.right - hostOrigin.x + holeSlop,
-                    entry.anchorWindow.bottom - hostOrigin.y + holeSlop
-                ),
+                anchorLocal = anchorHoleLocal,
                 onClick = {}
             )
         }
@@ -385,8 +398,7 @@ private fun MorphDialogLayer(
     val seedSizePx = with(density) { 36.dp.toPx() }
     val padPx = with(density) { 30.dp.toPx() }
     val rimWidthPx = with(density) { 2.2.dp.toPx() }
-    val previewLight = !dark && LocalFitLightEdgeHighlightPreview.current
-    val rimStrength = if (dark) 0.10f else if (previewLight) 0f else 0.55f
+    val rimStrength = if (dark) 0.10f else 0.55f
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
     val liquidShadowAlpha = if (dark) 0.40f else 0.16f
@@ -443,11 +455,15 @@ private fun MorphDialogLayer(
                     // 只保留 B 面板本身，不在触发按钮/卡片位置残留玻璃模糊，也不会被触发器形状的洞咬掉一块。
                     val holeT = morphSmoothstep(0.30f, 0.44f, progress())
                     setFloatUniform("holeMargin", holeMarginPx)
-                    setFloatUniform("anchorWeight", 1f - holeT)
+                    // 无触发控件（中心锚点）没有要挖空的按钮，锚点权重恒为 0。
+                    setFloatUniform("anchorWeight", if (entry.centerAnchor) 0f else 1f - holeT)
                     setFloatUniform("rimStrength", rimStrength)
-                    setFloatUniform("shadowAlpha", liquidShadowAlpha)
-                    setFloatUniform("shadowOffset", 0f, shadowOffsetYPx)
-                    setFloatUniform("shadowSpread", shadowSpreadPx)
+                    // 投影随收/展进度一起减弱、收窄：弹窗缩成小液滴时不再顶着和整块面板一样大的黑影，
+                    // 展开到 p=1 时仍保持原来的满投影。
+                    val shadowT = morphSmoothstep(0.06f, 0.68f, progress())
+                    setFloatUniform("shadowAlpha", liquidShadowAlpha * shadowT)
+                    setFloatUniform("shadowOffset", 0f, shadowOffsetYPx * lerp(0.35f, 1f, shadowT))
+                    setFloatUniform("shadowSpread", shadowSpreadPx * lerp(0.22f, 1f, shadowT))
                     // 最后一帧落到 0 时一起淡掉投影，避免按钮先被暗影罩住再恢复。
                     setFloatUniform("vAlpha", morphSmoothstep(0.0f, 0.04f, progress()))
                 }
@@ -489,13 +505,6 @@ private fun MorphDialogLayer(
                                 } else Modifier
                             )
                             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                            .then(
-                                when {
-                                    dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
-                                    previewLight -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.8f, light = true)
-                                    else -> Modifier
-                                }
-                            )
                             .graphicsLayer {
                                 val p = progress()
                                 // 与下拉菜单同节奏：泡泡展开中后段内容才由糊缩变清晰，收起时先退场再缩回液滴。
@@ -508,6 +517,14 @@ private fun MorphDialogLayer(
                                 translationX = morphOffsetRef[0]
                                 translationY = morphOffsetRef[1]
                             }
+                            // 高光必须画在 graphicsLayer 内部，才会跟随面板缩放、位移和内容淡入；
+                            // 放在外面会在液滴还没展开时就以最终面板矩形画在屏幕中心，收起时也会残留一圈。
+                            .then(
+                                when {
+                                    dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
+                                    else -> Modifier
+                                }
+                            )
                     ) {
                         Column(
                             Modifier
@@ -541,19 +558,34 @@ private fun MorphDialogLayer(
         val pos = Offset((viewportW - panelW) / 2f, (viewportH - panelH) / 2f)
         panelPosRef[0] = pos
         val panelRect = Rect(pos.x, pos.y, pos.x + panelW, pos.y + panelH)
-        val anchorLocal = Rect(
-            entry.anchorWindow.left - hostOrigin.x,
-            entry.anchorWindow.top - hostOrigin.y,
-            entry.anchorWindow.right - hostOrigin.x,
-            entry.anchorWindow.bottom - hostOrigin.y
-        )
+        val viewportCenter = Offset(viewportW / 2f, viewportH / 2f)
+        val anchorLocal = if (entry.centerAnchor) {
+            Rect(viewportCenter.x, viewportCenter.y, viewportCenter.x, viewportCenter.y)
+        } else {
+            Rect(
+                entry.anchorWindow.left - hostOrigin.x,
+                entry.anchorWindow.top - hostOrigin.y,
+                entry.anchorWindow.right - hostOrigin.x,
+                entry.anchorWindow.bottom - hostOrigin.y
+            )
+        }
 
         val pRaw = progress().coerceAtLeast(0f).coerceAtMost(1.25f)
         // 与下拉菜单一致的两段式：
         // 阶段一（0→0.42）：从圆形按钮朝向屏幕中心的那条边先鼓出一颗小圆泡，沿按钮→中心方向滑出脱离；
         // 阶段二（0.42→1）：脱离后的泡泡一路飞向屏幕中心，同时摊开成圆角矩形弹窗，末段轻微过冲回弹。
         // 收起自动走逆过程：面板先缩成泡泡、沿原路飞回按钮边，再被按钮吸回去。
-        val seedRect = glassDialogSeed(anchorLocal, panelRect, seedSizePx)
+        // 无触发控件时：没有按钮可依附，种子液滴直接以屏幕中心为圆心，展开与收回都以屏幕中心为起点/终点。
+        val seedRect = if (entry.centerAnchor) {
+            Rect(
+                viewportCenter.x - seedSizePx / 2f,
+                viewportCenter.y - seedSizePx / 2f,
+                viewportCenter.x + seedSizePx / 2f,
+                viewportCenter.y + seedSizePx / 2f
+            )
+        } else {
+            glassDialogSeed(anchorLocal, panelRect, seedSizePx)
+        }
         val frame = glassDialogMorphRect(
             anchor = anchorLocal,
             seed = seedRect,
@@ -623,7 +655,7 @@ private fun MorphDialogLayer(
             g[2] = anchorLocal.width / 2f
             g[3] = anchorLocal.height / 2f
             val fullRoundAnchor = min(anchorLocal.width, anchorLocal.height) / 2f
-            g[4] = entry.anchorCornerRadius?.let { min(it.toPx(), fullRoundAnchor) } ?: fullRoundAnchor
+            g[4] = if (entry.centerAnchor) 0f else entry.anchorCornerRadius?.let { min(it.toPx(), fullRoundAnchor) } ?: fullRoundAnchor
             g[5] = frameRect.center.x - left
             g[6] = frameRect.center.y - top
             g[7] = frameRect.width / 2f
@@ -635,7 +667,7 @@ private fun MorphDialogLayer(
             val neck = morphSmoothstep(0.02f, 0.12f, pRaw) * (1f - morphSmoothstep(0.30f, 0.52f, pRaw))
             val proximity = 1f - morphSmoothstep(16.dp.toPx() * 0.35f, 16.dp.toPx() * 2.6f, gap)
             val dropMin = min(frameRect.width, frameRect.height)
-            g[10] = min(blendMaxPx, dropMin * 0.6f) * neck * proximity
+            g[10] = if (entry.centerAnchor) 0f else min(blendMaxPx, dropMin * 0.6f) * neck * proximity
             // 路径拖影：把上一帧与中间形态当作额外的 B 轮廓并进玻璃场，形成连续的时间超采样拖尾。
             val t1 = trail1Rect
             val t2 = trail2Rect
@@ -674,7 +706,7 @@ private fun MorphDialogLayer(
                             depthEffect = true
                         )
                     },
-                    highlight = { if (dark || previewLight) null else Highlight.Default },
+                    highlight = { if (dark) null else Highlight.Default },
                     shadow = {
                         Shadow(
                             radius = 20.dp,

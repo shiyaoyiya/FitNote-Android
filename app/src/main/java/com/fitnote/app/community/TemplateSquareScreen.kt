@@ -74,8 +74,9 @@ import com.fitnote.app.ui.colorFromHex
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.DialogCloseIcon
 import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.GlassDialog
-import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.GlassDialogV4
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -97,7 +98,7 @@ import com.fitnote.app.ui.components.NoticeDialog
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.ReportDialog
 import com.fitnote.app.ui.components.GlassBackButton
-import com.fitnote.app.ui.components.ReportMenuButton
+import com.fitnote.app.ui.components.ReportIconButton
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.TransientMessagePill
 import com.fitnote.app.ui.components.GlassBackButton
@@ -235,6 +236,8 @@ fun TemplateSquareScreen(
     LaunchedEffect(state.query.keyword) { searchInput = state.query.keyword }
     // 记录被点卡片的窗口坐标，V1 液滴从这个卡片的位置吐出来；深链直接打开时为空，回退普通弹窗。
     var detailAnchor by remember { mutableStateOf(Rect.Zero) }
+    // 记录被点「举报」按钮的窗口坐标，举报弹层走 V3 液态水滴飞行动效。
+    var reportAnchor by remember { mutableStateOf(Rect.Zero) }
     BackHandler(
         enabled = state.importPreview != null || state.detail != null
     ) {
@@ -380,7 +383,10 @@ fun TemplateSquareScreen(
                             StaggerEnterItem(play = playEnter, staggerIndex = index, enterGate = squareEnterGate) {
                                 TemplateSquareCard(
                                     template = template,
-                                    onReport = { if (signedIn) onRequestReport(template.id, template.name) else onLogin() },
+                                    onReport = { bounds ->
+                                        reportAnchor = bounds
+                                        if (signedIn) onRequestReport(template.id, template.name) else onLogin()
+                                    },
                                     onClick = { bounds ->
                                         detailAnchor = bounds
                                         onOpenDetail(template.id)
@@ -580,9 +586,13 @@ fun TemplateSquareScreen(
                 targetName = state.reportTargetName,
                 submitting = state.reportSubmitting,
                 error = state.reportError,
-                onDismiss = onCancelReport,
+                onDismiss = {
+                    reportAnchor = Rect.Zero
+                    onCancelReport()
+                },
                 onSubmit = onSubmitReport,
-                testTag = "square-report-dialog"
+                testTag = "square-report-dialog",
+                sourceBounds = reportAnchor
             )
         }
 
@@ -620,14 +630,7 @@ fun TemplateSquareScreen(
                         onCloseDetail()
                     },
                     onLogin = onLogin,
-                    onRequestImport = onRequestImport,
-                    onReport = {
-                        if (signedIn) {
-                            onRequestReport(detail.summary.id, detail.summary.name)
-                        } else {
-                            onLogin()
-                        }
-                    }
+                    onRequestImport = onRequestImport
                 )
             }
         }
@@ -668,7 +671,7 @@ private fun SquareTagDropdown(
 private const val ALL_TAGS_VALUE = "__all__"
 
 @Composable
-private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, onClick: (Rect) -> Unit) {
+private fun TemplateSquareCard(template: SquareTemplate, onReport: (Rect) -> Unit, onClick: (Rect) -> Unit) {
     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     GlassPanel(
         modifier = Modifier.fillMaxWidth()
@@ -709,10 +712,9 @@ private fun TemplateSquareCard(template: SquareTemplate, onReport: () -> Unit, o
                     )
                 }
             }
-            ReportMenuButton(
+            ReportIconButton(
                 onReport = onReport,
-                testTag = "square-report-${template.id}",
-                menuTestTag = "square-report-menu-${template.id}"
+                testTag = "square-report-${template.id}"
             )
         }
         Text(
@@ -752,8 +754,7 @@ private fun TemplateSquareDetailDialog(
     onRetry: () -> Unit,
     onClose: () -> Unit,
     onLogin: () -> Unit,
-    onRequestImport: () -> Unit,
-    onReport: () -> Unit
+    onRequestImport: () -> Unit
 ) {
     val item = state.summary
     val colors = MaterialTheme.colorScheme
@@ -789,13 +790,6 @@ private fun TemplateSquareDetailDialog(
                     ) {
                         Text("官方", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
-                }
-                if (item.id > 0L) {
-                    ReportMenuButton(
-                        onReport = onReport,
-                        testTag = "square-detail-report",
-                        menuTestTag = "square-detail-report-menu"
-                    )
                 }
                 DialogCloseIcon(onClick = onClose, modifier = Modifier.testTag("square-detail-close"))
             }
@@ -894,18 +888,14 @@ private fun TemplateSquareDetailDialog(
         }
     }
     if (sourceBounds.width > 0f && sourceBounds.height > 0f) {
-        GlassMorphDialog(
+        GlassV4Dialog(
             visible = true,
             sourceBounds = sourceBounds,
             onDismissRequest = onClose,
-            maxWidth = 560.dp,
-            verticalMargin = 24.dp,
-            contentPadding = 0.dp,
-            panelCornerRadius = 30.dp,
-            adaptiveMotion = true
+            style = GlassV4DialogStyles.LargeAdaptive
         ) { detailContent() }
     } else {
-        GlassDialog(visible = true, onDismissRequest = onClose) { detailContent() }
+        GlassDialogV4(visible = true, onDismissRequest = onClose) { detailContent() }
     }
 }
 
@@ -920,7 +910,7 @@ private fun CommunityImportPreviewDialog(
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val rowSurface = if (dark) Color(0xFF1C1C1C) else Color.White
-    GlassDialog(visible = true, onDismissRequest = { if (!importing) onCancel() }) {
+    GlassDialogV4(visible = true, onDismissRequest = { if (!importing) onCancel() }) {
         Column(
             Modifier
                 .fillMaxWidth()

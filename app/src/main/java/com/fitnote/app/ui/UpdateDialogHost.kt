@@ -35,7 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.ui.components.DialogCloseIcon
-import com.fitnote.app.ui.components.GlassDialog
+import com.fitnote.app.ui.components.GlassDialogV4
 import com.fitnote.app.ui.components.LiquidGlassButton
 import com.fitnote.app.update.UpdateCenter
 import com.fitnote.app.update.UpdateManifest
@@ -65,7 +65,7 @@ fun UpdateDialogHost() {
         mutableStateOf(displayedVersion != null && UpdateCenter.ignoredVersion(context) == displayedVersion)
     }
 
-    GlassDialog(
+    GlassDialogV4(
         visible = true,
         onDismissRequest = { UpdateCenter.dismiss(context, neverRemind) }
     ) {

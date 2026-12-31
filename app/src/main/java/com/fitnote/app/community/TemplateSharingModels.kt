@@ -11,13 +11,10 @@ enum class ShareField {
 }
 
 enum class ShareFormMode {
-    /** 把本地模板首次分享到广场（服务端新建分享并送审）。 */
+    /** 把本地模板发布到广场（服务端新建分享并送审）。 */
     PUBLISH,
 
-    /** 把已有私链分享申请上架广场（补齐展示信息后调用 publish，仅链接访问不受影响）。 */
-    PUBLISH_RECORD,
-
-    /** 修改已有分享的展示信息（保存后重新送审）。 */
+    /** 修改已有广场分享的展示信息（保存后重新送审）。 */
     EDIT
 }
 
@@ -28,9 +25,6 @@ enum class SharedTemplateStatus(val code: Int, val label: String) {
     OFFLINE(3, "已下架"),
     HIDDEN(4, "被举报隐藏"),
     UNKNOWN(-1, "状态未知");
-
-    val canCopyShareInfo: Boolean
-        get() = this == APPROVED
 
     val needsReviewAfterChange: Boolean
         get() = this != PENDING
@@ -68,27 +62,14 @@ data class SharedTemplateUpdate(
 )
 
 data class PublishedTemplate(
-    val id: Long,
-    val shareCode: String? = null,
-    val shareUrl: String? = null
+    val id: Long
 )
 
-/** 发布到广场的机审结果：moderation = PASS（秒过上架）/ MANUAL（进人工队列）。 */
-data class TemplatePublishResult(
-    val id: Long,
-    val status: Int,
-    val moderation: String
-)
-
-/** 私链分享弹层展示的数据（提交即生效，无需审核）。 */
-data class PrivateLinkShare(
-    val id: Long,
+/** 文本分享弹层展示的数据（离线文本，复制后由对方粘贴导入）。 */
+data class TemplateTextShare(
     val name: String,
-    val shareCode: String,
-    val shareUrl: String,
-    val actionCount: Int,
-    val totalSets: Int,
-    val days: List<String> = emptyList()
+    val meta: String,
+    val text: String
 )
 
 data class SharedTemplateRecord(
@@ -105,14 +86,8 @@ data class SharedTemplateRecord(
     val viewCount: Int,
     val collectCount: Int,
     val downloadCount: Int,
-    val tags: List<TemplateTag>,
-    val shareCode: String?,
-    val shareUrl: String?,
-    /** 1 = 广场可见（需审核）；0 = 仅凭链接查看。 */
-    val visibility: Int = 1
-) {
-    val isLinkOnly: Boolean get() = visibility == 0
-}
+    val tags: List<TemplateTag>
+)
 
 data class SharedTemplatePage(
     val total: Long,
@@ -164,58 +139,7 @@ interface TemplateSharingApi {
         timeoutMillis: Int
     ): ApiResult<List<TemplateTag>>
 
-    /** 私密分享（私链）：同步机审通过即刻出码，不进入广场审核队列。 */
-    suspend fun sharePrivate(
-        serverUrl: String,
-        bearerToken: String,
-        request: ShareTemplateRequest,
-        timeoutMillis: Int
-    ): ApiResult<PrivateLinkShare> = ApiResult.Failure(
-        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供私密分享接口"
-    )
-
-    /** 申请上架广场：机审秒过立即上架，存疑进人工队列。 */
-    suspend fun publish(
-        serverUrl: String,
-        bearerToken: String,
-        id: Long,
-        request: SharedTemplateUpdate,
-        timeoutMillis: Int
-    ): ApiResult<TemplatePublishResult> = ApiResult.Failure(
-        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供广场上架接口"
-    )
-
-    /** 从广场撤回，保留分享码。 */
-    suspend fun unpublish(
-        serverUrl: String,
-        bearerToken: String,
-        id: Long,
-        timeoutMillis: Int
-    ): ApiResult<Unit> = ApiResult.Failure(
-        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供撤回接口"
-    )
-
-    /** 失效当前分享码（原链接立即停止解析）。 */
-    suspend fun revoke(
-        serverUrl: String,
-        bearerToken: String,
-        id: Long,
-        timeoutMillis: Int
-    ): ApiResult<Unit> = ApiResult.Failure(
-        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供失效链接接口"
-    )
-
-    /** 重新生成分享码（旧码作废）。 */
-    suspend fun regenerateLink(
-        serverUrl: String,
-        bearerToken: String,
-        id: Long,
-        timeoutMillis: Int
-    ): ApiResult<PrivateLinkShare> = ApiResult.Failure(
-        com.fitnote.app.account.ApiFailureKind.INVALID_RESPONSE, "服务器未提供重新生成链接接口"
-    )
-
-    /** 举报广场/私链内容。reason：1 广告引流 / 2 垃圾信息 / 3 不良信息 / 4 侵权抄袭 / 5 其他。 */
+    /** 举报广场内容。reason：1 广告引流 / 2 垃圾信息 / 3 不良信息 / 4 侵权抄袭 / 5 其他。 */
     suspend fun report(
         serverUrl: String,
         bearerToken: String,
@@ -271,9 +195,8 @@ data class TemplateSharingUiState(
     val message: String? = null,
     val messageIsError: Boolean = false,
     val lastPublished: PublishedTemplate? = null,
-    /** 非空时展示私链分享弹层（复制链接 / 复制文本 / 失效 / 重新生成）。 */
-    val privateShare: PrivateLinkShare? = null,
-    val privateShareBusy: Boolean = false
+    /** 非空时展示文本分享弹层（预览离线文本 + 一键复制）。 */
+    val textShare: TemplateTextShare? = null
 ) {
     val requiresLogin: Boolean
         get() = !signedIn
