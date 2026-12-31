@@ -81,7 +81,11 @@ data class AnnualOverview(
     val strengthDays: Int,
     val aerobicDays: Int,
     val daysWithBoth: Int,
-    val restDays: Int
+    val restDays: Int,
+    /** 出勤率 = 训练天数 / 该年截至今天已过去的天数（0..1）；未来年份无已过去天数时为 null。 */
+    val attendanceRate: Float? = null,
+    /** 月均训练天数 = 训练天数 / 该年截至今天已过去的月份数；未来年份为 null。 */
+    val monthlyAverageTrainingDays: Float? = null
 ) {
     fun day(date: LocalDate): AnnualDay? {
         if (date.year != year) return null
@@ -105,7 +109,8 @@ object AnnualOverviewCalculator {
         entries: List<EntryEntity>,
         stages: List<StageEntity>,
         actions: List<ActionEntity>,
-        templates: List<TemplateEntity> = emptyList()
+        templates: List<TemplateEntity> = emptyList(),
+        today: LocalDate = LocalDate.now()
     ): AnnualOverview {
         require(year in 1..9998) { "Unsupported overview year: $year" }
 
@@ -135,11 +140,23 @@ object AnnualOverviewCalculator {
             .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
             .filter { it.year == year && dayByDate[it.toString()]?.isRestDay != true }
             .toSet()
-        val restDates = dayByDate.values
+        val explicitRestDates = dayByDate.values
             .asSequence()
             .filter { it.isRestDay }
             .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
             .toSet()
+        // 休息日 = 用户自定义的休息日 + 今天（含）往前所有没有训练记录的空白日；未来日期仍保持空白。
+        val blankPastRestDates = (1..12)
+            .asSequence()
+            .flatMap { month -> YearMonth.of(year, month).let { ym -> (1..ym.lengthOfMonth()).asSequence().map { ym.atDay(it) } } }
+            .filter { date ->
+                !date.isAfter(today) &&
+                    date !in explicitRestDates &&
+                    date !in strengthDates &&
+                    date !in aerobicDates
+            }
+            .toSet()
+        val restDates = explicitRestDates + blankPastRestDates
 
         val months = (1..12).map { month ->
             val yearMonth = YearMonth.of(year, month)
@@ -152,9 +169,10 @@ object AnnualOverviewCalculator {
                 val dateKey = date.toString()
                 val dayFact = dayByDate[dateKey]
                 val dateTemplates = templatesByDate[dateKey].orEmpty()
-                val isRest = dayFact?.isRestDay == true
-                val hasStrength = !isRest && date in strengthDates
-                val hasAerobic = !isRest && date in aerobicDates
+                val explicitRest = dayFact?.isRestDay == true
+                val hasStrength = !explicitRest && date in strengthDates
+                val hasAerobic = !explicitRest && date in aerobicDates
+                val isRest = explicitRest || date in blankPastRestDates
                 val kind = when {
                     isRest -> AnnualDayKind.REST
                     hasStrength && hasAerobic -> AnnualDayKind.STRENGTH_AND_AEROBIC
@@ -202,14 +220,35 @@ object AnnualOverviewCalculator {
             AnnualMonth(month, cells)
         }
 
+        val totalTrainingDays = (strengthDates + aerobicDates).size
+        val elapsedDays = when {
+            year < today.year -> LocalDate.of(year, 12, 31).dayOfYear
+            year == today.year -> today.dayOfYear
+            else -> 0
+        }
+        val elapsedMonths = when {
+            year < today.year -> 12
+            year == today.year -> today.monthValue
+            else -> 0
+        }
         return AnnualOverview(
             year = year,
             months = months,
-            totalTrainingDays = (strengthDates + aerobicDates).size,
+            totalTrainingDays = totalTrainingDays,
             strengthDays = strengthDates.size,
             aerobicDays = aerobicDates.size,
             daysWithBoth = strengthDates.intersect(aerobicDates).size,
-            restDays = restDates.size
+            restDays = restDates.size,
+            attendanceRate = if (elapsedDays > 0) {
+                (totalTrainingDays.toFloat() / elapsedDays).coerceIn(0f, 1f)
+            } else {
+                null
+            },
+            monthlyAverageTrainingDays = if (elapsedMonths > 0) {
+                totalTrainingDays.toFloat() / elapsedMonths
+            } else {
+                null
+            }
         )
     }
 }

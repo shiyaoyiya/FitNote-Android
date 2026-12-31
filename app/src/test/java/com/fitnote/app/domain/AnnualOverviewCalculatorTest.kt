@@ -77,7 +77,8 @@ class AnnualOverviewCalculatorTest {
             actions = listOf(
                 ActionEntity("squat", "深蹲"),
                 ActionEntity("run", "跑步")
-            )
+            ),
+            today = LocalDate.of(2025, 12, 31)
         )
 
         assertEquals(12, overview.months.size)
@@ -99,6 +100,9 @@ class AnnualOverviewCalculatorTest {
         assertTrue(overview.day(LocalDate.parse("2026-01-08"))!!.countsAsTraining)
         assertFalse(overview.day(LocalDate.parse("2026-01-07"))!!.countsAsTraining)
         assertFalse(overview.day(LocalDate.parse("2026-01-09"))!!.countsAsTraining)
+        // 整个 2026 年都还没到来：没有已过去的天数/月份，出勤率和月均留空
+        assertNull(overview.attendanceRate)
+        assertNull(overview.monthlyAverageTrainingDays)
     }
 
     @Test
@@ -124,24 +128,63 @@ class AnnualOverviewCalculatorTest {
     }
 
     @Test
-    fun `an empty historical year does not invent training or rest facts`() {
+    fun `an empty historical year counts all its days as rest without inventing training facts`() {
         val overview = AnnualOverviewCalculator.calculate(
             year = 1999,
             days = listOf(DayEntity("2026-01-01")),
             dayTemplates = listOf(DayTemplateEntity("future", "2026-01-01", "训练", "#112233")),
             entries = listOf(entry("outside", "2026-01-01", "squat", null)),
             stages = listOf(StageEntity("outside-stage", "outside", 0, reps = 5, weightKg = 20.0)),
-            actions = listOf(ActionEntity("squat", "深蹲"))
+            actions = listOf(ActionEntity("squat", "深蹲")),
+            today = LocalDate.of(2026, 12, 31)
         )
 
         assertEquals(0, overview.totalTrainingDays)
         assertEquals(0, overview.strengthDays)
         assertEquals(0, overview.aerobicDays)
-        assertEquals(0, overview.restDays)
+        assertEquals(365, overview.restDays)
         assertTrue(
             overview.months.flatMap { it.cells }.filterNotNull()
-                .all { it.kind == AnnualDayKind.EMPTY }
+                .all { it.kind == AnnualDayKind.REST }
         )
+        assertFalse(overview.day(LocalDate.of(1999, 6, 1))!!.countsAsTraining)
+    }
+
+    @Test
+    fun `blank days up to today count as rest while future blank days stay empty`() {
+        val overview = AnnualOverviewCalculator.calculate(
+            year = 2026,
+            days = listOf(
+                DayEntity("2026-03-01"),
+                DayEntity("2026-03-03", isRestDay = true, color = "#abcdef"),
+                DayEntity("2026-03-06", isRestDay = true)
+            ),
+            dayTemplates = listOf(
+                DayTemplateEntity("aer", "2026-03-04", "户外跑", "#01847f", isAerobic = true, aerobicMinutes = 30.0)
+            ),
+            entries = listOf(
+                entry("e1", "2026-03-02", "squat", null)
+            ),
+            stages = listOf(StageEntity("s1", "e1", 0, reps = 5, weightKg = 60.0)),
+            actions = listOf(ActionEntity("squat", "深蹲")),
+            today = LocalDate.of(2026, 3, 5)
+        )
+
+        // 3-01、3-02（训练）、3-03（自定义休息）、3-04（有氧）、3-05（今天，空白算休息）
+        assertEquals(AnnualDayKind.REST, overview.day(LocalDate.parse("2026-03-01"))?.kind)
+        assertEquals(AnnualDayKind.STRENGTH, overview.day(LocalDate.parse("2026-03-02"))?.kind)
+        assertEquals(AnnualDayKind.REST, overview.day(LocalDate.parse("2026-03-03"))?.kind)
+        assertEquals("#abcdef", overview.day(LocalDate.parse("2026-03-03"))?.colorHex)
+        assertEquals(AnnualDayKind.AEROBIC, overview.day(LocalDate.parse("2026-03-04"))?.kind)
+        assertEquals(AnnualDayKind.REST, overview.day(LocalDate.parse("2026-03-05"))?.kind)
+        assertEquals(AnnualDayKind.EMPTY, overview.day(LocalDate.parse("2026-03-07"))?.kind)
+        // 3-06 是未来的自定义休息日，仍然算休息日
+        assertEquals(AnnualDayKind.REST, overview.day(LocalDate.parse("2026-03-06"))?.kind)
+        // 1~2 月（31+28）全空白 + 3 月 01、03（自定义）、05、06（自定义）
+        assertEquals(63, overview.restDays)
+        // 截至 3-05 已过去 64 天、3 个月；训练 2 天
+        assertEquals(2f / 64f, overview.attendanceRate!!, 0.0001f)
+        assertEquals(2f / 3f, overview.monthlyAverageTrainingDays!!, 0.0001f)
     }
 
     @Test

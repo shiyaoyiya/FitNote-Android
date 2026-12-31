@@ -869,9 +869,9 @@ private fun RestTimerPanel(
     val context = LocalContext.current
     // 状态栏倒计时通知既需要通知权限，也需要“休息计时”渠道没被关掉，两处任一不满足都提示去开启。
     var granted by remember { mutableStateOf(com.fitnote.app.platform.TimerScheduler.notificationsVisible(context)) }
-    // 小米 HyperOS 没开「自启动」时，息屏后系统会冻结应用，到点不响铃、不震动。
-    var autoStartBlocked by remember {
-        mutableStateOf(com.fitnote.app.platform.RestAlertPermissions.lockScreenAlertBlocked(context))
+    // 小米 HyperOS 没开「自启动」或「省电策略」不是「无限制」时，息屏后系统会冻结应用并缓存闹钟，到点不响铃、不震动。
+    var alertState by remember {
+        mutableStateOf(com.fitnote.app.platform.RestAlertPermissions.lockScreenAlertState(context))
     }
     val openAppInfoSettings: () -> Unit = {
         com.fitnote.app.platform.RestAlertPermissions.openAppInfo(context)
@@ -894,7 +894,7 @@ private fun RestTimerPanel(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 granted = com.fitnote.app.platform.TimerScheduler.notificationsVisible(context)
-                autoStartBlocked = com.fitnote.app.platform.RestAlertPermissions.lockScreenAlertBlocked(context)
+                alertState = com.fitnote.app.platform.RestAlertPermissions.lockScreenAlertState(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1096,9 +1096,13 @@ private fun RestTimerPanel(
                 modifier = Modifier.testTag("rest-open-notification-settings")
             ) { Text("去开启通知") }
         }
-        if (autoStartBlocked) Column(Modifier.fillMaxWidth()) {
+        if (alertState.blocked) Column(Modifier.fillMaxWidth()) {
+            val reason = buildList {
+                if (alertState.autoStartBlocked) add("系统「自启动」未开启")
+                if (alertState.batteryRestricted) add("系统「省电策略」未设为「无限制」")
+            }.joinToString("，且")
             Text(
-                "锁屏提醒受限：系统「自启动」未开启，息屏后会被系统冻结，到点不会响铃和震动。",
+                "锁屏提醒受限：$reason，息屏后会被系统冻结，到点不会响铃和震动。请在应用信息页开启「自启动」并把「省电策略」设为「无限制」。",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("rest-autostart-warning")
@@ -1106,7 +1110,7 @@ private fun RestTimerPanel(
             TextButton(
                 onClick = openAppInfoSettings,
                 modifier = Modifier.testTag("rest-open-app-info-settings")
-            ) { Text("去开启自启动") }
+            ) { Text("去设置") }
         }
     }
     if (overlayOpen && (running || restFinished)) {

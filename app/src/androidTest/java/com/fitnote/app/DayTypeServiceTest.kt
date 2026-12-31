@@ -116,7 +116,8 @@ class DayTypeServiceTest {
                 database.dao().dayTemplates(),
                 database.dao().entries(),
                 database.dao().stages(),
-                database.dao().actions()
+                database.dao().actions(),
+                today = java.time.LocalDate.parse("2025-12-31")
             )
             assertEquals(AnnualDayKind.STRENGTH_AND_AEROBIC, overview.day(java.time.LocalDate.parse(date))!!.kind)
             val summary = TrainingSummaryCalculator.calculate(

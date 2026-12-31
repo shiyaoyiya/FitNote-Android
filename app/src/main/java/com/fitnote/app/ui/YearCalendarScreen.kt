@@ -72,6 +72,7 @@ import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -207,10 +208,10 @@ private fun AnnualOverview(
     onPickMonth: (Int) -> Unit,
     onSelectYear: Boolean = true
 ) {
-    val overview = remember(year, days, snapshots, entries, stages, actions, templates) {
-        AnnualOverviewCalculator.calculate(year, days, snapshots, entries, stages, actions, templates)
-    }
     val today = remember { LocalDate.now() }
+    val overview = remember(year, days, snapshots, entries, stages, actions, templates, today) {
+        AnnualOverviewCalculator.calculate(year, days, snapshots, entries, stages, actions, templates, today)
+    }
     // 12 个月 × 每格约 30 个日期格若逐格组合（每页近 900 个节点），真机单页首帧要 ~200ms，
     // 会把容器变换的第一帧拖住，表现为点「2026年12月」后要等一下才开始跳。
     // 月历主体改为每张月卡只画一个 Canvas：数字布局量一次复用，格子颜色/形状在绘制阶段画。
@@ -242,12 +243,33 @@ private fun AnnualOverview(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Spacer(Modifier.height(2.dp))
-        Text(
-            "全年共训练 ${overview.totalTrainingDays} 天",
-            modifier = Modifier.testTag("annual-training-total"),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "全年共训练 ${overview.totalTrainingDays} 天",
+                modifier = Modifier.weight(1f).testTag("annual-training-total"),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                AnnualHeadlineStat(
+                    label = "出勤率",
+                    value = overview.attendanceRate?.let {
+                        String.format(Locale.ROOT, "%.1f%%", it * 100f)
+                    } ?: "—",
+                    modifier = Modifier.testTag("annual-attendance-rate")
+                )
+                AnnualHeadlineStat(
+                    label = "月均训练",
+                    value = overview.monthlyAverageTrainingDays?.let {
+                        String.format(Locale.ROOT, "%.1f 天", it)
+                    } ?: "—",
+                    modifier = Modifier.testTag("annual-monthly-average")
+                )
+            }
+        }
         val bothNote = if (overview.daysWithBoth > 0) "，其中 ${overview.daysWithBoth} 天同时有力量和氧" else ""
         Text(
             "力量 ${overview.strengthDays} 天 · 有氧 ${overview.aerobicDays} 天 · 休息 ${overview.restDays} 天$bothNote",
@@ -277,7 +299,7 @@ private fun AnnualOverview(
             if (overview.totalTrainingDays == 0 && overview.restDays == 0) {
                 "$year 年没有训练或休息记录；空白日期不表示训练。"
             } else {
-                "实心圆角格为力量训练，圆形格为有氧，空心格为休息日；颜色保留当天模板或休息色。空白不代表训练。"
+                "实心圆角格为力量训练，圆形格为有氧，空心格为休息日（含自定义休息日，以及今天及以前没有记录的日子）；颜色保留当天模板或休息色。未来日期空白不代表训练，而是尚未到来。"
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
@@ -288,6 +310,33 @@ private fun AnnualOverview(
             style = MaterialTheme.typography.bodySmall
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 年度总览标题右侧的小统计：上方说明文字、下方加粗数值。 */
+@Composable
+private fun AnnualHeadlineStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
@@ -496,7 +545,7 @@ private fun AnnualLegend() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)))
                 Spacer(Modifier.width(4.dp))
-                Text("无记录", style = MaterialTheme.typography.labelSmall)
+                Text("未来", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
