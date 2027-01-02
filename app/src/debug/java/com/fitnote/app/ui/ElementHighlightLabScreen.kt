@@ -94,6 +94,7 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
@@ -102,133 +103,46 @@ import kotlin.math.pow
 
 /**
  * 元素组件高光统一配方（调试页专用，不改业务组件）：
- * - 上下高光：贴形状内壁内收 1dp 的一道细亮线，水平渐变让上下边中点最亮、向左右弧面渐隐到透明；
- * - 左右阴影：贴着形状外侧的一圈很窄的黑色柔影，同样只在左右弧面出现、向中间消失；
- * - 深浅两色共用同一套画法，只是默认强度不同（浅色高光更亮、深色更克制），由页面滑块分别调节。
+ * 直接沿用原版的 kyant 边缘高光（Highlight.Default，贴边描边 + 模糊 + Plus 混合，与玻璃本体融为一体，不会像内收线那样出现两层），
+ * 只把高光方向顺时针旋转 45°：默认 angle=45°（四边都带一点高光）→ angle=90°（上下边最亮、左右两侧完全不亮，自然显出"左右阴影"）。
+ * 深浅两色共用这一套，仅高光透明度不同，由页面滑块分别调节。
  */
 internal data class HighlightLabRecipe(
-    val highlightAlpha: Float,
-    val lineWidthDp: Float,
-    val sideShadowAlpha: Float,
-    val sideShadowWidthDp: Float
-)
+    val angleDeg: Float,
+    val alpha: Float,
+    val widthDp: Float,
+    val blurDp: Float
+) {
+    fun toHighlight(): Highlight = Highlight(
+        width = widthDp.dp,
+        blurRadius = blurDp.dp,
+        alpha = 1f,
+        style = HighlightStyle.Default(
+            color = Color.White.copy(alpha = alpha),
+            angle = angleDeg,
+            falloff = 1f
+        )
+    )
+}
 
 private val HighlightLabLightDefaults = HighlightLabRecipe(
-    highlightAlpha = 0.50f,
-    lineWidthDp = 0.75f,
-    sideShadowAlpha = 0.18f,
-    sideShadowWidthDp = 2.0f
+    angleDeg = 90f,
+    alpha = 0.50f,
+    widthDp = 0.50f,
+    blurDp = 0.25f
 )
 
 private val HighlightLabDarkDefaults = HighlightLabRecipe(
-    highlightAlpha = 0.26f,
-    lineWidthDp = 0.75f,
-    sideShadowAlpha = 0.50f,
-    sideShadowWidthDp = 2.0f
+    angleDeg = 90f,
+    alpha = 0.35f,
+    widthDp = 0.50f,
+    blurDp = 0.25f
 )
 
 private enum class LabDialogKind(val label: String, val cornerDp: Dp) {
     V4("V4 弹窗", 28.dp),
     V3("V3 弹窗", 30.dp),
     V1("V1 形变弹窗", 28.dp)
-}
-
-/**
- * 统一高光修饰符：先画左右外侧窄黑影（裁在形状外部），再画内容，最后在形状内壁画上下高光线。
- */
-internal fun Modifier.labUnifiedHighlight(shape: Shape, recipe: HighlightLabRecipe): Modifier = drawWithContent {
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val clip = Path().apply { addOutline(outline) }
-    val w = size.width
-    val h = size.height
-
-    // 1) 左右外侧窄黑色柔影：多层由宽到窄叠出渐隐，水平渐变让影子只在左右弧面附近出现。
-    val shadowPx = recipe.sideShadowWidthDp.dp.toPx()
-    val peak = recipe.sideShadowAlpha.coerceIn(0f, 1f)
-    if (peak > 0.001f && shadowPx > 0.01f && w > 1f && h > 1f) {
-        val fadePx = minOf(h * 0.30f, w * 0.22f).coerceAtLeast(1f)
-        val f = (fadePx / w).coerceIn(0.001f, 0.5f)
-        val sideBrush = Brush.horizontalGradient(
-            0f to Color.Black.copy(alpha = peak),
-            f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
-            f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
-            f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
-            f to Color.Black.copy(alpha = 0f),
-            1f - f to Color.Black.copy(alpha = 0f),
-            1f - f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
-            1f - f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
-            1f - f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
-            1f to Color.Black.copy(alpha = peak),
-            startX = 0f,
-            endX = w
-        )
-        val layers = 3
-        val layerAlpha = (1f - (1f - peak).toDouble().pow(1.0 / layers).toFloat()).coerceIn(0f, 1f)
-        clipPath(clip, ClipOp.Difference) {
-            for (i in layers downTo 1) {
-                drawPath(
-                    path = clip,
-                    brush = sideBrush,
-                    style = Stroke(
-                        width = 2f * shadowPx * i / layers,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    ),
-                    alpha = layerAlpha
-                )
-            }
-        }
-    }
-
-    drawContent()
-
-    // 2) 上下内收高光线：与业务 fitGlassEdgeHighlight 同款轮廓，只是线宽与强度走配方参数。
-    val alpha = recipe.highlightAlpha.coerceIn(0f, 1f)
-    if (alpha > 0.001f && w > 1f && h > 1f) {
-        val t = recipe.lineWidthDp.dp.toPx()
-        val inPx = 1.dp.toPx()
-        val half = inPx + t / 2f
-        val baseCorner: Float = when (outline) {
-            is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x
-            else -> when (shape) {
-                is CornerBasedShape -> listOf(
-                    shape.topStart, shape.topEnd, shape.bottomEnd, shape.bottomStart
-                ).maxOf { it.toPx(size, this) }.coerceIn(0f, minOf(w, h) / 2f)
-                else -> minOf(w, h) / 2f
-            }
-        }
-        val cornerPx = maxOf(0f, baseCorner - half)
-        val rectW = (w - half * 2f).coerceAtLeast(0f)
-        val rectH = (h - half * 2f).coerceAtLeast(0f)
-        val brush = Brush.horizontalGradient(
-            0f to Color.White.copy(alpha = 0f),
-            0.03f to Color.White.copy(alpha = alpha * 0.16f),
-            0.07f to Color.White.copy(alpha = alpha * 0.42f),
-            0.12f to Color.White.copy(alpha = alpha * 0.68f),
-            0.18f to Color.White.copy(alpha = alpha * 0.88f),
-            0.28f to Color.White.copy(alpha = alpha * 0.97f),
-            0.36f to Color.White.copy(alpha = alpha),
-            0.50f to Color.White.copy(alpha = alpha),
-            0.64f to Color.White.copy(alpha = alpha),
-            0.72f to Color.White.copy(alpha = alpha * 0.97f),
-            0.82f to Color.White.copy(alpha = alpha * 0.88f),
-            0.88f to Color.White.copy(alpha = alpha * 0.68f),
-            0.93f to Color.White.copy(alpha = alpha * 0.42f),
-            0.97f to Color.White.copy(alpha = alpha * 0.16f),
-            1f to Color.White.copy(alpha = 0f),
-            startX = 0f,
-            endX = w
-        )
-        clipPath(clip) {
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(half, half),
-                size = Size(rectW, rectH),
-                cornerRadius = CornerRadius(cornerPx, cornerPx),
-                style = Stroke(width = t)
-            )
-        }
-    }
 }
 
 @Composable
@@ -275,7 +189,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "左：现用原版　右：统一优化（上下高光 + 左右窄黑影）",
+                        "左：现用原版　右：原版高光顺时针旋转 45°（上下亮 / 左右暗）",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -310,35 +224,35 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                     )
                 }
                 LabSliderRow(
+                    label = "高光旋转角度",
+                    value = recipe.angleDeg,
+                    range = 0f..180f,
+                    valueText = String.format(Locale.US, "%.0f°", recipe.angleDeg)
+                ) { v -> updateRecipe { it.copy(angleDeg = v) } }
+                LabSliderRow(
                     label = "高光强度",
-                    value = recipe.highlightAlpha,
-                    range = 0f..0.8f,
-                    valueText = String.format(Locale.US, "%.2f", recipe.highlightAlpha)
-                ) { v -> updateRecipe { it.copy(highlightAlpha = v) } }
+                    value = recipe.alpha,
+                    range = 0f..1.0f,
+                    valueText = String.format(Locale.US, "%.2f", recipe.alpha)
+                ) { v -> updateRecipe { it.copy(alpha = v) } }
                 LabSliderRow(
                     label = "高光线宽",
-                    value = recipe.lineWidthDp,
+                    value = recipe.widthDp,
                     range = 0.25f..2.0f,
-                    valueText = String.format(Locale.US, "%.2fdp", recipe.lineWidthDp)
-                ) { v -> updateRecipe { it.copy(lineWidthDp = v) } }
+                    valueText = String.format(Locale.US, "%.2fdp", recipe.widthDp)
+                ) { v -> updateRecipe { it.copy(widthDp = v) } }
                 LabSliderRow(
-                    label = "左右阴影强度",
-                    value = recipe.sideShadowAlpha,
-                    range = 0f..0.8f,
-                    valueText = String.format(Locale.US, "%.2f", recipe.sideShadowAlpha)
-                ) { v -> updateRecipe { it.copy(sideShadowAlpha = v) } }
-                LabSliderRow(
-                    label = "左右阴影宽度",
-                    value = recipe.sideShadowWidthDp,
-                    range = 0.5f..4.0f,
-                    valueText = String.format(Locale.US, "%.1fdp", recipe.sideShadowWidthDp)
-                ) { v -> updateRecipe { it.copy(sideShadowWidthDp = v) } }
+                    label = "高光模糊",
+                    value = recipe.blurDp,
+                    range = 0f..1.0f,
+                    valueText = String.format(Locale.US, "%.2fdp", recipe.blurDp)
+                ) { v -> updateRecipe { it.copy(blurDp = v) } }
             }
 
             // ---------- 一、按键 ----------
             LabSectionHeader(
                 title = "一、按键",
-                desc = "左：现用业务组件（深色＝内收上下高光；浅色＝kyant 整圈斜向高光）。右：统一新配方（上下内收高光 + 左右外侧窄黑影）。"
+                desc = "左：现用业务组件（原版高光）。右：同款 kyant 贴边高光只把方向顺时针旋转 45°（45°→90°），高光贴在最边缘与按键融合，上下边亮、左右两侧不亮自然显阴影。"
             )
             LabWallCard {
                 Column(
@@ -414,7 +328,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 二、弹窗 ----------
             LabSectionHeader(
                 title = "二、弹窗（V4 / V3 / V1）",
-                desc = "左：现用弹窗玻璃（深色内收高光 / 浅色 kyant 整圈高光）。右：新配方。卡内为半宽静态面板预览；下方按钮可分别打开全屏真实弹窗对比。"
+                desc = "左：现用弹窗玻璃（原版高光）。右：同款贴边高光方向顺时针旋转 45°（上下亮、左右暗）。卡内为半宽静态面板预览；下方按钮可分别打开全屏真实弹窗对比。"
             )
             LabWallCard {
                 Column(
@@ -461,7 +375,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 三、底栏 ----------
             LabSectionHeader(
                 title = "三、底栏",
-                desc = "同参数复刻件：左保留现用修饰符，右只换新配方。玻璃条本体、选中药丸、未选中药丸一起看。"
+                desc = "同参数复刻件：左保留现用修饰符，右只把高光方向顺时针旋转 45°。玻璃条本体、选中药丸、未选中药丸一起看。"
             )
             LabWallCard {
                 Row(
@@ -564,7 +478,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 五、输入框 ----------
             LabSectionHeader(
                 title = "五、输入框",
-                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：同参数复刻件加统一新配方（深色现用实底无高光，优化版也补上同一套高光与左右黑影）。"
+                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：同参数复刻件把原版高光顺时针旋转 45°（深色实底也补上同款贴边高光，上下亮、左右暗）。"
             )
             LabWallCard {
                 Column(
@@ -844,9 +758,9 @@ private fun LabColorWall(modifier: Modifier = Modifier) {
 }
 
 /**
- * 通用玻璃复刻件：与业务组件同参数的 drawBackdrop 玻璃底 + 可切换的边框修饰符。
- * - optimized = false：原版修饰符（深色 fitGlassEdgeHighlight / 浅色 kyant Highlight.Default）；
- * - optimized = true：禁用 kyant 高光，只画 [labUnifiedHighlight]（上下内收高光 + 左右窄黑影）。
+ * 通用玻璃复刻件：与业务组件同参数的 drawBackdrop 玻璃底 + 可切换的高光方向。
+ * - optimized = false：原版高光（浅色 kyant Highlight.Default；深色按各业务组件现用修饰符 fitGlassEdgeHighlight 或 Highlight.Default）；
+ * - optimized = true：其他一律不动，只把 kyant 贴边高光换成顺时针旋转 45° 后的方向（[HighlightLabRecipe.toHighlight]）。
  */
 @Composable
 private fun LabGlassReplica(
@@ -887,7 +801,7 @@ private fun LabGlassReplica(
             },
             highlight = {
                 when {
-                    optimized -> null
+                    optimized -> recipe.toHighlight()
                     dark -> if (oldKyantDarkHighlight) Highlight.Default.copy(alpha = 0.45f) else null
                     else -> Highlight.Default
                 }
@@ -918,7 +832,7 @@ private fun LabGlassReplica(
             .then(glass)
             .then(
                 when {
-                    optimized -> Modifier.labUnifiedHighlight(shape, recipe)
+                    optimized -> Modifier
                     dark && oldEdgeAlpha != null -> Modifier.fitGlassEdgeHighlight(shape, alpha = oldEdgeAlpha)
                     else -> Modifier
                 }
@@ -1272,7 +1186,31 @@ private fun LabMorePanelReplica(
 }
 
 /**
- * 搜索框胶囊复刻件：深色现用实底 #333337（无高光），优化版补上统一高光 + 左右窄黑影；
+ * 深色实底控件的贴边高光：不采样背景（effects 为空，表面直接画实底色），
+ * 只在优化版挂上顺时针旋转后的 kyant 贴边高光；原版保持纯实底无高光。
+ */
+@Composable
+private fun Modifier.labSolidHighlightSurface(
+    shape: Shape,
+    fill: Color,
+    recipe: HighlightLabRecipe,
+    highlightEnabled: Boolean
+): Modifier {
+    val backdrop = LocalSurfaceBackdrop.current
+    if (!highlightEnabled || backdrop == null) return this.background(fill, shape)
+    return this.drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = {},
+        highlight = { recipe.toHighlight() },
+        shadow = null,
+        innerShadow = null,
+        onDrawSurface = { drawRect(fill) }
+    )
+}
+
+/**
+ * 搜索框胶囊复刻件：深色现用实底 #333337（无高光），优化版补上同款贴边高光；
  * 浅色玻璃配方同 GlassSearchField（模糊 4dp + 折射 16·26dp + 白 50%）。
  */
 @Composable
@@ -1289,7 +1227,7 @@ private fun LabSearchReplica(
                 .height(44.dp)
                 .fillMaxWidth()
                 .background(FitDarkPalette.Field, shape)
-                .then(if (optimized) Modifier.labUnifiedHighlight(shape, recipe) else Modifier)
+                .labSolidHighlightSurface(shape, FitDarkPalette.Field, recipe, highlightEnabled = optimized)
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -1361,7 +1299,7 @@ private fun LabInputReplica(
                 .fillMaxWidth()
                 .heightIn(min = 50.dp)
                 .background(FitDarkPalette.Field, shape)
-                .then(Modifier.labUnifiedHighlight(shape, recipe))
+                .labSolidHighlightSurface(shape, FitDarkPalette.Field, recipe, highlightEnabled = optimized)
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -1427,7 +1365,7 @@ private fun LabHighlightDialogOverlay(
                                 depthEffect = true
                             )
                         },
-                        highlight = { null },
+                        highlight = { recipe.toHighlight() },
                         shadow = {
                             Shadow(
                                 radius = 20.dp,
@@ -1450,7 +1388,6 @@ private fun LabHighlightDialogOverlay(
                         }
                     )
                 )
-                .then(Modifier.labUnifiedHighlight(shape, recipe))
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
