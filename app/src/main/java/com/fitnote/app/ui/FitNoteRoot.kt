@@ -2374,6 +2374,16 @@ fun FitNoteRoot(
                             }
                         }
                     }
+                    composable("glass-texture-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "glass-texture-lab",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                GlassTextureLabScreen(dark = dark, onBack = back)
+                            }
+                        }
+                    }
                     composable("day/{date}") { back ->
                         ImmersivePage(dark) {
                             DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty())

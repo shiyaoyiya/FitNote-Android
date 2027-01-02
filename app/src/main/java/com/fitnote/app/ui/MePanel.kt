@@ -383,6 +383,14 @@ fun MePanelDialog(
                     containerKey = "sheet-motion-lab",
                     highlighted = highlightedKey == "sheet-motion-lab"
                 ) { onNavigate("sheet-motion-lab") }
+                MoreMenuRow(
+                    R.drawable.ic_sparkle,
+                    "玻璃质感测试",
+                    "弹窗透明度 / 下拉菜单 / 底栏",
+                    testTag = "menu-row-glass-texture-lab",
+                    containerKey = "glass-texture-lab",
+                    highlighted = highlightedKey == "glass-texture-lab"
+                ) { onNavigate("glass-texture-lab") }
             }
 
             HorizontalDivider(
