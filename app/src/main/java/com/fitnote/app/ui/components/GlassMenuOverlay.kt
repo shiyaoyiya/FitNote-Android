@@ -1266,7 +1266,8 @@ half4 main(float2 coord) {
         1.0 - (q.y - (bCenter.y - bHalf.y)) / max(1.1 * bHalf.y, 1.0),
         0.0, 1.0
     );
-    glass = glass + float3(1.0, 1.0, 1.0) * (sheen * sheenT);
+    // 与调试页一致：按 SrcOver 叠一层白色（不能让 base 再被加上去，否则浅色模式顶部会直接过曝成明显渐变）
+    glass = mix(glass, float3(1.0, 1.0, 1.0), clamp(sheen * sheenT, 0.0, 1.0));
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float da = sdRoundBox(q - aCenter, aHalf, aRadius);
     // 投影只跟随当前形态，不并入拖影：收起时拖影里还留着上一帧更大的轮廓，

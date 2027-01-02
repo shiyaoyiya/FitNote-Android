@@ -948,7 +948,7 @@ half4 main(float2 coord) {
         1.0 - (coord.y - (bCenter.y - bHalf.y)) / max(1.1 * bHalf.y, 1.0),
         0.0, 1.0
     );
-    glass = glass + float3(1.0, 1.0, 1.0) * (sheen * sheenT);
+    glass = mix(glass, float3(1.0, 1.0, 1.0), clamp(sheen * sheenT, 0.0, 1.0));
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float ds = sdLiquid(coord - shadowOffset);
     float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha;
