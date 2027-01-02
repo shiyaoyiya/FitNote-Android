@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -233,6 +234,7 @@ fun GlassV4StandaloneDialogHost(
     val visible = state.visible
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val windowSnapshot = rememberFitDialogWindowSnapshot(visible, entry.token)
 
     // 距离自适应：锚点离屏幕中心越远，飞行路径越长。近距离保持原节奏，远距离放慢并延长“吐泡脱离”阶段，
     // 否则 1000px 的位移被压进 200 多毫秒，即使 60fps 一直满帧也会因每帧位移过大而像闪现。
@@ -358,7 +360,8 @@ fun GlassV4StandaloneDialogHost(
             hostOrigin = hostOrigin,
             progress = { progress.value },
             showContent = contentActive,
-            blockContentInput = interactive && !visible
+            blockContentInput = interactive && !visible,
+            windowSnapshot = windowSnapshot
         )
         // 收起动画期间在弹窗之上铺一层透明拦截：除了原位触发按钮的洞，其它位置的点击全部吞掉，
         // 既不会点到正在缩回的弹窗内容，也不会穿透到弹窗下面的页面控件；按钮洞仍可立刻再次点开（高频重播）。
@@ -377,7 +380,8 @@ private fun V4StandaloneMorphDialogLayer(
     hostOrigin: Offset,
     progress: () -> Float,
     showContent: Boolean,
-    blockContentInput: Boolean
+    blockContentInput: Boolean,
+    windowSnapshot: ImageBitmap?
 ) {
     val density = LocalDensity.current
     val colors = MaterialTheme.colorScheme
@@ -402,21 +406,26 @@ private fun V4StandaloneMorphDialogLayer(
     val rimStrength = if (dark) 0.10f else 0.55f
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
-    val liquidShadowAlpha = if (dark) 0.40f else 0.16f
-    val shadowSpreadPx = with(density) { 18.dp.toPx() }
-    val shadowOffsetYPx = with(density) { 6.dp.toPx() }
+    val liquidShadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
+    val shadowSpreadPx = with(density) { FitNewDialogGlassLook.shadowRadiusDp.dp.toPx() }
+    val shadowOffsetYPx = with(density) { FitNewDialogGlassLook.shadowOffsetYDp.dp.toPx() }
+    val sheenStrength = if (dark) FitNewDialogGlassLook.sheenDark else FitNewDialogGlassLook.sheenLight
     val marginPx = with(density) { 16.dp.toPx() }
     val verticalMarginPx = with(density) { entry.verticalMargin.toPx() }
     val maxHeightReductionPx = with(density) { entry.maxHeightReduction.toPx() }
     val blendMaxPx = with(density) { 28.dp.toPx() }
     // 挖空真实圆形按钮时多让出一点边距，避免外沿高光贴着按钮画出一圈残影。
     val holeMarginPx = with(density) { 1.5.dp.toPx() }
-    // kyant drawPlainBackdrop 会按 blur 半径外扩绘制层，AGSL coord 原点带 (blur,blur) 偏移，需传入并在着色器扣掉
-    val glassBlurPx = with(density) { 4.dp.toPx() }
+    // 统一用新版弹窗玻璃：10dp 模糊 + 1.06 倍中心放大背景快照，动画（液滴/拖影/弹簧）保持原样。
+    val glassBlurPx = with(density) { FitNewDialogGlassLook.blurDp.dp.toPx() }
+    val snapGeom = remember(entry.token) { FloatArray(4) }
+    val snapshotBackdrop = remember(windowSnapshot, hostOrigin, entry.token) {
+        FitDialogSnapshotBackdrop(windowSnapshot, hostOrigin, snapGeom)
+    }
 
     val liquidSurface: Modifier = if (liquid && backdrop != null) {
         Modifier.drawPlainBackdrop(
-            backdrop = backdrop,
+            backdrop = snapshotBackdrop,
             shape = { RectangleShape },
             effects = {
                 vibrancy()
@@ -451,6 +460,7 @@ private fun V4StandaloneMorphDialogLayer(
                     setFloatUniform("trailOpacity", g[23])
                     setColorUniform("tint", tintColor)
                     setFloatUniform("tintAlpha", tintAlpha)
+                    setFloatUniform("sheen", sheenStrength)
                     setFloatUniform("rimWidth", rimWidthPx)
                     // 液滴还贴在按钮/卡片上时挖空触发物（保留实体与融合颈）；脱离之后把锚点权重降到 0，
                     // 只保留 B 面板本身，不在触发按钮/卡片位置残留玻璃模糊，也不会被触发器形状的洞咬掉一块。
@@ -685,6 +695,10 @@ private fun V4StandaloneMorphDialogLayer(
                 g[16] = 0f; g[17] = 0f; g[18] = 0f; g[19] = 0f; g[20] = 0f
                 g[21] = 0f; g[22] = 10.dp.toPx(); g[23] = 0.55f
             }
+            snapGeom[0] = left
+            snapGeom[1] = top
+            snapGeom[2] = g[5] // frame center X (box local)
+            snapGeom[3] = g[6] // frame center Y (box local)
             val glassPlaceable = subcompose("morph-dialog-glass", {
                 Box(Modifier.fillMaxSize().then(liquidSurface))
             }).first().measure(Constraints.fixed(boxW, boxH))

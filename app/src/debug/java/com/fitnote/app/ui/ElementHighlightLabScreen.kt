@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -1145,6 +1146,7 @@ private fun LabGlassReplica(
     innerAlphaLight: Float = 0.52f,
     oldKyantDarkHighlight: Boolean = false,
     oldEdgeAlpha: Float? = null,
+    sheenAlpha: Float = 0f,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -1156,11 +1158,13 @@ private fun LabGlassReplica(
             effects = {
                 vibrancy()
                 blur(blurDp.dp.toPx())
-                lens(
-                    refractionHeight = lensH.dp.toPx(),
-                    refractionAmount = lensW.dp.toPx(),
-                    depthEffect = true
-                )
+                if (lensH > 0f && lensW > 0f) {
+                    lens(
+                        refractionHeight = lensH.dp.toPx(),
+                        refractionAmount = lensW.dp.toPx(),
+                        depthEffect = true
+                    )
+                }
             },
             highlight = {
                 when {
@@ -1185,6 +1189,19 @@ private fun LabGlassReplica(
             },
             onDrawSurface = {
                 drawRect(if (dark) fillDark else fillLight)
+                if (sheenAlpha > 0f) {
+                    // 新玻璃外观：面板顶部 55% 高度的白色 sheen 渐隐。
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = sheenAlpha),
+                                Color.White.copy(alpha = 0f)
+                            ),
+                            startY = 0f,
+                            endY = size.height * 0.55f
+                        )
+                    )
+                }
             }
         )
     } else {
@@ -1306,7 +1323,7 @@ private fun LabGlassCircle(
     }
 }
 
-/** 弹窗面板静态预览复刻件（对应 V4/V3/V1 弹窗玻璃：模糊 4dp + 折射 16·26dp + 深色 80% 膜 / 浅色白 56%）。 */
+/** 弹窗面板静态预览复刻件（对应业务 V4/V3/V1 新玻璃外观：10dp 模糊 + 1.06 倍背景形变 + 深色 #26262A·80% / 浅色白 55% + 顶部 sheen）。 */
 @Composable
 private fun LabDialogPanelReplica(
     dark: Boolean,
@@ -1321,16 +1338,20 @@ private fun LabDialogPanelReplica(
         optimized = optimized,
         recipe = recipe,
         shape = RoundedCornerShape(kind.cornerDp),
-        fillDark = FitDarkPalette.DialogTint.copy(FitDarkPalette.DialogTintAlpha),
-        fillLight = Color.White.copy(alpha = 0.56f),
-        blurDp = 4f,
-        lensH = 16f,
-        lensW = 26f,
-        shadowRadiusDp = 20f,
-        shadowOffsetYDp = 6f,
-        shadowAlphaDark = 0.42f,
-        shadowAlphaLight = 0.16f,
-        oldEdgeAlpha = 0.30f,
+        fillDark = Color(0xFF26262A).copy(alpha = 0.80f),
+        fillLight = Color.White.copy(alpha = 0.55f),
+        blurDp = 10f,
+        lensH = 0f,
+        lensW = 0f,
+        shadowRadiusDp = 28f,
+        shadowOffsetYDp = 10f,
+        shadowAlphaDark = 0.58f,
+        shadowAlphaLight = 0.26f,
+        innerRadiusDp = 10f,
+        innerAlphaDark = 0.10f,
+        innerAlphaLight = 0.50f,
+        oldEdgeAlpha = 0.34f,
+        sheenAlpha = if (dark) 0.06f else 0.16f,
         modifier = modifier.fillMaxWidth().height(112.dp)
     ) {
         Column(
@@ -1432,14 +1453,16 @@ private fun LabDropdownTriggerReplica(
         recipe = recipe,
         shape = Capsule(),
         fillDark = FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha),
-        fillLight = Color.White.copy(alpha = 0.5f),
+        fillLight = Color.White.copy(alpha = 0.18f),
         blurDp = 4f,
-        lensH = 16f,
-        lensW = 26f,
-        shadowRadiusDp = 12f,
-        shadowOffsetYDp = 3f,
+        lensH = 12f,
+        lensW = 20f,
+        shadowRadiusDp = 8f,
+        shadowOffsetYDp = 2f,
         shadowAlphaDark = 0.32f,
         shadowAlphaLight = 0.12f,
+        innerAlphaDark = 0.20f,
+        innerAlphaLight = 0.50f,
         oldEdgeAlpha = 0.26f,
         modifier = modifier.fillMaxWidth().height(40.dp)
     ) {
@@ -1452,7 +1475,7 @@ private fun LabDropdownTriggerReplica(
     }
 }
 
-/** 下拉展开面板静态复刻件（对应 GlassMenuOverlay 玻璃菜单：圆角 20dp，模糊 4dp + 折射 14·26dp）。 */
+/** 下拉展开面板静态复刻件（对应业务「新下拉菜单」：250dp 宽 / 32dp 圆角 / 42dp 行高，10dp 模糊 + 深色 #2A2A2D·62% / 浅色白 58% + 顶部 sheen）。 */
 @Composable
 private fun LabDropdownPanelReplica(
     dark: Boolean,
@@ -1466,37 +1489,47 @@ private fun LabDropdownPanelReplica(
         dark = dark,
         optimized = optimized,
         recipe = recipe,
-        shape = RoundedCornerShape(20.dp),
-        fillDark = FitDarkPalette.MenuPanel.copy(FitDarkPalette.MenuPanelAlpha),
-        fillLight = Color.White.copy(alpha = 0.56f),
-        blurDp = 4f,
-        lensH = 14f,
-        lensW = 26f,
-        shadowRadiusDp = 20f,
-        shadowOffsetYDp = 6f,
-        shadowAlphaDark = 0.42f,
-        shadowAlphaLight = 0.16f,
-        oldEdgeAlpha = 0.30f,
-        modifier = modifier.fillMaxWidth().height(126.dp)
+        shape = RoundedCornerShape(32.dp),
+        fillDark = Color(0xFF2A2A2D).copy(alpha = 0.62f),
+        fillLight = Color.White.copy(alpha = 0.58f),
+        blurDp = 10f,
+        lensH = 0f,
+        lensW = 0f,
+        shadowRadiusDp = 22f,
+        shadowOffsetYDp = 8f,
+        shadowAlphaDark = 0.45f,
+        shadowAlphaLight = 0.18f,
+        innerRadiusDp = 8f,
+        innerAlphaDark = 0.08f,
+        innerAlphaLight = 0.48f,
+        oldKyantDarkHighlight = true,
+        oldEdgeAlpha = null,
+        sheenAlpha = if (dark) 0.06f else 0.16f,
+        modifier = modifier.fillMaxWidth().height(146.dp)
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.SpaceEvenly
+            Modifier.fillMaxSize().padding(vertical = 10.dp)
         ) {
             items.forEachIndexed { index, item ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (index == 0) "✓" else "",
-                        color = colors.onSurface,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.width(16.dp)
-                    )
+                Row(
+                    Modifier.fillMaxWidth().height(42.dp).padding(start = 10.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.width(33.dp), contentAlignment = Alignment.CenterStart) {
+                        if (index == 0) {
+                            Text(
+                                text = "✓",
+                                color = colors.onSurface,
+                                fontSize = 17.sp
+                            )
+                        }
+                    }
                     Text(
                         text = item,
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 17.sp,
                         color = colors.onSurface,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1823,32 +1856,37 @@ private fun LabHighlightDialogOverlay(
                     shape = { shape },
                     effects = {
                         vibrancy()
-                        blur(4.dp.toPx())
-                        lens(
-                            refractionHeight = 16.dp.toPx(),
-                            refractionAmount = 26.dp.toPx(),
-                            depthEffect = true
-                        )
+                        blur(10.dp.toPx())
                     },
                     highlight = { recipe.toHighlight() },
                     shadow = {
                         Shadow(
-                            radius = 20.dp,
-                            offset = DpOffset(0.dp, 6.dp),
-                            color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
+                            radius = 28.dp,
+                            offset = DpOffset(0.dp, 10.dp),
+                            color = Color.Black.copy(alpha = if (dark) 0.58f else 0.26f)
                         )
                     },
                     innerShadow = {
                         InnerShadow(
-                            radius = 8.dp,
+                            radius = 10.dp,
                             offset = DpOffset(0.dp, 1.dp),
-                            color = Color.White.copy(alpha = if (dark) 0.06f else 0.52f)
+                            color = Color.White.copy(alpha = if (dark) 0.10f else 0.50f)
                         )
                     },
                     onDrawSurface = {
                         drawRect(
-                            if (dark) FitDarkPalette.DialogTint.copy(FitDarkPalette.DialogTintAlpha)
-                            else Color.White.copy(alpha = 0.56f)
+                            if (dark) Color(0xFF26262A).copy(alpha = 0.80f)
+                            else Color.White.copy(alpha = 0.55f)
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (dark) 0.06f else 0.16f),
+                                    Color.White.copy(alpha = 0f)
+                                ),
+                                startY = 0f,
+                                endY = size.height * 0.55f
+                            )
                         )
                     }
                 )

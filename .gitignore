@@ -26,6 +26,7 @@ backend/server/src/main/resources/application*.yml
 # 本地构建/发布产物、性能抓取、备份与演示 APK，不入库
 app/release/
 backup/
+.backup/
 perf/
 docs/glass-demo/*.apk
 docs/update/update.json

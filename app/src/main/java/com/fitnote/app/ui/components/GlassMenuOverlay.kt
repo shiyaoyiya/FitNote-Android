@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -131,6 +132,9 @@ data class GlassMenuItem(
 
 @Stable
 class GlassMenuOverlayState {
+    /** 新版 mochi 同款下拉菜单引擎（覆盖旧的手写菜单宿主）。 */
+    internal val mochi = FitMochiMenuState()
+
     internal class Entry(val token: Any) {
         var anchorWindow by mutableStateOf(Rect.Zero)
         /** 触发胶囊范围的容差（px）：落在胶囊范围（含容差）内的手指位置不参与高亮选择。 */
@@ -266,131 +270,11 @@ val LocalGlassMenuOverlay = compositionLocalOf<GlassMenuOverlayState?> { null }
  */
 @Composable
 fun GlassMenuOverlayHost(state: GlassMenuOverlayState, modifier: Modifier = Modifier) {
-    val entry = state.entry ?: return
-    val motion = LocalMotionEnabled.current
-    val visible = state.visible
-    val backdrop = LocalGlassBackdrop.current
-    val visual = LocalVisualEffects.current
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val density = LocalDensity.current
-    val useGlass = backdrop != null && !visual.useOpaqueFallback
-
-    // 开合弹簧照 Mochi 分离式菜单：展开 0.754 / 156.25（400 按 1.6×1.6 放慢），
-    // 收起 0.8 / 165（收得慢一点、软一点，像水滴被吸回）。
-    val openSpec = remember {
-        spring(dampingRatio = 0.754f, stiffness = 156.25f, visibilityThreshold = 0.0005f)
-    }
-    val closeSpec = remember {
-        spring(dampingRatio = 0.8f, stiffness = 165f, visibilityThreshold = 0.0005f)
-    }
-
-    val progress = remember(entry.token) { Animatable(0f) }
-    LaunchedEffect(visible, motion, entry.token) {
-        if (!motion) {
-            progress.snapTo(if (visible) 1f else 0f)
-            if (!visible) state.clear(entry.token)
-        } else if (visible) {
-            progress.animateTo(1f, openSpec)
-        } else {
-            progress.animateTo(0f, closeSpec)
-            state.clear(entry.token)
-        }
-    }
-
-    // 只有真正展开态才拦截返回键：收起动画播放期间（visible=false）返回键要正常给页面用。
-    BackHandler(enabled = visible) { state.dismissFromHost() }
-
-    // 宿主在窗口里的原点（把触发按钮的窗口坐标换算到宿主本地坐标）。
-    var hostOrigin by remember { mutableStateOf(Offset.Zero) }
-    val posRef = remember(entry.token) { arrayOfNulls<Offset>(1) }
-    val marginPx = with(density) { 12.dp.toPx() }
-    val gapPx = with(density) { 12.dp.toPx() }
-    val corner = 20.dp
-    val maxMenuHeight = with(density) { 292.dp.toPx() }
-
-    Box(
-        modifier
-            .fillMaxSize()
-            .onGloballyPositioned { hostOrigin = it.positionInWindow() }
-    ) {
-        // 点菜单外面收起（透明，不加暗幕，Mochi 菜单同款）。
-        // 两个关键点：
-        // 1) 只在展开态铺遮罩——收起动画期间页面要能立刻继续点/滚，不能把点击吞掉；
-        // 2) 遮罩在触发胶囊的位置留一个洞——点触发胶囊本身仍然直达页面里的触发器，
-        //    这样「展开时再点胶囊 → 收起」「收起途中再点 → 立刻重新展开」都能像原版一样频繁开关。
-        if (visible) {
-            val holeSlop = with(density) { 2.dp.toPx() }
-            OutsideTapScrim(
-                anchorLocal = Rect(
-                    entry.anchorWindow.left - hostOrigin.x - holeSlop,
-                    entry.anchorWindow.top - hostOrigin.y - holeSlop,
-                    entry.anchorWindow.right - hostOrigin.x + holeSlop,
-                    entry.anchorWindow.bottom - hostOrigin.y + holeSlop
-                ),
-                onClick = { state.dismissFromHost() }
-            )
-        }
-
-        SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
-            val viewportW = constraints.maxWidth.toFloat()
-            val viewportH = constraints.maxHeight.toFloat()
-            val anchorLocal = Rect(
-                entry.anchorWindow.left - hostOrigin.x,
-                entry.anchorWindow.top - hostOrigin.y,
-                entry.anchorWindow.right - hostOrigin.x,
-                entry.anchorWindow.bottom - hostOrigin.y
-            )
-            val panelW = maxOf(anchorLocal.width, entry.widthPx)
-                .coerceAtMost(viewportW - marginPx * 2f)
-                .coerceAtLeast(60.dp.toPx())
-            val maxH = min(
-                if (entry.maxHeightPx > 0f) entry.maxHeightPx else maxMenuHeight,
-                viewportH - marginPx * 2f
-            ).coerceAtLeast(72.dp.toPx())
-
-            val placeable = subcompose("glass-menu", {
-                GlassMenuPanel(
-                    entry = entry,
-                    anchorLocal = anchorLocal,
-                    panelPosRef = posRef,
-                    progress = { progress.value },
-                    interactive = visible,
-                    useGlass = useGlass,
-                    backdrop = backdrop,
-                    dark = dark,
-                    maxHeight = with(density) { maxH.toDp() },
-                    corner = corner,
-                    viewportW = viewportW,
-                    viewportH = viewportH,
-                    marginPx = marginPx,
-                    gapPx = gapPx,
-                    onDismiss = { state.dismissFromHost() }
-                )
-            }).first().measure(
-                Constraints(
-                    minWidth = panelW.toInt().coerceAtLeast(1),
-                    maxWidth = panelW.toInt().coerceAtLeast(1),
-                    minHeight = 0,
-                    maxHeight = maxH.toInt().coerceAtLeast(1)
-                )
-            )
-
-            val pos = menuPanelPosition(
-                anchorLocal = anchorLocal,
-                panelW = panelW,
-                panelH = placeable.height.toFloat(),
-                viewportW = viewportW,
-                viewportH = viewportH,
-                marginPx = marginPx,
-                gapPx = gapPx
-            )
-            posRef[0] = pos
-
-            layout(constraints.maxWidth, constraints.maxHeight) {
-                placeable.place(pos.x.roundToInt(), pos.y.roundToInt())
-            }
-        }
-    }
+    FitMochiMenuOverlayHost(
+        host = state.mochi,
+        backdrop = LocalGlassBackdrop.current,
+        modifier = modifier
+    )
 }
 
 /**
@@ -647,6 +531,7 @@ private fun GlassMenuPanel(
                     setFloatUniform("anchorWeight", 1f)
                     setColorUniform("tint", tintColor)
                     setFloatUniform("tintAlpha", tintAlpha)
+                    setFloatUniform("sheen", 0f)
                     setFloatUniform("rimWidth", rimWidthPx)
                     setFloatUniform("holeMargin", holeMarginPx)
                     setFloatUniform("rimStrength", rimStrength)
@@ -1053,179 +938,31 @@ fun GlassMenuDropdown(
         )
         return
     }
-
-    val colors = MaterialTheme.colorScheme
-    val density = LocalDensity.current
-    val labelTextStyle = textStyle ?: MaterialTheme.typography.bodySmall
-    val haptics = rememberFitHaptics()
-    var expanded by remember { mutableStateOf(false) }
-    var pressed by remember { mutableStateOf(false) }
-    var triggerWidthPx by remember { mutableIntStateOf(0) }
-    var anchorWindow by remember { mutableStateOf(Rect.Zero) }
     val token = remember { Any() }
-    val arrowRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = Motion.spec(Motion.Control),
-        label = "glassDropdownArrow"
-    )
-    // 展开态渐变染主色（收起时不再瞬间跳色，和面板融回的过程衔接）。
-    val activeFraction by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = Motion.spec(Motion.Control, 0.001f),
-        label = "glassDropdownActive"
-    )
-    // 按下瞬间放大、松手立刻弹簧回弹（对齐 Mochi 原版按钮手感：只在按压期间鼓起，松手即缩回，
-    // 展开菜单后胶囊回到常态尺寸，不再一直保持放大）。
-    val pressProgress by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = Motion.spec(if (pressed) Motion.PressDown else Motion.PressRelease, 0.001f),
-        label = "glassDropdownPress"
-    )
-    val pillScale = 1f + 0.06f * pressProgress
-    // 半透明玻璃底：降低白/黑蒙版透明度，让背景色透出来（和 LiquidGlassButton 的玻璃胶囊同口径）。
-    val dark = colors.background.luminance() < 0.5f
-    val glassBase = if (dark) FitDarkPalette.ButtonSurface.copy(alpha = FitDarkPalette.ButtonSurfaceAlpha) else Color.White.copy(alpha = 0.18f)
-    val glassSurface = if (activeFraction > 0.001f) {
-        compositeOver(colors.primary.copy(alpha = 0.22f * activeFraction), glassBase)
-    } else {
-        glassBase
-    }
-    val shape = RoundedCornerShape(percent = 50)
-    val minMenuWidthPx = with(density) { minMenuWidth.toPx() }
-    val maxMenuHeightPx = with(density) { maxMenuHeight.toPx() }
-    val menuWidthPx = maxOf(triggerWidthPx.toFloat(), minMenuWidthPx)
-
-    val latestItems by rememberUpdatedState(items)
-    val latestOnItemClick by rememberUpdatedState(onItemClick)
-    val latestFooter by rememberUpdatedState(footer)
-    val latestMenuTestTag by rememberUpdatedState(menuTestTag)
-
-    // 展开时每次重组都把最新的项 / 回调同步给宿主（选项异步加载、选中态变化也能即时刷新）。
-    if (expanded) {
-        SideEffect {
-            host.show(
-                token = token,
-                anchorWindow = anchorWindow,
-                widthPx = menuWidthPx,
-                maxHeightPx = maxMenuHeightPx,
-                menuTestTag = latestMenuTestTag,
-                items = latestItems,
-                onItemClick = { i -> latestOnItemClick(i) },
-                onDismissRequest = { expanded = false },
-                footer = latestFooter,
-                // 胶囊边缘的按压缩放会让本地坐标略有偏差，留几 dp 容差，避免边缘处误判出胶囊。
-                anchorSlopPx = with(density) { 8.dp.toPx() }
-            )
+    val colors = MaterialTheme.colorScheme
+    val combinedLabel = buildString {
+        if (label.isNotEmpty()) append(label)
+        if (selectedLabel.isNotEmpty()) {
+            if (label.isNotEmpty() && label.last() != '：' && label.last() != ':') append(' ')
+            append(selectedLabel)
         }
     }
-    LaunchedEffect(expanded, host) {
-        if (!expanded) host.hide(token)
-    }
-    DisposableEffect(token, host) {
-        onDispose { host.hide(token) }
-    }
-
-    Box(
-        modifier
-            .onGloballyPositioned {
-                triggerWidthPx = it.size.width
-                anchorWindow = it.boundsInWindow()
-            }
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(triggerHeight)
-                .graphicsLayer {
-                    scaleX = pillScale
-                    scaleY = pillScale
-                }
-                .fitLiquidGlassSurface(
-                    shape = shape,
-                    blurRadius = 4.dp,
-                    refractionHeight = 12.dp,
-                    refractionAmount = 20.dp,
-                    depthEffect = true,
-                    // 半透明玻璃胶囊；展开时在玻璃底上再叠一层主色，提示菜单已打开。
-                    surfaceColor = glassSurface,
-                    innerLight = 0.20f,
-                    shadowRadius = 8.dp,
-                    shadowOffsetY = 2.dp
-                )
-                .clip(shape)
-                .semantics {
-                    onClick(label = "展开菜单") {
-                        expanded = !expanded
-                        true
-                    }
-                }
-                .pointerInput(host, token) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        pressed = true
-                        try {
-                            if (expanded) {
-                                // 菜单已开：再按一次触发胶囊 → 收起。
-                                expanded = false
-                                down.consume()
-                                while (true) {
-                                    val e = awaitPointerEvent()
-                                    e.changes.forEach { it.consume() }
-                                    if (e.changes.all { !it.pressed }) break
-                                }
-                                return@awaitEachGesture
-                            }
-                            // 按下即展开（Mochi 手感）；不松手可以直接滑到选项上松手选中。
-                            expanded = true
-                            val anchor = anchorWindow
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.changedToUpIgnoreConsumed() || !change.pressed) {
-                                    val picked = host.releaseFinger()
-                                    if (picked >= 0) haptics.confirm()
-                                    change.consume()
-                                    break
-                                } else {
-                                    // 滑过每一个可选项都像原版一样给一下短促刻度震动（停在新项上也会震）。
-                                    if (host.updateFinger(anchor.topLeft + change.position)) haptics.tick()
-                                    change.consume()
-                                }
-                            }
-                        } finally {
-                            pressed = false
-                        }
-                    }
-                }
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (label.isNotEmpty()) {
-                Text(
-                    label,
-                    style = labelTextStyle,
-                    color = androidx.compose.ui.graphics.lerp(colors.onSurfaceVariant, colors.primary, activeFraction),
-                    maxLines = 1
-                )
-            }
-            Text(
-                selectedLabel,
-                modifier = Modifier.weight(1f),
-                style = labelTextStyle,
-                fontWeight = FontWeight.SemiBold,
-                color = androidx.compose.ui.graphics.lerp(colors.onSurface, colors.primary, activeFraction),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "▾",
-                style = labelTextStyle,
-                color = androidx.compose.ui.graphics.lerp(colors.onSurfaceVariant, colors.primary, activeFraction),
-                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
-            )
-        }
-    }
+    val resolvedStyle = textStyle ?: TextStyle(
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Medium
+    )
+    FitMochiMenuTrigger(
+        host = host.mochi,
+        token = token,
+        labelText = combinedLabel,
+        items = items,
+        onItemSelect = onItemClick,
+        modifier = modifier,
+        triggerHeight = triggerHeight,
+        textStyle = resolvedStyle,
+        menuTestTag = menuTestTag
+    )
 }
 
 /** 没有 [GlassMenuOverlayHost] 时的兜底：Popup + 实底面板（旧版 GlassDropdown 的行为）。 */
@@ -1436,6 +1173,7 @@ uniform float bRadius;
 uniform float fuse;
 layout(color) uniform half4 tint;
 uniform float tintAlpha;
+uniform float sheen;
 uniform float rimWidth;
 uniform float holeMargin;
 uniform float anchorWeight;
@@ -1523,6 +1261,12 @@ half4 main(float2 coord) {
     float3 src = float3(c.r, c.g, c.b);
     float3 tintRgb = float3(tint.r, tint.g, tint.b);
     float3 glass = mix(src, tintRgb, tintAlpha);
+    // 顶部内收 sheen（和「新弹窗玻璃」一致：从面板顶边向下 55% 高度渐隐的白色柔光）
+    float sheenT = clamp(
+        1.0 - (q.y - (bCenter.y - bHalf.y)) / max(1.1 * bHalf.y, 1.0),
+        0.0, 1.0
+    );
+    glass = glass + float3(1.0, 1.0, 1.0) * (sheen * sheenT);
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float da = sdRoundBox(q - aCenter, aHalf, aRadius);
     // 投影只跟随当前形态，不并入拖影：收起时拖影里还留着上一帧更大的轮廓，

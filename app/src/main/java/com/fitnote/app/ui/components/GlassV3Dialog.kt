@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
@@ -293,6 +294,7 @@ fun GlassV3DialogHost(state: GlassV3DialogHostState, modifier: Modifier = Modifi
     val visible = state.visible
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val windowSnapshot = rememberFitDialogWindowSnapshot(visible, entry.token)
 
     val progress = remember(entry.token) { Animatable(0f) }
     val wallClockMotion = LocalGlassDialogWallClockMotion.current
@@ -378,7 +380,8 @@ fun GlassV3DialogHost(state: GlassV3DialogHostState, modifier: Modifier = Modifi
             progress = { progress.value },
             closing = !visible,
             showContent = contentActive,
-            blockContentInput = !visible
+            blockContentInput = !visible,
+            windowSnapshot = windowSnapshot
         )
         // 收起期间在弹窗之上铺透明拦截：原触发控件洞仍可重复点击，其余位置不穿透误触。
         if (!visible) {
@@ -406,6 +409,7 @@ private fun V3DialogLayer(
     closing: Boolean,
     showContent: Boolean,
     blockContentInput: Boolean,
+    windowSnapshot: ImageBitmap?
 ) {
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
@@ -424,14 +428,19 @@ private fun V3DialogLayer(
     val rimStrength = if (dark) 0.10f else 0.55f
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
-    val liquidShadowAlpha = if (dark) 0.40f else 0.16f
-    val shadowSpreadPx = with(density) { 18.dp.toPx() }
-    val shadowOffsetYPx = with(density) { 6.dp.toPx() }
+    val liquidShadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
+    val shadowSpreadPx = with(density) { FitNewDialogGlassLook.shadowRadiusDp.dp.toPx() }
+    val shadowOffsetYPx = with(density) { FitNewDialogGlassLook.shadowOffsetYDp.dp.toPx() }
+    val sheenStrength = if (dark) FitNewDialogGlassLook.sheenDark else FitNewDialogGlassLook.sheenLight
     val marginPx = with(density) { 16.dp.toPx() }
     val minPanelPx = with(density) { 120.dp.toPx() }
     val verticalMarginPx = with(density) { entry.verticalMargin.toPx() }
     val maxHeightReductionPx = with(density) { entry.maxHeightReduction.toPx() }
-    val glassBlurPx = with(density) { 4.dp.toPx() }
+    val glassBlurPx = with(density) { FitNewDialogGlassLook.blurDp.dp.toPx() }
+    val snapGeom = remember(entry.token) { FloatArray(4) }
+    val snapshotBackdrop = remember(windowSnapshot, hostOrigin, entry.token) {
+        FitDialogSnapshotBackdrop(windowSnapshot, hostOrigin, snapGeom)
+    }
 
     val frameRef = remember(entry.token) { FloatArray(16) }
     val cachedPanelH = remember(entry.token) { floatArrayOf(0f) }
@@ -440,7 +449,7 @@ private fun V3DialogLayer(
 
     val liquidSurface: Modifier = if (liquid && backdrop != null) {
         Modifier.drawPlainBackdrop(
-            backdrop = backdrop,
+            backdrop = snapshotBackdrop,
             shape = { RectangleShape },
             effects = {
                 vibrancy()
@@ -461,6 +470,7 @@ private fun V3DialogLayer(
                     setFloatUniform("unionK", g[8])
                     setColorUniform("tint", tintColor)
                     setFloatUniform("tintAlpha", tintAlpha)
+                    setFloatUniform("sheen", sheenStrength)
                     setFloatUniform("rimWidth", rimWidthPx)
                     setFloatUniform("rimStrength", rimStrength)
                     // 投影随收/展进度一起减弱、收窄：V3 展开时会缩成 0.41×按钮大小的水滴再飞回按钮，
@@ -649,6 +659,10 @@ private fun V3DialogLayer(
             g[6] = frame.dropletCenter.y - top
             g[7] = frame.dropletDiameter / 2f
             g[8] = frame.blendPx
+            snapGeom[0] = left
+            snapGeom[1] = top
+            snapGeom[2] = g[0]
+            snapGeom[3] = g[1]
 
             val glassPlaceable = subcompose("v3-dialog-glass") {
                 Box(Modifier.fillMaxSize().then(liquidSurface))
@@ -889,6 +903,7 @@ uniform float dRadius;
 uniform float unionK;
 layout(color) uniform half4 tint;
 uniform float tintAlpha;
+uniform float sheen;
 uniform float rimWidth;
 uniform float rimStrength;
 uniform float shadowAlpha;
@@ -929,6 +944,11 @@ half4 main(float2 coord) {
     float3 src = float3(c.r, c.g, c.b);
     float3 tintRgb = float3(tint.r, tint.g, tint.b);
     float3 glass = mix(src, tintRgb, tintAlpha);
+    float sheenT = clamp(
+        1.0 - (coord.y - (bCenter.y - bHalf.y)) / max(1.1 * bHalf.y, 1.0),
+        0.0, 1.0
+    );
+    glass = glass + float3(1.0, 1.0, 1.0) * (sheen * sheenT);
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float ds = sdLiquid(coord - shadowOffset);
     float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha;
