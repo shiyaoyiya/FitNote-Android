@@ -370,8 +370,8 @@ internal fun FitMochiMenuTrigger(
                     val s = 1f + 0.04f * press
                     scaleX = s
                     scaleY = s
-                    // 托盘接管期间真按钮隐藏（浮层里画的是同一个位置的克隆）
-                    alpha = if (host.entry != null) 0f else 1f
+                    // 托盘接管期间只隐藏被展开的那一个按钮（同页多个下拉并排时，其它按钮保持可见）
+                    alpha = if (host.entry?.token === token) 0f else 1f
                 }
                 .fitLiquidGlassSurface(
                     shape = RoundedCornerShape(percent = 50),
