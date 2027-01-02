@@ -1136,6 +1136,10 @@ private fun LabGlassReplica(
     shadowOffsetYDp: Float = 6f,
     shadowAlphaDark: Float = 0.42f,
     shadowAlphaLight: Float = 0.16f,
+    optimizedShadowRadiusDp: Float = shadowRadiusDp,
+    optimizedShadowOffsetYDp: Float = shadowOffsetYDp,
+    optimizedShadowAlphaDark: Float = shadowAlphaDark,
+    optimizedShadowAlphaLight: Float = shadowAlphaLight,
     innerRadiusDp: Float = 8f,
     innerAlphaDark: Float = 0.06f,
     innerAlphaLight: Float = 0.52f,
@@ -1146,6 +1150,23 @@ private fun LabGlassReplica(
     content: @Composable BoxScope.() -> Unit
 ) {
     val backdrop = LocalSurfaceBackdrop.current
+    val dropShadowRadiusDp = if (optimized) optimizedShadowRadiusDp else shadowRadiusDp
+    val dropShadowOffsetYDp = if (optimized) optimizedShadowOffsetYDp else shadowOffsetYDp
+    val dropShadowAlphaDark = if (optimized) optimizedShadowAlphaDark else shadowAlphaDark
+    val dropShadowAlphaLight = if (optimized) optimizedShadowAlphaLight else shadowAlphaLight
+    val dropShadow: (() -> Shadow?)? = if (
+        dropShadowRadiusDp <= 0f || (dropShadowAlphaDark <= 0f && dropShadowAlphaLight <= 0f)
+    ) {
+        null
+    } else {
+        {
+            Shadow(
+                radius = dropShadowRadiusDp.dp,
+                offset = DpOffset(0.dp, dropShadowOffsetYDp.dp),
+                color = Color.Black.copy(alpha = if (dark) dropShadowAlphaDark else dropShadowAlphaLight)
+            )
+        }
+    }
     val glass: Modifier = if (backdrop != null) {
         Modifier.drawBackdrop(
             backdrop = backdrop,
@@ -1168,13 +1189,7 @@ private fun LabGlassReplica(
                     else -> Highlight.Default
                 }
             },
-            shadow = {
-                Shadow(
-                    radius = shadowRadiusDp.dp,
-                    offset = DpOffset(0.dp, shadowOffsetYDp.dp),
-                    color = Color.Black.copy(alpha = if (dark) shadowAlphaDark else shadowAlphaLight)
-                )
-            },
+            shadow = dropShadow,
             innerShadow = {
                 InnerShadow(
                     radius = innerRadiusDp.dp,
@@ -1266,10 +1281,10 @@ private fun LabGlassPill(
         blurDp = 2f,
         lensH = 12f,
         lensW = 24f,
-        shadowRadiusDp = 12f,
-        shadowOffsetYDp = 3f,
-        shadowAlphaDark = 0.32f,
-        shadowAlphaLight = 0.12f,
+        shadowRadiusDp = 0f,
+        shadowOffsetYDp = 0f,
+        shadowAlphaDark = 0f,
+        shadowAlphaLight = 0f,
         innerRadiusDp = 6f,
         innerAlphaDark = 0.06f,
         innerAlphaLight = 0.5f,
@@ -1299,10 +1314,10 @@ private fun LabGlassCircle(
         blurDp = 2f,
         lensH = 12f,
         lensW = 24f,
-        shadowRadiusDp = 12f,
-        shadowOffsetYDp = 3f,
-        shadowAlphaDark = 0.32f,
-        shadowAlphaLight = 0.12f,
+        shadowRadiusDp = 0f,
+        shadowOffsetYDp = 0f,
+        shadowAlphaDark = 0f,
+        shadowAlphaLight = 0f,
         innerRadiusDp = 6f,
         innerAlphaDark = 0.06f,
         innerAlphaLight = 0.5f,
@@ -1342,6 +1357,10 @@ private fun LabDialogPanelReplica(
         shadowOffsetYDp = 10f,
         shadowAlphaDark = 0.58f,
         shadowAlphaLight = 0.26f,
+        optimizedShadowRadiusDp = 9f,
+        optimizedShadowOffsetYDp = 3f,
+        optimizedShadowAlphaDark = 0.22f,
+        optimizedShadowAlphaLight = 0.08f,
         innerRadiusDp = 10f,
         innerAlphaDark = 0.10f,
         innerAlphaLight = 0.50f,
@@ -1456,6 +1475,10 @@ private fun LabDropdownTriggerReplica(
         shadowOffsetYDp = 2f,
         shadowAlphaDark = 0.32f,
         shadowAlphaLight = 0.12f,
+        optimizedShadowRadiusDp = 0f,
+        optimizedShadowOffsetYDp = 0f,
+        optimizedShadowAlphaDark = 0f,
+        optimizedShadowAlphaLight = 0f,
         innerAlphaDark = 0.20f,
         innerAlphaLight = 0.50f,
         oldEdgeAlpha = 0.26f,
@@ -1494,6 +1517,10 @@ private fun LabDropdownPanelReplica(
         shadowOffsetYDp = 8f,
         shadowAlphaDark = 0.45f,
         shadowAlphaLight = 0.18f,
+        optimizedShadowRadiusDp = 9f,
+        optimizedShadowOffsetYDp = 3f,
+        optimizedShadowAlphaDark = 0.18f,
+        optimizedShadowAlphaLight = 0.06f,
         innerRadiusDp = 8f,
         innerAlphaDark = 0.08f,
         innerAlphaLight = 0.48f,
@@ -1556,6 +1583,10 @@ private fun LabMorePanelReplica(
         shadowOffsetYDp = 8f,
         shadowAlphaDark = 0.45f,
         shadowAlphaLight = 0.18f,
+        optimizedShadowRadiusDp = 9f,
+        optimizedShadowOffsetYDp = 3f,
+        optimizedShadowAlphaDark = 0.18f,
+        optimizedShadowAlphaLight = 0.06f,
         innerAlphaDark = 0.08f,
         innerAlphaLight = 0.48f,
         oldKyantDarkHighlight = true,
@@ -1644,10 +1675,10 @@ private fun LabSearchReplica(
             blurDp = 4f,
             lensH = 16f,
             lensW = 26f,
-            shadowRadiusDp = 10f,
-            shadowOffsetYDp = 2f,
-            shadowAlphaDark = 0.32f,
-            shadowAlphaLight = 0.12f,
+            shadowRadiusDp = 0f,
+            shadowOffsetYDp = 0f,
+            shadowAlphaDark = 0f,
+            shadowAlphaLight = 0f,
             oldEdgeAlpha = null,
             modifier = modifier.height(44.dp).fillMaxWidth()
         ) {
@@ -1711,8 +1742,8 @@ private fun LabInputReplica(
             blurDp = 3f,
             lensH = 14f,
             lensW = 22f,
-            shadowRadiusDp = 10f,
-            shadowOffsetYDp = 2f,
+            shadowRadiusDp = 0f,
+            shadowOffsetYDp = 0f,
             shadowAlphaLight = 0f,
             oldEdgeAlpha = null,
             modifier = modifier.fillMaxWidth().heightIn(min = 50.dp)
@@ -1856,9 +1887,9 @@ private fun LabHighlightDialogOverlay(
                     highlight = { recipe.toHighlight() },
                     shadow = {
                         Shadow(
-                            radius = 28.dp,
-                            offset = DpOffset(0.dp, 10.dp),
-                            color = Color.Black.copy(alpha = if (dark) 0.58f else 0.26f)
+                            radius = 9.dp,
+                            offset = DpOffset(0.dp, 3.dp),
+                            color = Color.Black.copy(alpha = if (dark) 0.22f else 0.08f)
                         )
                     },
                     innerShadow = {
