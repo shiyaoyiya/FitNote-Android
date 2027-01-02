@@ -1,5 +1,6 @@
 package com.fitnote.app.ui
 
+import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -66,6 +67,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -306,6 +308,7 @@ private enum class HighlightLabComponent(val label: String) {
     Dialog("弹窗"),
     BottomBar("底栏"),
     Dropdown("下拉菜单"),
+    MoreMenu("更多菜单"),
     Input("输入框")
 }
 
@@ -313,6 +316,44 @@ private enum class LabDialogKind(val label: String, val cornerDp: Dp) {
     V4("V4 弹窗", 28.dp),
     V3("V3 弹窗", 30.dp),
     V1("V1 形变弹窗", 28.dp)
+}
+
+private fun highlightLabRecipeKey(dark: Boolean, component: HighlightLabComponent): String =
+    "recipe_${if (dark) "dark" else "light"}_${component.name}"
+
+private fun loadHighlightLabRecipe(
+    prefs: android.content.SharedPreferences,
+    dark: Boolean,
+    component: HighlightLabComponent
+): HighlightLabRecipe? {
+    val raw = prefs.getString(highlightLabRecipeKey(dark, component), null) ?: return null
+    val parts = raw.split(',')
+    if (parts.size != 6) return null
+    val values = parts.mapNotNull { it.trim().toFloatOrNull() }
+    if (values.size != 6) return null
+    return HighlightLabRecipe(
+        angleDeg = values[0],
+        alpha = values[1],
+        widthDp = values[2],
+        blurDp = values[3],
+        sideShadowAlpha = values[4],
+        sideShadowWidthDp = values[5]
+    )
+}
+
+private fun saveHighlightLabRecipe(
+    prefs: android.content.SharedPreferences,
+    dark: Boolean,
+    component: HighlightLabComponent,
+    recipe: HighlightLabRecipe
+) {
+    prefs.edit().putString(
+        highlightLabRecipeKey(dark, component),
+        listOf(
+            recipe.angleDeg, recipe.alpha, recipe.widthDp, recipe.blurDp,
+            recipe.sideShadowAlpha, recipe.sideShadowWidthDp
+        ).joinToString(",")
+    ).apply()
 }
 
 @Composable
@@ -323,21 +364,37 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
     var themeTapOrigin by remember { mutableStateOf(Offset.Zero) }
 
     // 每个组件类型 × 深浅主题各记一组调参数值，互不影响；切主题/切组件时滑块自动切到那一组。
-    val lightRecipes = remember {
+    // 所有参数写入 SharedPreferences，退出页面/杀进程后再次进入仍保留上次调好的结果。
+    val context = LocalContext.current
+    val labPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("fitnote_element_highlight_lab", Context.MODE_PRIVATE)
+    }
+    val lightRecipes = remember(labPrefs) {
         mutableStateMapOf<HighlightLabComponent, HighlightLabRecipe>().apply {
-            HighlightLabComponent.entries.forEach { put(it, HighlightLabLightDefaults) }
+            HighlightLabComponent.entries.forEach { component ->
+                put(component, loadHighlightLabRecipe(labPrefs, false, component) ?: HighlightLabLightDefaults)
+            }
         }
     }
-    val darkRecipes = remember {
+    val darkRecipes = remember(labPrefs) {
         mutableStateMapOf<HighlightLabComponent, HighlightLabRecipe>().apply {
-            HighlightLabComponent.entries.forEach { put(it, HighlightLabDarkDefaults) }
+            HighlightLabComponent.entries.forEach { component ->
+                put(component, loadHighlightLabRecipe(labPrefs, true, component) ?: HighlightLabDarkDefaults)
+            }
         }
     }
-    var selectedComponent by remember { mutableStateOf(HighlightLabComponent.Button) }
+    var selectedComponent by remember(labPrefs) {
+        val saved = labPrefs.getString("selected_component", null)
+        mutableStateOf(
+            HighlightLabComponent.entries.firstOrNull { it.name == saved } ?: HighlightLabComponent.Button
+        )
+    }
     val recipes = if (dark) darkRecipes else lightRecipes
     val recipe = recipes[selectedComponent] ?: HighlightLabLightDefaults
     val updateRecipe: ((HighlightLabRecipe) -> HighlightLabRecipe) -> Unit = { transform ->
-        recipes[selectedComponent] = transform(recipe)
+        val updated = transform(recipe)
+        recipes[selectedComponent] = updated
+        saveHighlightLabRecipe(labPrefs, dark, selectedComponent, updated)
     }
     fun recipeOf(component: HighlightLabComponent): HighlightLabRecipe =
         recipes[component] ?: HighlightLabLightDefaults
@@ -345,6 +402,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
     val dialogRecipe = recipeOf(HighlightLabComponent.Dialog)
     val bottomBarRecipe = recipeOf(HighlightLabComponent.BottomBar)
     val dropdownRecipe = recipeOf(HighlightLabComponent.Dropdown)
+    val moreMenuRecipe = recipeOf(HighlightLabComponent.MoreMenu)
     val inputRecipe = recipeOf(HighlightLabComponent.Input)
 
     val labBackdrop = rememberLayerBackdrop()
@@ -420,13 +478,17 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             .height(36.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) colors.primary else Color.Transparent)
-                            .clickable { selectedComponent = component }
+                            .clickable {
+                                selectedComponent = component
+                                labPrefs.edit().putString("selected_component", component.name).apply()
+                            }
                             .testTag("highlight-lab-component-${component.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = component.label,
                             style = MaterialTheme.typography.labelMedium,
+                            fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
                             maxLines = 1
@@ -629,6 +691,20 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                                     LabDropdownPanelReplica(dark, optimized = true, recipe = dropdownRecipe)
                                 }
                             }
+                        }
+                    }
+                }
+
+                HighlightLabComponent.MoreMenu -> {
+                    LabSectionHeader(
+                        title = "更多菜单",
+                        desc = "左：原版业务 GlassMoreMenu　右：优化版（更多菜单专属高光/阴影，滑块只调整更多菜单）。"
+                    )
+                    LabWallCard {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             LabCompareRow(
                                 caption = "更多菜单 · 圆形「⋯」按钮（左为业务 GlassMoreMenuButton，点开可看融球动效）",
                                 left = {
@@ -651,18 +727,18 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                                         iconRes = R.drawable.ic_more_vertical,
                                         dark = dark,
                                         optimized = true,
-                                        recipe = dropdownRecipe
+                                        recipe = moreMenuRecipe
                                     )
                                 }
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LabSideLabel("原版 · 更多菜单面板")
-                                    LabMorePanelReplica(dark, optimized = false, recipe = dropdownRecipe)
+                                    LabMorePanelReplica(dark, optimized = false, recipe = moreMenuRecipe)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LabSideLabel("优化版 · 更多菜单面板")
-                                    LabMorePanelReplica(dark, optimized = true, recipe = dropdownRecipe)
+                                    LabMorePanelReplica(dark, optimized = true, recipe = moreMenuRecipe)
                                 }
                             }
                         }
@@ -722,8 +798,9 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                 recipe = recipe,
                 updateRecipe = updateRecipe,
                 onReset = {
-                    recipes[selectedComponent] =
-                        if (dark) HighlightLabDarkDefaults else HighlightLabLightDefaults
+                    val defaults = if (dark) HighlightLabDarkDefaults else HighlightLabLightDefaults
+                    recipes[selectedComponent] = defaults
+                    saveHighlightLabRecipe(labPrefs, dark, selectedComponent, defaults)
                 }
             )
 
