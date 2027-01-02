@@ -409,17 +409,13 @@ private fun BubbleDialogLayer(
     val panelCornerPx = with(density) { entry.panelCornerRadius.toPx() }
     val anchorCornerPx = entry.anchorCornerRadius?.let { with(density) { it.toPx() } }
     val padPx = with(density) { 34.dp.toPx() }
-    val edgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.Dialog, dark)
-    val rimWidthPx = edgeRecipe.shaderRimWidthPx(density.density)
-    val rimStrength = edgeRecipe.alpha
-    val edgeCutoff = edgeRecipe.cutoffCos()
-    val sideShadowAlpha = edgeRecipe.sideShadowAlpha
-    val sideShadowWidthPx = with(density) { edgeRecipe.sideShadowWidthDp.dp.toPx() }
+    val rimWidthPx = with(density) { 2.2.dp.toPx() }
+    val rimStrength = if (dark) 0.10f else 0.55f
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
-    val liquidShadowAlpha = if (dark) FitGlassDialogShadow.ALPHA_DARK else FitGlassDialogShadow.ALPHA_LIGHT
-    val shadowSpreadPx = with(density) { FitGlassDialogShadow.RADIUS_DP.dp.toPx() }
-    val shadowOffsetYPx = with(density) { FitGlassDialogShadow.OFFSET_Y_DP.dp.toPx() }
+    val liquidShadowAlpha = if (dark) 0.40f else 0.16f
+    val shadowSpreadPx = with(density) { 18.dp.toPx() }
+    val shadowOffsetYPx = with(density) { 6.dp.toPx() }
     val marginPx = with(density) { 16.dp.toPx() }
     val verticalMarginPx = with(density) { entry.verticalMargin.toPx() }
     val maxHeightReductionPx = with(density) { entry.maxHeightReduction.toPx() }
@@ -448,9 +444,6 @@ private fun BubbleDialogLayer(
                     setFloatUniform("tintAlpha", tintAlpha)
                     setFloatUniform("rimWidth", rimWidthPx)
                     setFloatUniform("rimStrength", rimStrength)
-                    setFloatUniform("edgeCutoff", edgeCutoff)
-                    setFloatUniform("sideShadowAlpha", sideShadowAlpha)
-                    setFloatUniform("sideShadowWidth", sideShadowWidthPx)
                     setFloatUniform("shadowAlpha", liquidShadowAlpha)
                     setFloatUniform("shadowOffset", 0f, shadowOffsetYPx)
                     setFloatUniform("shadowSpread", shadowSpreadPx)
@@ -488,7 +481,13 @@ private fun BubbleDialogLayer(
                             } else Modifier
                         )
                         .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                        // 贴边高光由液态着色器按弹窗配方沿面板轮廓绘制（深浅统一 90° 高光 + 两侧窄阴影）
+                        .then(
+                            // 深色弹窗面板：上下极浅内收高光（弹窗里的按钮由 LocalFitGlassInsideDialog 关闭高光）
+                            when {
+                                dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
+                                else -> Modifier
+                            }
+                        )
                         .graphicsLayer {
                             val p = progress()
                             val t = p.coerceIn(0f, 1f)
@@ -653,12 +652,12 @@ private fun BubbleDialogLayer(
                             depthEffect = true
                         )
                     },
-                    highlight = { edgeRecipe.toHighlight() },
+                    highlight = { if (dark) null else Highlight.Default },
                     shadow = {
                         Shadow(
-                            radius = FitGlassDialogShadow.RADIUS_DP.dp,
-                            offset = DpOffset(0.dp, FitGlassDialogShadow.OFFSET_Y_DP.dp),
-                            color = Color.Black.copy(alpha = if (dark) FitGlassDialogShadow.ALPHA_DARK else FitGlassDialogShadow.ALPHA_LIGHT)
+                            radius = 20.dp,
+                            offset = DpOffset(0.dp, 6.dp),
+                            color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
                         )
                     },
                     innerShadow = {
@@ -675,9 +674,9 @@ private fun BubbleDialogLayer(
                 staticGlass && !visual.useOpaqueFallback -> Modifier.fitStaticGlassSurface(
                     shape = shape,
                     dark = dark,
-                    shadowRadius = FitGlassDialogShadow.RADIUS_DP.dp,
-                    shadowOffsetY = FitGlassDialogShadow.OFFSET_Y_DP.dp,
-                    shadowAlpha = if (dark) FitGlassDialogShadow.ALPHA_DARK else FitGlassDialogShadow.ALPHA_LIGHT
+                    shadowRadius = 20.dp,
+                    shadowOffsetY = 6.dp,
+                    shadowAlpha = if (dark) 0.42f else 0.16f
                 )
                 else -> Modifier.background(colors.surface, shape)
             }
@@ -688,7 +687,6 @@ private fun BubbleDialogLayer(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = bubbleSmoothstep(0.005f, 0.05f, rawP) }
-                        .fitGlassSideLineShadow(shape, edgeRecipe)
                         .then(fallback)
                 )
             }).first().measure(Constraints.fixed(glassW, glassH))
@@ -883,9 +881,6 @@ layout(color) uniform half4 tint;
 uniform float tintAlpha;
 uniform float rimWidth;
 uniform float rimStrength;
-uniform float edgeCutoff;
-uniform float sideShadowAlpha;
-uniform float sideShadowWidth;
 uniform float shadowAlpha;
 uniform float2 shadowOffset;
 uniform float shadowSpread;
@@ -913,23 +908,16 @@ half4 main(float2 coord) {
     float2 n = float2(gx, gy);
     float nl = length(n);
     if (nl > 0.0001) n = n / nl;
-    float ndl = abs(n.y);
-    float litT = clamp((ndl - edgeCutoff) / max(1.0 - edgeCutoff, 0.0001), 0.0, 1.0);
-    float lit = litT * litT * (3.0 - 2.0 * litT);
+    float lit = clamp(0.52 - 0.38 * n.y - 0.16 * n.x, 0.0, 1.0);
     half4 c = content.eval(coord);
     float3 src = float3(c.r, c.g, c.b);
     float3 tintRgb = float3(tint.r, tint.g, tint.b);
     float3 glass = mix(src, tintRgb, tintAlpha);
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float ds = sdB(coord - shadowOffset);
-    float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha * vAlpha;
+    float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha;
     float ga = mask * vAlpha;
-    float sideU = (coord.x - (bCenter.x - bHalf.x)) / max(2.0 * bHalf.x, 1.0);
-    float fadeU = clamp(min(bHalf.y * 0.30, bHalf.x * 0.44) / max(2.0 * bHalf.x, 1.0), 0.001, 0.5);
-    float sideW = clamp((1.0 - smoothstep(0.0, fadeU, sideU)) + smoothstep(1.0 - fadeU, 1.0, sideU), 0.0, 1.0);
-    float sideBand = 1.0 - smoothstep(0.0, max(sideShadowWidth, 0.001), d);
-    float sideShadow = sideW * sideBand * sideShadowAlpha * vAlpha;
-    float sa = clamp(clamp(shadow, 0.0, 1.0) + sideShadow, 0.0, 1.0) * (1.0 - ga);
+    float sa = clamp(shadow, 0.0, 1.0) * (1.0 - ga) * vAlpha;
     float outA = clamp(ga + sa, 0.0, 1.0);
     float3 outRgb = glass * ga;
     return half4(outRgb.r, outRgb.g, outRgb.b, outA);

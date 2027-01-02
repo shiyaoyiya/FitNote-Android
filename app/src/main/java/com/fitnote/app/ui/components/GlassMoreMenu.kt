@@ -219,7 +219,6 @@ fun GlassMoreMenuButton(
     val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
     val visual = LocalVisualEffects.current
     val useGlass = backdrop != null && !visual.useOpaqueFallback
-    val buttonEdgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.MoreMenu, dark)
     val buttonGlassModifier: Modifier = if (useGlass && backdrop != null) {
         val bd = backdrop
         Modifier.drawBackdrop(
@@ -230,7 +229,7 @@ fun GlassMoreMenuButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
-            highlight = { buttonEdgeRecipe.toHighlight() },
+            highlight = { if (dark) null else Highlight.Default },
             onDrawSurface = {
                 if (dark) {
                     drawRect(FitDarkPalette.ButtonSurface.copy(alpha = FitDarkPalette.ButtonSurfaceAlpha))
@@ -315,13 +314,13 @@ fun GlassMoreMenuButton(
                     scaleY = pressScale
                     alpha = if (active || expanded || capturing) 0f else 1f
                 }
-                // 更多菜单圆形按钮套用调定的 90° 贴边高光（深浅各一套配方，不再叠加旧横向渐变高光），
-                // 两侧窄线阴影贴在按钮外侧；按钮本身不加外投影。
+                // 注意不要在这之前 clip(CircleShape)：浅色走 Highlight.Default（描边高光），要先画玻璃底。
                 .then(buttonGlassModifier)
                 .then(
-                    if (buttonEdgeRecipe.sideShadowAlpha > 0.001f) {
-                        Modifier.fitGlassSideLineShadow(CircleShape, buttonEdgeRecipe)
-                    } else Modifier
+                    // 深色圆形按钮与 LiquidGlassIconButton 一致：沿圆内壁两段弧的极浅高光（alpha 0.26）。
+                    // inset=0：高光带从按钮最外缘起画，高光外面不再露出一圈玻璃底色（否则彩色背景上分层很明显）。
+                    if (dark) Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true, inset = 0.dp)
+                    else Modifier
                 )
                 .clickable(
                     interactionSource = interaction,
@@ -717,7 +716,7 @@ private fun GlassMoreMenuOverlay(
                         Modifier
                             .matchParentSize()
                             .graphicsLayer {
-                                val blurPx = FitGlassPanelShadow.RADIUS_DP.dp.toPx()
+                                val blurPx = 22.dp.toPx()
                                 compositingStrategy = CompositingStrategy.Offscreen
                                 renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                             }
@@ -726,11 +725,11 @@ private fun GlassMoreMenuOverlay(
                             expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
                         )
                         val path = glassMoreMenuLiquidPath(frame).apply {
-                            translate(Offset(-heroBounds.left, -heroBounds.top + FitGlassPanelShadow.OFFSET_Y_DP.dp.toPx()))
+                            translate(Offset(-heroBounds.left, -heroBounds.top + 8.dp.toPx()))
                         }
                         drawPath(
                             path,
-                            Color.Black.copy(alpha = if (isDark) FitGlassPanelShadow.ALPHA_DARK else FitGlassPanelShadow.ALPHA_LIGHT)
+                            Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f)
                         )
                     }
                     // 2) 毛玻璃本体：按当前融球轮廓裁切，内部是主窗口快照（模糊 10dp + 提饱和）+ 玻璃底色
@@ -788,12 +787,13 @@ private fun GlassMoreMenuOverlay(
                         val path = glassMoreMenuLiquidPath(frame).apply {
                             translate(Offset(-heroBounds.left, -heroBounds.top))
                         }
-                        val edgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.MoreMenu, isDark)
-                        drawFitGlassRecipeEdgePath(
+                        drawFitGlassEdgeHighlightPath(
                             path = path,
                             bounds = path.getBounds(),
-                            recipe = edgeRecipe,
-                            cornerRadiusPx = panelCornerPx,
+                            alpha = if (isDark) 0.30f else 0.28f,
+                            inset = 0.dp,
+                            light = !isDark,
+                            lightShadowAlpha = 0.15f,
                             eraseColor = null
                         )
                     }
@@ -813,11 +813,13 @@ private fun GlassMoreMenuOverlay(
                         max(frame.platter.right, frame.dropletCenter.x + dropR),
                         max(frame.platter.bottom, frame.dropletCenter.y + dropR)
                     )
-                    drawFitGlassRecipeEdgePath(
+                    drawFitGlassEdgeHighlightPath(
                         path = path,
                         bounds = bounds,
-                        recipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.MoreMenu, isDark),
-                        cornerRadiusPx = panelCornerPx,
+                        alpha = 0.30f,
+                        inset = 0.dp,
+                        light = !isDark,
+                        lightShadowAlpha = 0.15f,
                         eraseColor = panelColor
                     )
                 }

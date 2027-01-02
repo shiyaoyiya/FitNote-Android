@@ -383,8 +383,10 @@ internal fun FitMochiMenuTrigger(
                     surfaceColor = if (dark) FitDarkPalette.ButtonSurface.copy(alpha = FitDarkPalette.ButtonSurfaceAlpha)
                     else Color.White.copy(alpha = 0.18f),
                     innerLight = 0.20f,
-                    // 下拉触发胶囊：未展开时不加大外投影，只保留下拉菜单配方的高光与两侧窄线阴影
-                    edgeKind = FitGlassEdgeKind.Dropdown
+                    shadowRadius = 8.dp,
+                    shadowOffsetY = 2.dp,
+                    // 深色贴边高光：高光带从按钮最外缘起画（inset=0），高光外面不再露出一圈玻璃底色造成分层。
+                    edgeHighlightInset = 0.dp
                 )
                 .clip(RoundedCornerShape(percent = 50))
                 .semantics {

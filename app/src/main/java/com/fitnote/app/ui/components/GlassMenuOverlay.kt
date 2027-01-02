@@ -489,20 +489,15 @@ private fun GlassMenuPanel(
     // 液态面板的最终圆角轮廓（相对玻璃画布）：给深色面板补和弹窗同款的圆角内收高光。
     val panelEdgeGeom = remember(entry.token) { FloatArray(5) }
     val padPx = with(density) { 30.dp.toPx() }
-    // 下拉面板：使用下拉菜单独立配方（深浅各自 alpha / 线宽 / 模糊 / 两侧阴影 / 高光张角）
-    val panelEdgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.Dropdown, dark)
-    val rimWidthPx = panelEdgeRecipe.shaderRimWidthPx(density.density)
+    val rimWidthPx = with(density) { 2.2.dp.toPx() }
     // 挖空真实触发胶囊时多让出一点边距，避免着色器的外沿高光贴着胶囊外侧画出一圈淡边框残影。
     val holeMarginPx = with(density) { 1.5.dp.toPx() }
-    val rimStrength = panelEdgeRecipe.alpha
-    val edgeCutoff = panelEdgeRecipe.cutoffCos()
-    val sideShadowAlpha = panelEdgeRecipe.sideShadowAlpha
-    val sideShadowWidthPx = with(density) { panelEdgeRecipe.sideShadowWidthDp.dp.toPx() }
+    val rimStrength = if (dark) 0.10f else 0.55f
     val tintColor = if (dark) FitDarkPalette.MenuPanel else Color.White
     val tintAlpha = if (dark) FitDarkPalette.MenuPanelAlpha else 0.55f
-    val liquidShadowAlpha = if (dark) FitGlassPanelShadow.ALPHA_DARK else FitGlassPanelShadow.ALPHA_LIGHT
-    val shadowSpreadPx = with(density) { FitGlassPanelShadow.RADIUS_DP.dp.toPx() }
-    val shadowOffsetYPx = with(density) { FitGlassPanelShadow.OFFSET_Y_DP.dp.toPx() }
+    val liquidShadowAlpha = if (dark) 0.40f else 0.16f
+    val shadowSpreadPx = with(density) { 18.dp.toPx() }
+    val shadowOffsetYPx = with(density) { 6.dp.toPx() }
     val blendMaxPx = with(density) { 28.dp.toPx() }
     // kyant 的 drawPlainBackdrop 会把绘制层按 blur 半径向外扩一圈（padding），AGSL 收到的 coord 原点在扩出来的
     // 图层左上角，比控件自身坐标多出一个 padding 偏移；不扣掉的话整块液态玻璃会整体向左上偏约一个 blur 半径
@@ -540,9 +535,6 @@ private fun GlassMenuPanel(
                     setFloatUniform("rimWidth", rimWidthPx)
                     setFloatUniform("holeMargin", holeMarginPx)
                     setFloatUniform("rimStrength", rimStrength)
-                    setFloatUniform("edgeCutoff", edgeCutoff)
-                    setFloatUniform("sideShadowAlpha", sideShadowAlpha)
-                    setFloatUniform("sideShadowWidth", sideShadowWidthPx)
                     setFloatUniform("shadowAlpha", liquidShadowAlpha)
                     setFloatUniform("shadowOffset", 0f, shadowOffsetYPx)
                     setFloatUniform("shadowSpread", shadowSpreadPx)
@@ -575,14 +567,12 @@ private fun GlassMenuPanel(
                     depthEffect = true
                 )
             },
-            highlight = { panelEdgeRecipe.toHighlight() },
+            highlight = { if (dark) null else Highlight.Default },
             shadow = {
                 Shadow(
-                    radius = FitGlassPanelShadow.RADIUS_DP.dp,
-                    offset = DpOffset(0.dp, FitGlassPanelShadow.OFFSET_Y_DP.dp),
-                    color = Color.Black.copy(
-                        alpha = if (dark) FitGlassPanelShadow.ALPHA_DARK else FitGlassPanelShadow.ALPHA_LIGHT
-                    )
+                    radius = 20.dp,
+                    offset = DpOffset(0.dp, 6.dp),
+                    color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
                 )
             },
             innerShadow = {
@@ -599,9 +589,9 @@ private fun GlassMenuPanel(
         staticGlass && !visual.useOpaqueFallback -> Modifier.fitStaticGlassSurface(
             shape = RoundedCornerShape(corner),
             dark = dark,
-            shadowRadius = FitGlassPanelShadow.RADIUS_DP.dp,
-            shadowOffsetY = FitGlassPanelShadow.OFFSET_Y_DP.dp,
-            shadowAlpha = if (dark) FitGlassPanelShadow.ALPHA_DARK else FitGlassPanelShadow.ALPHA_LIGHT
+            shadowRadius = 20.dp,
+            shadowOffsetY = 6.dp,
+            shadowAlpha = if (dark) 0.42f else 0.16f
         )
         else -> Modifier.background(colors.surface, RoundedCornerShape(corner))
     }
@@ -622,6 +612,73 @@ private fun GlassMenuPanel(
                         else fallbackSurface.then(
                             Modifier.graphicsLayer { alpha = menuSmoothstep(0.02f, 0.14f, progress()) }
                         )
+                    )
+                    // 液态模式下高光由着色器沿面板轮廓绘制；这里的 Box 是「胶囊 + 面板 + padding」的并集画布，
+                    // 再叠 fitGlassEdgeHighlight 会沿整个大画布画出一圈比触发胶囊大一圈的轮廓，所以只在回退模式补。
+                    .then(
+                        when {
+                            dark && !liquid -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(cornerFor(progress())), alpha = 0.30f)
+                            dark && liquid -> Modifier.drawWithContent {
+                                drawContent()
+                                val fx = panelEdgeGeom[0]
+                                val fy = panelEdgeGeom[1]
+                                val fw = panelEdgeGeom[2]
+                                val fh = panelEdgeGeom[3]
+                                val fr = panelEdgeGeom[4]
+                                if (fw <= 0f || fh <= 0f) return@drawWithContent
+                                // 只在面板完全落定时才显示圆角轮廓高光：收起/展开途中 morph 矩形会缩回触发胶囊内的
+                                // 小液滴种子，若跟着 morph 画会在按钮内留下一个随机位置的小圆圈残影。
+                                val edgeAlpha = menuSmoothstep(0.95f, 0.998f, progress())
+                                if (edgeAlpha <= 0.001f) return@drawWithContent
+                                // 和弹窗面板同款的圆角轮廓内收高光（α0.30 / 0.75dp / 内缩 1dp），
+                                // 只沿面板本体圆角矩形走，不沿「胶囊+面板」的并集画布走。
+                                val a = 0.30f * edgeAlpha
+                                val t = 0.75.dp.toPx()
+                                val inPx = 1.dp.toPx()
+                                val half = inPx + t / 2f
+                                val cr = maxOf(0f, fr - half)
+                                val outline = Path().apply {
+                                    addRoundRect(
+                                        androidx.compose.ui.geometry.RoundRect(
+                                            Rect(fx, fy, fx + fw, fy + fh),
+                                            CornerRadius(fr, fr)
+                                        )
+                                    )
+                                }
+                                clipPath(outline) {
+                                    val brush = Brush.horizontalGradient(
+                                        0f to Color.White.copy(alpha = 0f),
+                                        0.03f to Color.White.copy(alpha = a * 0.16f),
+                                        0.07f to Color.White.copy(alpha = a * 0.42f),
+                                        0.12f to Color.White.copy(alpha = a * 0.68f),
+                                        0.18f to Color.White.copy(alpha = a * 0.88f),
+                                        0.28f to Color.White.copy(alpha = a * 0.97f),
+                                        0.36f to Color.White.copy(alpha = a),
+                                        0.50f to Color.White.copy(alpha = a),
+                                        0.64f to Color.White.copy(alpha = a),
+                                        0.72f to Color.White.copy(alpha = a * 0.97f),
+                                        0.82f to Color.White.copy(alpha = a * 0.88f),
+                                        0.88f to Color.White.copy(alpha = a * 0.68f),
+                                        0.93f to Color.White.copy(alpha = a * 0.42f),
+                                        0.97f to Color.White.copy(alpha = a * 0.16f),
+                                        1f to Color.White.copy(alpha = 0f),
+                                        startX = fx,
+                                        endX = fx + fw
+                                    )
+                                    drawRoundRect(
+                                        brush = brush,
+                                        topLeft = Offset(fx + half, fy + half),
+                                        size = androidx.compose.ui.geometry.Size(
+                                            (fw - half * 2f).coerceAtLeast(0f),
+                                            (fh - half * 2f).coerceAtLeast(0f)
+                                        ),
+                                        cornerRadius = CornerRadius(cr, cr),
+                                        style = Stroke(width = t)
+                                    )
+                                }
+                            }
+                            else -> Modifier
+                        }
                     )
             )
             Column(
@@ -953,7 +1010,8 @@ private fun LegacyGlassMenuDropdown(
                     refractionAmount = 20.dp,
                     depthEffect = true,
                     surfaceColor = if (expanded) colors.primary.copy(alpha = 0.22f) else null,
-                    edgeKind = FitGlassEdgeKind.Dropdown
+                    shadowRadius = 8.dp,
+                    shadowOffsetY = 2.dp
                 )
                 .clip(shape)
                 .clickable {
@@ -1120,9 +1178,6 @@ uniform float rimWidth;
 uniform float holeMargin;
 uniform float anchorWeight;
 uniform float rimStrength;
-uniform float edgeCutoff;
-uniform float sideShadowAlpha;
-uniform float sideShadowWidth;
 uniform float shadowAlpha;
 uniform float2 shadowOffset;
 uniform float shadowSpread;
@@ -1201,10 +1256,7 @@ half4 main(float2 coord) {
     float2 n = float2(gx, gy);
     float nl = length(n);
     if (nl > 0.0001) n = n / nl;
-    // 顶灯几何法线衰减：顶/底边法线与顶灯同向最亮，拐角按法线夹角与高光张角 smoothstep 渐弱，左右侧边归零
-    float ndl = abs(n.y);
-    float litT = clamp((ndl - edgeCutoff) / max(1.0 - edgeCutoff, 0.0001), 0.0, 1.0);
-    float lit = litT * litT * (3.0 - 2.0 * litT);
+    float lit = clamp(0.52 - 0.38 * n.y - 0.16 * n.x, 0.0, 1.0);
     half4 c = content.eval(coord);
     float3 src = float3(c.r, c.g, c.b);
     float3 tintRgb = float3(tint.r, tint.g, tint.b);
@@ -1225,13 +1277,7 @@ half4 main(float2 coord) {
     // 投影也不要糊到真实触发胶囊上（只让它出现在胶囊外侧）；脱离锚点后恢复正常投影。
     shadow *= mix(1.0, smoothstep(0.0, max(holeMargin * 2.0, 1.0), da), anchorWeight);
     float ga = bodyMask * vAlpha;
-    // 两侧窄线阴影：沿面板左右外沿贴一条很窄的黑影，向中间按横向衰减消失
-    float sideU = (q.x - (bCenter.x - bHalf.x)) / max(2.0 * bHalf.x, 1.0);
-    float fadeU = clamp(min(bHalf.y * 0.30, bHalf.x * 0.44) / max(2.0 * bHalf.x, 1.0), 0.001, 0.5);
-    float sideW = clamp((1.0 - smoothstep(0.0, fadeU, sideU)) + smoothstep(1.0 - fadeU, 1.0, sideU), 0.0, 1.0);
-    float sideBand = 1.0 - smoothstep(0.0, max(sideShadowWidth, 0.001), dRimField);
-    float sideShadow = sideW * sideBand * sideShadowAlpha * vAlpha;
-    float sa = clamp(clamp(shadow, 0.0, 1.0) + sideShadow, 0.0, 1.0) * (1.0 - ga);
+    float sa = clamp(shadow, 0.0, 1.0) * (1.0 - ga);
     float outA = clamp(ga + sa, 0.0, 1.0);
     float3 outRgb = glass * ga;
     return half4(outRgb.r, outRgb.g, outRgb.b, outA);
