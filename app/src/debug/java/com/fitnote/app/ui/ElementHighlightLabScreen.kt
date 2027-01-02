@@ -1,5 +1,8 @@
 package com.fitnote.app.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +32,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +54,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -56,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -98,20 +105,23 @@ import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.pow
 
 /**
  * 元素组件高光统一配方（调试页专用，不改业务组件）：
  * 直接沿用原版的 kyant 边缘高光（Highlight.Default，贴边描边 + 模糊 + Plus 混合，与玻璃本体融为一体，不会像内收线那样出现两层），
- * 只把高光方向顺时针旋转 45°：默认 angle=45°（四边都带一点高光）→ angle=90°（上下边最亮、左右两侧完全不亮，自然显出"左右阴影"）。
+ * 把原版 kyant 贴边高光的方向顺时针旋转到约 85°（默认 angle=45° 四边均匀 → 约 85° 上下边亮、左右两侧几乎不亮），并在形状外侧补一条很细的黑线阴影。
  * 深浅两色共用这一套，仅高光透明度不同，由页面滑块分别调节。
  */
 internal data class HighlightLabRecipe(
     val angleDeg: Float,
     val alpha: Float,
     val widthDp: Float,
-    val blurDp: Float
+    val blurDp: Float,
+    val sideShadowAlpha: Float,
+    val sideShadowWidthDp: Float
 ) {
     fun toHighlight(): Highlight = Highlight(
         width = widthDp.dp,
@@ -126,18 +136,70 @@ internal data class HighlightLabRecipe(
 }
 
 private val HighlightLabLightDefaults = HighlightLabRecipe(
-    angleDeg = 90f,
-    alpha = 0.50f,
+    angleDeg = 85f,
+    alpha = 0.30f,
     widthDp = 0.50f,
-    blurDp = 0.25f
+    blurDp = 0.25f,
+    sideShadowAlpha = 0.16f,
+    sideShadowWidthDp = 1.0f
 )
 
 private val HighlightLabDarkDefaults = HighlightLabRecipe(
-    angleDeg = 90f,
-    alpha = 0.35f,
+    angleDeg = 85f,
+    alpha = 0.28f,
     widthDp = 0.50f,
-    blurDp = 0.25f
+    blurDp = 0.25f,
+    sideShadowAlpha = 0.50f,
+    sideShadowWidthDp = 1.0f
 )
+
+/**
+ * 两侧很细的线阴影：贴形状外侧的一条窄黑影，只在左右弧面出现、向中间消失。
+ * 只画在形状外部，不侵入玻璃内部，因此不会和贴边高光叠出两层。
+ */
+internal fun Modifier.labSideLineShadow(shape: Shape, recipe: HighlightLabRecipe): Modifier = drawWithContent {
+    val w = size.width
+    val h = size.height
+    val shadowPx = recipe.sideShadowWidthDp.dp.toPx()
+    val peak = recipe.sideShadowAlpha.coerceIn(0f, 1f)
+    if (peak > 0.001f && shadowPx > 0.01f && w > 1f && h > 1f) {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val clip = Path().apply { addOutline(outline) }
+        val fadePx = minOf(h * 0.30f, w * 0.22f).coerceAtLeast(1f)
+        val f = (fadePx / w).coerceIn(0.001f, 0.5f)
+        val sideBrush = Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = peak),
+            f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            f to Color.Black.copy(alpha = 0f),
+            1f - f to Color.Black.copy(alpha = 0f),
+            1f - f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            1f - f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            1f - f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            1f to Color.Black.copy(alpha = peak),
+            startX = 0f,
+            endX = w
+        )
+        val layers = 3
+        val layerAlpha = (1f - (1f - peak).toDouble().pow(1.0 / layers).toFloat()).coerceIn(0f, 1f)
+        clipPath(clip, ClipOp.Difference) {
+            for (i in layers downTo 1) {
+                drawPath(
+                    path = clip,
+                    brush = sideBrush,
+                    style = Stroke(
+                        width = 2f * shadowPx * i / layers,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    ),
+                    alpha = layerAlpha
+                )
+            }
+        }
+    }
+    drawContent()
+}
 
 private enum class LabDialogKind(val label: String, val cornerDp: Dp) {
     V4("V4 弹窗", 28.dp),
@@ -189,7 +251,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "左：现用原版　右：原版高光顺时针旋转 45°（上下亮 / 左右暗）",
+                        "左：现用原版　右：优化版（约 85° 贴边高光 + 两侧很细线阴影）",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -247,12 +309,24 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                     range = 0f..1.0f,
                     valueText = String.format(Locale.US, "%.2fdp", recipe.blurDp)
                 ) { v -> updateRecipe { it.copy(blurDp = v) } }
+                LabSliderRow(
+                    label = "两侧阴影强度",
+                    value = recipe.sideShadowAlpha,
+                    range = 0f..1.0f,
+                    valueText = String.format(Locale.US, "%.2f", recipe.sideShadowAlpha)
+                ) { v -> updateRecipe { it.copy(sideShadowAlpha = v) } }
+                LabSliderRow(
+                    label = "两侧阴影宽度",
+                    value = recipe.sideShadowWidthDp,
+                    range = 0.5f..3.0f,
+                    valueText = String.format(Locale.US, "%.2fdp", recipe.sideShadowWidthDp)
+                ) { v -> updateRecipe { it.copy(sideShadowWidthDp = v) } }
             }
 
             // ---------- 一、按键 ----------
             LabSectionHeader(
                 title = "一、按键",
-                desc = "左：现用业务组件（原版高光）。右：同款 kyant 贴边高光只把方向顺时针旋转 45°（45°→90°），高光贴在最边缘与按键融合，上下边亮、左右两侧不亮自然显阴影。"
+                desc = "左：现用业务组件（原版高光）。右：同款 kyant 贴边高光旋转到约 85°、上下边亮左右不亮，另贴外侧加一条很窄的黑色线阴影（强度/宽度可调）。"
             )
             LabWallCard {
                 Column(
@@ -328,7 +402,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 二、弹窗 ----------
             LabSectionHeader(
                 title = "二、弹窗（V4 / V3 / V1）",
-                desc = "左：现用弹窗玻璃（原版高光）。右：同款贴边高光方向顺时针旋转 45°（上下亮、左右暗）。卡内为半宽静态面板预览；下方按钮可分别打开全屏真实弹窗对比。"
+                desc = "左：现用弹窗玻璃（原版高光）。右：同款贴边高光旋转到约 85°（上下亮、左右暗）并加两侧窄线阴影，弹出带弹簧形变动效。卡内为半宽静态面板预览；下方按钮可分别打开全屏真实弹窗对比。"
             )
             LabWallCard {
                 Column(
@@ -375,7 +449,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 三、底栏 ----------
             LabSectionHeader(
                 title = "三、底栏",
-                desc = "同参数复刻件：左保留现用修饰符，右只把高光方向顺时针旋转 45°。玻璃条本体、选中药丸、未选中药丸一起看。"
+                desc = "同参数复刻件：左保留现用修饰符，右用旋转后的贴边高光 + 两侧窄线阴影，带弹簧展开/收回动效。玻璃条本体、选中药丸、未选中药丸一起看。"
             )
             LabWallCard {
                 Row(
@@ -478,7 +552,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 五、输入框 ----------
             LabSectionHeader(
                 title = "五、输入框",
-                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：同参数复刻件把原版高光顺时针旋转 45°（深色实底也补上同款贴边高光，上下亮、左右暗）。"
+                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：同参数复刻件把原版高光旋转到约 85° 并补两侧窄线阴影（深色实底也补上同款高光）。"
             )
             LabWallCard {
                 Column(
@@ -529,6 +603,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                 kind = kind,
                 recipe = recipe,
                 backdrop = labBackdrop,
+                anchor = dialogAnchor,
                 onDismiss = { openOptimized = null }
             )
         }
@@ -760,7 +835,7 @@ private fun LabColorWall(modifier: Modifier = Modifier) {
 /**
  * 通用玻璃复刻件：与业务组件同参数的 drawBackdrop 玻璃底 + 可切换的高光方向。
  * - optimized = false：原版高光（浅色 kyant Highlight.Default；深色按各业务组件现用修饰符 fitGlassEdgeHighlight 或 Highlight.Default）；
- * - optimized = true：其他一律不动，只把 kyant 贴边高光换成顺时针旋转 45° 后的方向（[HighlightLabRecipe.toHighlight]）。
+ * - optimized = true：其他一律不动，只把 kyant 贴边高光换成旋转后的方向（[HighlightLabRecipe.toHighlight]），并在外侧加窄线阴影。
  */
 @Composable
 private fun LabGlassReplica(
@@ -832,7 +907,7 @@ private fun LabGlassReplica(
             .then(glass)
             .then(
                 when {
-                    optimized -> Modifier
+                    optimized -> Modifier.labSideLineShadow(shape, recipe)
                     dark && oldEdgeAlpha != null -> Modifier.fitGlassEdgeHighlight(shape, alpha = oldEdgeAlpha)
                     else -> Modifier
                 }
@@ -1154,8 +1229,8 @@ private fun LabMorePanelReplica(
         optimized = optimized,
         recipe = recipe,
         shape = RoundedCornerShape(24.dp),
-        fillDark = Color(0xFF2A2A2D).copy(alpha = 0.62f),
-        fillLight = Color.White.copy(alpha = 0.58f),
+        fillDark = Color(0xFF26262A).copy(alpha = 0.88f),
+        fillLight = Color.White.copy(alpha = 0.68f),
         blurDp = 10f,
         lensH = 12f,
         lensW = 12f,
@@ -1187,7 +1262,7 @@ private fun LabMorePanelReplica(
 
 /**
  * 深色实底控件的贴边高光：不采样背景（effects 为空，表面直接画实底色），
- * 只在优化版挂上顺时针旋转后的 kyant 贴边高光；原版保持纯实底无高光。
+ * 只在优化版挂上旋转后的 kyant 贴边高光与两侧窄线阴影；原版保持纯实底无高光。
  */
 @Composable
 private fun Modifier.labSolidHighlightSurface(
@@ -1206,7 +1281,7 @@ private fun Modifier.labSolidHighlightSurface(
         shadow = null,
         innerShadow = null,
         onDrawSurface = { drawRect(fill) }
-    )
+    ).labSideLineShadow(shape, recipe)
 }
 
 /**
@@ -1329,29 +1404,75 @@ private fun LabInputReplica(
     }
 }
 
-/** 优化版弹窗实机预览：全屏黑遮罩 + 居中玻璃面板（新配方高光）。 */
+/**
+ * 优化版弹窗实机预览：全屏遮罩 + 居中玻璃面板（新配方高光）。
+ * 带真实进出场动效：从触发按钮位置以弹簧放大/位移到屏幕中心展开，关闭时收回。
+ */
 @Composable
 private fun LabHighlightDialogOverlay(
     dark: Boolean,
     kind: LabDialogKind,
     recipe: HighlightLabRecipe,
     backdrop: com.kyant.backdrop.Backdrop,
+    anchor: Rect,
     onDismiss: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(kind.cornerDp)
-    Box(Modifier.fillMaxSize()) {
+    val progress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var rootBounds by remember { mutableStateOf(Rect.Zero) }
+    var panelSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var closing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 260f))
+    }
+
+    val dismiss: () -> Unit = {
+        if (!closing) {
+            closing = true
+            scope.launch {
+                progress.animateTo(0f, tween(durationMillis = 160))
+                onDismiss()
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootBounds = it.boundsInWindow() }
+    ) {
         Box(
             Modifier
                 .matchParentSize()
+                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
                 .background(Color.Black.copy(alpha = if (dark) 0.45f else 0.28f))
-                .clickable(onClick = onDismiss)
+                .clickable(onClick = dismiss)
         )
         Column(
             Modifier
                 .align(Alignment.Center)
                 .padding(horizontal = 24.dp)
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val p = progress.value
+                    val hasAnchor = anchor.width > 1f && rootBounds.width > 1f
+                    val startScale = if (panelSize.width > 0 && hasAnchor) {
+                        (anchor.width / panelSize.width).coerceIn(0.18f, 0.55f)
+                    } else {
+                        0.82f
+                    }
+                    val delta = if (hasAnchor) anchor.center - rootBounds.center else Offset.Zero
+                    val s = startScale + (1f - startScale) * p
+                    scaleX = s
+                    scaleY = s
+                    translationX = delta.x * (1f - p)
+                    translationY = delta.y * (1f - p)
+                    alpha = p.coerceIn(0f, 1f)
+                }
+                .onSizeChanged { panelSize = it }
                 .then(
                     Modifier.drawBackdrop(
                         backdrop = backdrop,
@@ -1386,7 +1507,7 @@ private fun LabHighlightDialogOverlay(
                                 else Color.White.copy(alpha = 0.56f)
                             )
                         }
-                    )
+                    ).labSideLineShadow(shape, recipe)
                 )
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1411,7 +1532,7 @@ private fun LabHighlightDialogOverlay(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(percent = 50))
-                        .clickable(onClick = onDismiss)
+                        .clickable(onClick = dismiss)
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }

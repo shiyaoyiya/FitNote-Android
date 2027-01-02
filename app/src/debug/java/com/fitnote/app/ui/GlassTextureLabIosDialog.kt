@@ -80,7 +80,7 @@ import kotlin.math.sqrt
  *
  * 1. 黑色遮罩：保留现用 V4 同款黑幕（浅色 0.28 / 深色 0.45，随开启进度渐入）；
  * 2. 玻璃膜厚对齐原版弹窗（浅色白膜 0.55 / 深色 #26262A 0.80），不再过度通透；
- * 3. 折射与高光：vibrancy + blur 4dp → 10dp + lens(14dp, 26dp, depthEffect)，
+ * 3. 模糊：vibrancy + blur 4dp → 10dp（真机不再叠 kyant lens()，避免整条 RenderEffect 失效变透明），
  *    边缘高光 Highlight + 顶部内收高光（sheen）+ 内阴影，深色保留内收边高光；
  * 4. 阴影更明显：18dp / 0.16（深 0.40）→ 28dp 偏移 10dp / 0.26（深 0.58），把弹窗从背景里托起来。
  */
@@ -445,11 +445,9 @@ private fun LabIosMorphDialogLayer(
                 effects = {
                     vibrancy()
                     blur(glassEffects.blurPx)
-                    lens(
-                        refractionHeight = glassEffects.lensHeightPx,
-                        refractionAmount = glassEffects.lensAmountPx,
-                        depthEffect = true
-                    )
+                    // 注意：不要再叠 kyant 的 lens()。该 SDF 折射 runtime shader 在真机（Android 17）
+                    // 上会让整条 RenderEffect 链失效/输出透明，导致玻璃面板只剩 80% 透明底色、
+                    // 背后的文字完全不被模糊。这里与 Mochi 原版下拉一致，只做 vibrancy + 强模糊。
                 },
                 highlight = { Highlight.Default.copy(alpha = if (dark) 0.45f else 1f) },
                 shadow = {
