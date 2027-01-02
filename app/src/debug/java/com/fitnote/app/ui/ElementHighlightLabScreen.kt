@@ -116,6 +116,7 @@ import com.kyant.shapes.Capsule
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -134,39 +135,24 @@ internal data class HighlightLabRecipe(
     val widthDp: Float,
     val blurDp: Float,
     val sideShadowAlpha: Float,
-    val sideShadowWidthDp: Float
+    val sideShadowWidthDp: Float,
+    val spreadDeg: Float = 60f
 ) {
     fun toHighlight(): Highlight = Highlight(
         width = widthDp.dp,
         blurRadius = blurDp.dp,
         // kyant 的 HighlighStyle.color 会被 shader 强制改成不透明，真正控制整体亮度的是 Highlight.alpha（图层透明度）。
         alpha = alpha.coerceIn(0f, 1f),
-        style = HighlightLabDirectionalStyle(angleDeg = angleDeg)
+        // 方向统一固定为 90°（顶灯从正上方照下，abs 保留上下双边高光），覆盖范围由 spreadDeg 高光张角控制。
+        style = HighlightLabDirectionalStyle(angleDeg = 90f, spreadDeg = spreadDeg)
     )
 }
 
-private val HighlightLabLightDefaults = HighlightLabRecipe(
-    angleDeg = 85f,
-    alpha = 0.30f,
-    widthDp = 0.70f,
-    blurDp = 1.00f,
-    sideShadowAlpha = 0.30f,
-    sideShadowWidthDp = 1.30f
-)
-
-private val HighlightLabDarkDefaults = HighlightLabRecipe(
-    angleDeg = 90f,
-    alpha = 0.45f,
-    widthDp = 0.50f,
-    blurDp = 0.25f,
-    sideShadowAlpha = 0.65f,
-    sideShadowWidthDp = 1.5f
-)
-
 /**
- * 在 kyant 原版高光 shader 的基础上加横向中心权重，保留“上下两条边都亮”：
- * 原版 intensity = |dot(grad, normal)|^falloff：angle=90° 时顶部与底部都亮、左右为 0；
- * 这里保留 abs(d)（上下高光都要有，不是单边），再乘 (1 - 0.28*u²) 让上下正中略强于两角，左右严格对称。
+ * 高光 shader：按“顶灯从上方照物体”的几何法线夹角衰减，不再用横向 u² 权重。
+ * - abs(dot(grad, normal)) 在 90° 时顶边/底边法线与灯同向，最亮；左右侧边法线水平，为 0；
+ * - 圆角处法线沿弧连续旋转，从直边到拐角自然渐弱；圆半径越大弧越长，高光覆盖范围越大；
+ * - 超过高光张角 spreadDeg 后完全为 0，张角内用 smoothstep 平滑过渡（起止都不硬切）。
  */
 private val HIGHLIGHT_LAB_DIRECTIONAL_SHADER = """
 uniform float2 size;
@@ -174,6 +160,7 @@ uniform float4 cornerRadii;
 layout(color) uniform half4 color;
 uniform float angle;
 uniform float falloff;
+uniform float cutoff;
 
 float radiusAt(float2 c, float4 r) {
     if (c.x >= 0.0) {
@@ -206,16 +193,17 @@ half4 main(float2 coord) {
     float2 grad = gradRounded(c, halfSize, gradRadius);
     float2 normal = float2(cos(angle), sin(angle));
     float d = dot(grad, normal);
-    float lit = abs(d);
-    float intensity = pow(lit, falloff);
-    float u = c.x / max(halfSize.x, 1.0);
-    intensity *= 1.0 - 0.28 * u * u;
+    float a = abs(d);
+    float t = clamp((a - cutoff) / max(1.0 - cutoff, 0.0001), 0.0, 1.0);
+    float smoothT = t * t * (3.0 - 2.0 * t);
+    float intensity = pow(smoothT, falloff);
     return color * intensity;
 }
 """
 
 private data class HighlightLabDirectionalStyle(
     val angleDeg: Float,
+    val spreadDeg: Float,
     val falloff: Float = 1f
 ) : HighlightStyle {
     override val color: Color get() = Color.White
@@ -251,6 +239,10 @@ private data class HighlightLabDirectionalStyle(
             setColorUniform("color", Color.White)
             setFloatUniform("angle", angleDeg * (PI / 180f).toFloat())
             setFloatUniform("falloff", falloff)
+            setFloatUniform(
+                "cutoff",
+                cos(spreadDeg.coerceIn(0f, 90f) * (PI / 180f).toFloat())
+            )
         }
     }
 }
@@ -319,6 +311,28 @@ private enum class LabDialogKind(val label: String, val cornerDp: Dp) {
     V1("V1 形变弹窗", 28.dp)
 }
 
+/** 2027-01-02 真机调定并归一化后的各组件默认基线（角度统一 90°、其余保留两位小数、输入框线宽 0.70dp、高光张角默认 60°）。 */
+private fun defaultHighlightLabRecipe(dark: Boolean, component: HighlightLabComponent): HighlightLabRecipe {
+    val base = when (dark to component) {
+        false to HighlightLabComponent.Button -> HighlightLabRecipe(90f, 0.20f, 0.75f, 1.50f, 0.30f, 1.30f)
+        false to HighlightLabComponent.Dialog -> HighlightLabRecipe(90f, 0.15f, 0.70f, 1.50f, 0.30f, 1.50f)
+        false to HighlightLabComponent.BottomBar -> HighlightLabRecipe(90f, 0.20f, 0.25f, 1.50f, 0.30f, 1.30f)
+        false to HighlightLabComponent.Dropdown -> HighlightLabRecipe(90f, 0.15f, 0.70f, 1.50f, 0.30f, 1.50f)
+        false to HighlightLabComponent.MoreMenu -> HighlightLabRecipe(90f, 0.15f, 0.70f, 1.50f, 0.30f, 1.50f)
+        false to HighlightLabComponent.Input -> HighlightLabRecipe(90f, 0.30f, 0.70f, 1.00f, 0.30f, 1.30f)
+        true to HighlightLabComponent.Button -> HighlightLabRecipe(90f, 0.30f, 0.75f, 1.50f, 0.35f, 1.35f)
+        true to HighlightLabComponent.Dialog -> HighlightLabRecipe(90f, 0.20f, 0.60f, 0.50f, 0.30f, 1.50f)
+        true to HighlightLabComponent.BottomBar -> HighlightLabRecipe(90f, 0.20f, 0.70f, 1.50f, 0.40f, 1.50f)
+        true to HighlightLabComponent.Dropdown -> HighlightLabRecipe(90f, 0.20f, 0.60f, 0.50f, 0.30f, 1.50f)
+        true to HighlightLabComponent.MoreMenu -> HighlightLabRecipe(90f, 0.20f, 0.60f, 0.50f, 0.30f, 1.50f)
+        true to HighlightLabComponent.Input -> HighlightLabRecipe(90f, 0.25f, 0.70f, 1.50f, 0.30f, 1.50f)
+        else -> HighlightLabRecipe(90f, 0.20f, 0.70f, 1.50f, 0.30f, 1.50f)
+    }
+    return base.copy(spreadDeg = 60f)
+}
+
+private fun roundTwoDecimals(value: Float): Float = kotlin.math.round(value * 100f) / 100f
+
 private fun highlightLabRecipeKey(dark: Boolean, component: HighlightLabComponent): String =
     "recipe_${if (dark) "dark" else "light"}_${component.name}"
 
@@ -329,16 +343,18 @@ private fun loadHighlightLabRecipe(
 ): HighlightLabRecipe? {
     val raw = prefs.getString(highlightLabRecipeKey(dark, component), null) ?: return null
     val parts = raw.split(',')
-    if (parts.size != 6) return null
+    if (parts.size != 6 && parts.size != 7) return null
     val values = parts.mapNotNull { it.trim().toFloatOrNull() }
-    if (values.size != 6) return null
+    if (values.size != parts.size) return null
+    // 兼容旧 6 字段记录：角度统一 90°，其余参数按显示精度四舍五入，输入框线宽统一 0.70dp。
     return HighlightLabRecipe(
-        angleDeg = values[0],
-        alpha = values[1],
-        widthDp = values[2],
-        blurDp = values[3],
-        sideShadowAlpha = values[4],
-        sideShadowWidthDp = values[5]
+        angleDeg = 90f,
+        alpha = roundTwoDecimals(values[1]).coerceIn(0f, 1f),
+        widthDp = if (component == HighlightLabComponent.Input) 0.70f else roundTwoDecimals(values[2]),
+        blurDp = roundTwoDecimals(values[3]),
+        sideShadowAlpha = roundTwoDecimals(values[4]).coerceIn(0f, 1f),
+        sideShadowWidthDp = roundTwoDecimals(values[5]),
+        spreadDeg = (if (values.size >= 7) values[6] else 60f).coerceIn(15f, 90f)
     )
 }
 
@@ -352,7 +368,7 @@ private fun saveHighlightLabRecipe(
         highlightLabRecipeKey(dark, component),
         listOf(
             recipe.angleDeg, recipe.alpha, recipe.widthDp, recipe.blurDp,
-            recipe.sideShadowAlpha, recipe.sideShadowWidthDp
+            recipe.sideShadowAlpha, recipe.sideShadowWidthDp, recipe.spreadDeg
         ).joinToString(",")
     ).apply()
 }
@@ -373,14 +389,14 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
     val lightRecipes = remember(labPrefs) {
         mutableStateMapOf<HighlightLabComponent, HighlightLabRecipe>().apply {
             HighlightLabComponent.entries.forEach { component ->
-                put(component, loadHighlightLabRecipe(labPrefs, false, component) ?: HighlightLabLightDefaults)
+                put(component, loadHighlightLabRecipe(labPrefs, false, component) ?: defaultHighlightLabRecipe(false, component))
             }
         }
     }
     val darkRecipes = remember(labPrefs) {
         mutableStateMapOf<HighlightLabComponent, HighlightLabRecipe>().apply {
             HighlightLabComponent.entries.forEach { component ->
-                put(component, loadHighlightLabRecipe(labPrefs, true, component) ?: HighlightLabDarkDefaults)
+                put(component, loadHighlightLabRecipe(labPrefs, true, component) ?: defaultHighlightLabRecipe(true, component))
             }
         }
     }
@@ -391,14 +407,14 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
         )
     }
     val recipes = if (dark) darkRecipes else lightRecipes
-    val recipe = recipes[selectedComponent] ?: HighlightLabLightDefaults
+    val recipe = recipes[selectedComponent] ?: defaultHighlightLabRecipe(dark, selectedComponent)
     val updateRecipe: ((HighlightLabRecipe) -> HighlightLabRecipe) -> Unit = { transform ->
         val updated = transform(recipe)
         recipes[selectedComponent] = updated
         saveHighlightLabRecipe(labPrefs, dark, selectedComponent, updated)
     }
     fun recipeOf(component: HighlightLabComponent): HighlightLabRecipe =
-        recipes[component] ?: HighlightLabLightDefaults
+        recipes[component] ?: defaultHighlightLabRecipe(dark, component)
     val buttonRecipe = recipeOf(HighlightLabComponent.Button)
     val dialogRecipe = recipeOf(HighlightLabComponent.Dialog)
     val bottomBarRecipe = recipeOf(HighlightLabComponent.BottomBar)
@@ -799,7 +815,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                 recipe = recipe,
                 updateRecipe = updateRecipe,
                 onReset = {
-                    val defaults = if (dark) HighlightLabDarkDefaults else HighlightLabLightDefaults
+                    val defaults = defaultHighlightLabRecipe(dark, selectedComponent)
                     recipes[selectedComponent] = defaults
                     saveHighlightLabRecipe(labPrefs, dark, selectedComponent, defaults)
                 }
@@ -921,11 +937,11 @@ private fun HighlightRecipeControlCard(
             )
         }
         LabSliderRow(
-            label = "高光旋转角度",
-            value = recipe.angleDeg,
-            range = 0f..180f,
-            valueText = String.format(Locale.US, "%.0f°", recipe.angleDeg)
-        ) { v -> updateRecipe { it.copy(angleDeg = v) } }
+            label = "高光张角",
+            value = recipe.spreadDeg,
+            range = 20f..90f,
+            valueText = String.format(Locale.US, "%.0f°", recipe.spreadDeg)
+        ) { v -> updateRecipe { it.copy(spreadDeg = v) } }
         LabSliderRow(
             label = "高光强度",
             value = recipe.alpha,
