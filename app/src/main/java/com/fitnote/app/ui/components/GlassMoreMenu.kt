@@ -1,5 +1,13 @@
 package com.fitnote.app.ui.components
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
+import android.view.Window
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
@@ -36,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,10 +53,16 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -89,6 +104,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * 更多菜单的单条菜单项。
@@ -233,6 +250,23 @@ fun GlassMoreMenuButton(
     )
     var anchorWindow by remember { mutableStateOf(Rect.Zero) }
     var active by remember { mutableStateOf(false) }
+    val rootView = LocalView.current
+    var windowSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
+    var windowSnapshotOrigin by remember { mutableStateOf(Offset.Zero) }
+    // Popup 是独立窗口，kyant 的 LayerBackdrop 在 Popup 窗口里无法直接采样主窗口图层（画不出内容，
+    // 面板只剩半透明底色、下面的页面文字会原样透出来）。所以展开时先让主窗口画一帧（此时按钮已隐藏），
+    // 再用 PixelCopy 抓一张主窗口快照，作为 Popup 内面板的玻璃 backdrop（仍可 vibrancy + 模糊 10dp）。
+    LaunchedEffect(active) {
+        if (active) {
+            withFrameNanos { }
+            val loc = IntArray(2)
+            rootView.getLocationOnScreen(loc)
+            windowSnapshotOrigin = Offset(loc[0].toFloat(), loc[1].toFloat())
+            windowSnapshot = captureWindowSnapshot(rootView)
+        } else {
+            windowSnapshot = null
+        }
+    }
     // 0..1：展开时是 t / 0.45s 的线性时钟（内部换算成 Mochi 打开弹簧），收起时是剩余时间比例
     val progress = remember { Animatable(0f) }
     val wallClockMotion = LocalGlassDialogWallClockMotion.current
@@ -315,6 +349,8 @@ fun GlassMoreMenuButton(
                 progress = { progress.value },
                 panelColor = panelColor,
                 backdrop = if (useGlass) backdrop else null,
+                snapshot = windowSnapshot,
+                snapshotOrigin = windowSnapshotOrigin,
                 style = style,
             )
         }
@@ -560,6 +596,8 @@ private fun GlassMoreMenuOverlay(
     progress: () -> Float,
     panelColor: Color,
     backdrop: Backdrop?,
+    snapshot: ImageBitmap?,
+    snapshotOrigin: Offset,
     style: GlassMoreMenuStyle,
 ) {
     val density = LocalDensity.current
@@ -642,27 +680,38 @@ private fun GlassMoreMenuOverlay(
                 max(anchorLocal.right, panelRect.right) + glassPad,
                 max(anchorLocal.bottom, panelRect.bottom) + glassPad
             ) else Rect.Zero
+            // 在组合阶段读取进度：kyant ShapeProvider 会按 Shape 实例缓存 Outline，如果 Shape 在
+            // createOutline 里才读 progress()，对象不变导致轮廓永远停在第一次算出的中间态（手机快帧率
+            // 会停在放大的圆球、面板不是圆角矩形）。每帧重组生成新 Shape，轮廓才会跟着动画走完。
+            val frameClock = progress()
             val heroShape = object : Shape {
                 override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
                     val frame = glassMoreMenuMorphFrame(
-                        expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
+                        expanded, frameClock, anchorLocal, panelRect, panelCornerPx, densityPx
                     )
                     val path = glassMoreMenuLiquidPath(frame)
                     path.translate(Offset(-heroBounds.left, -heroBounds.top))
                     return Outline.Generic(path)
                 }
             }
-            if (backdrop != null && ready) {
-                // 展开后的面板与「新下拉菜单」同款：真实液态玻璃采样页面 backdrop（vibrancy + 模糊 10dp +
-                // 折射 12·22dp + 柔和投影 + 内高光），不再用纯色实底；形状跟着融球液滴轮廓逐帧重画。
-                val bd = backdrop
+            val snapshotBackdrop = if (snapshot != null && ready) {
+                val snapOffset = Offset(
+                    snapshotOrigin.x - (origin.x + heroBounds.left),
+                    snapshotOrigin.y - (origin.y + heroBounds.top)
+                )
+                remember(snapshot, snapOffset) { MoreMenuSnapshotBackdrop(snapshot, snapOffset) }
+            } else null
+            if (backdrop != null && snapshotBackdrop != null && ready) {
+                // 展开后的面板与「新下拉菜单」同款毛玻璃：用主窗口快照当 backdrop（vibrancy + 模糊 10dp +
+                // 柔和投影 + 内高光 + 贴边统一边框），由融球轮廓裁剪，不再用纯色实底；快照未就绪时先用
+                // 下方原始纯色面板兜底，避免出现一帧透底。
                 Box(
                     Modifier
                         .offset { IntOffset(heroBounds.left.roundToInt(), heroBounds.top.roundToInt()) }
                         .width(with(density) { heroBounds.width.toDp() })
                         .height(with(density) { heroBounds.height.toDp() })
                         .drawBackdrop(
-                            backdrop = bd,
+                            backdrop = snapshotBackdrop,
                             shape = { heroShape },
                             effects = {
                                 // 融球并集是任意轮廓，kyant lens 只支持圆角矩形/CornerBasedShape，会抛
@@ -858,4 +907,47 @@ private fun GlassMoreMenuItemRow(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+/** Popup 内使用的主窗口快照 backdrop：按快照在窗口里的像素位置对齐绘制。 */
+private class MoreMenuSnapshotBackdrop(
+    private val snapshot: ImageBitmap,
+    private val offset: Offset
+) : Backdrop {
+    override val isCoordinatesDependent: Boolean = false
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?
+    ) {
+        drawImage(snapshot, topLeft = offset)
+    }
+}
+
+private suspend fun captureWindowSnapshot(view: View): ImageBitmap? {
+    if (view.width <= 0 || view.height <= 0) return null
+    val window = view.findActivityWindow() ?: return null
+    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    return suspendCancellableCoroutine { cont ->
+        PixelCopy.request(
+            window,
+            android.graphics.Rect(0, 0, view.width, view.height),
+            bitmap,
+            { result ->
+                if (cont.isActive) {
+                    cont.resume(if (result == PixelCopy.SUCCESS) bitmap.asImageBitmap() else null)
+                }
+            },
+            Handler(Looper.getMainLooper())
+        )
+    }
+}
+
+private fun View.findActivityWindow(): Window? {
+    var ctx = context
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx.window
+        ctx = ctx.baseContext
+    }
+    return null
 }

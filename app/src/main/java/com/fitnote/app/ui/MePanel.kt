@@ -391,6 +391,14 @@ fun MePanelDialog(
                     containerKey = "glass-texture-lab",
                     highlighted = highlightedKey == "glass-texture-lab"
                 ) { onNavigate("glass-texture-lab") }
+                MoreMenuRow(
+                    R.drawable.ic_sparkle,
+                    "高光调试",
+                    "元素高光 / 左右对照 / 调参",
+                    testTag = "menu-row-element-highlight-lab",
+                    containerKey = "element-highlight-lab",
+                    highlighted = highlightedKey == "element-highlight-lab"
+                ) { onNavigate("element-highlight-lab") }
             }
 
             HorizontalDivider(

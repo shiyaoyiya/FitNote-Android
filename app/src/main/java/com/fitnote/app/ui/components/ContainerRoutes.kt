@@ -33,6 +33,7 @@ object ContainerRoutes {
         "dialog-motion-lab" to "dialog-motion-lab",
         "sheet-motion-lab" to "sheet-motion-lab",
         "glass-texture-lab" to "glass-texture-lab",
+        "element-highlight-lab" to "element-highlight-lab",
             TEMPLATE_SHARING_PATTERN to "template-sharing",
         PLAN_SHARING_PATTERN to "plan-sharing",
     )

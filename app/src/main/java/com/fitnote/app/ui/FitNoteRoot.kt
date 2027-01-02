@@ -2387,6 +2387,17 @@ fun FitNoteRoot(
                             }
                         }
                     }
+                    composable("element-highlight-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "element-highlight-lab",
+                                onPopBack = immediateContainerPop,
+                                insets = com.fitnote.app.ui.components.ContainerTransformInsets.None
+                            ) { back ->
+                                ElementHighlightLabScreen(dark = dark, onBack = back)
+                            }
+                        }
+                    }
                     composable("day/{date}") { back ->
                         ImmersivePage(dark) {
                             DayDetailScreen(vm, nav, back.arguments?.getString("date").orEmpty())

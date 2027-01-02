@@ -1,0 +1,1483 @@
+package com.fitnote.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fitnote.app.R
+import com.fitnote.app.ui.components.FitDarkPalette
+import com.fitnote.app.ui.components.GlassBackButton
+import com.fitnote.app.ui.components.GlassInputField
+import com.fitnote.app.ui.components.GlassMenuItem
+import com.fitnote.app.ui.components.GlassMenuDropdown
+import com.fitnote.app.ui.components.GlassMoreMenuItem
+import com.fitnote.app.ui.components.GlassMoreMenuButton
+import com.fitnote.app.ui.components.GlassMorphDialog
+import com.fitnote.app.ui.components.GlassSearchField
+import com.fitnote.app.ui.components.GlassV3Dialog
+import com.fitnote.app.ui.components.GlassV3DialogStyles
+import com.fitnote.app.ui.components.GlassV4Dialog
+import com.fitnote.app.ui.components.GlassV4DialogStyles
+import com.fitnote.app.ui.components.LiquidGlassButton
+import com.fitnote.app.ui.components.LiquidGlassIconButton
+import com.fitnote.app.ui.components.LocalSurfaceBackdrop
+import com.fitnote.app.ui.components.fitGlassEdgeHighlight
+import com.fitnote.app.ui.components.rememberGlassMoreMenuState
+import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
+import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
+import com.fitnote.app.ui.theme.onTapOrigin
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
+import com.kyant.shapes.Capsule
+import java.util.Locale
+import kotlin.math.pow
+
+/**
+ * 元素组件高光统一配方（调试页专用，不改业务组件）：
+ * - 上下高光：贴形状内壁内收 1dp 的一道细亮线，水平渐变让上下边中点最亮、向左右弧面渐隐到透明；
+ * - 左右阴影：贴着形状外侧的一圈很窄的黑色柔影，同样只在左右弧面出现、向中间消失；
+ * - 深浅两色共用同一套画法，只是默认强度不同（浅色高光更亮、深色更克制），由页面滑块分别调节。
+ */
+internal data class HighlightLabRecipe(
+    val highlightAlpha: Float,
+    val lineWidthDp: Float,
+    val sideShadowAlpha: Float,
+    val sideShadowWidthDp: Float
+)
+
+private val HighlightLabLightDefaults = HighlightLabRecipe(
+    highlightAlpha = 0.50f,
+    lineWidthDp = 0.75f,
+    sideShadowAlpha = 0.18f,
+    sideShadowWidthDp = 2.0f
+)
+
+private val HighlightLabDarkDefaults = HighlightLabRecipe(
+    highlightAlpha = 0.26f,
+    lineWidthDp = 0.75f,
+    sideShadowAlpha = 0.50f,
+    sideShadowWidthDp = 2.0f
+)
+
+private enum class LabDialogKind(val label: String, val cornerDp: Dp) {
+    V4("V4 弹窗", 28.dp),
+    V3("V3 弹窗", 30.dp),
+    V1("V1 形变弹窗", 28.dp)
+}
+
+/**
+ * 统一高光修饰符：先画左右外侧窄黑影（裁在形状外部），再画内容，最后在形状内壁画上下高光线。
+ */
+internal fun Modifier.labUnifiedHighlight(shape: Shape, recipe: HighlightLabRecipe): Modifier = drawWithContent {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val clip = Path().apply { addOutline(outline) }
+    val w = size.width
+    val h = size.height
+
+    // 1) 左右外侧窄黑色柔影：多层由宽到窄叠出渐隐，水平渐变让影子只在左右弧面附近出现。
+    val shadowPx = recipe.sideShadowWidthDp.dp.toPx()
+    val peak = recipe.sideShadowAlpha.coerceIn(0f, 1f)
+    if (peak > 0.001f && shadowPx > 0.01f && w > 1f && h > 1f) {
+        val fadePx = minOf(h * 0.30f, w * 0.22f).coerceAtLeast(1f)
+        val f = (fadePx / w).coerceIn(0.001f, 0.5f)
+        val sideBrush = Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = peak),
+            f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            f to Color.Black.copy(alpha = 0f),
+            1f - f to Color.Black.copy(alpha = 0f),
+            1f - f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            1f - f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            1f - f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            1f to Color.Black.copy(alpha = peak),
+            startX = 0f,
+            endX = w
+        )
+        val layers = 3
+        val layerAlpha = (1f - (1f - peak).toDouble().pow(1.0 / layers).toFloat()).coerceIn(0f, 1f)
+        clipPath(clip, ClipOp.Difference) {
+            for (i in layers downTo 1) {
+                drawPath(
+                    path = clip,
+                    brush = sideBrush,
+                    style = Stroke(
+                        width = 2f * shadowPx * i / layers,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    ),
+                    alpha = layerAlpha
+                )
+            }
+        }
+    }
+
+    drawContent()
+
+    // 2) 上下内收高光线：与业务 fitGlassEdgeHighlight 同款轮廓，只是线宽与强度走配方参数。
+    val alpha = recipe.highlightAlpha.coerceIn(0f, 1f)
+    if (alpha > 0.001f && w > 1f && h > 1f) {
+        val t = recipe.lineWidthDp.dp.toPx()
+        val inPx = 1.dp.toPx()
+        val half = inPx + t / 2f
+        val baseCorner: Float = when (outline) {
+            is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x
+            else -> when (shape) {
+                is CornerBasedShape -> listOf(
+                    shape.topStart, shape.topEnd, shape.bottomEnd, shape.bottomStart
+                ).maxOf { it.toPx(size, this) }.coerceIn(0f, minOf(w, h) / 2f)
+                else -> minOf(w, h) / 2f
+            }
+        }
+        val cornerPx = maxOf(0f, baseCorner - half)
+        val rectW = (w - half * 2f).coerceAtLeast(0f)
+        val rectH = (h - half * 2f).coerceAtLeast(0f)
+        val brush = Brush.horizontalGradient(
+            0f to Color.White.copy(alpha = 0f),
+            0.03f to Color.White.copy(alpha = alpha * 0.16f),
+            0.07f to Color.White.copy(alpha = alpha * 0.42f),
+            0.12f to Color.White.copy(alpha = alpha * 0.68f),
+            0.18f to Color.White.copy(alpha = alpha * 0.88f),
+            0.28f to Color.White.copy(alpha = alpha * 0.97f),
+            0.36f to Color.White.copy(alpha = alpha),
+            0.50f to Color.White.copy(alpha = alpha),
+            0.64f to Color.White.copy(alpha = alpha),
+            0.72f to Color.White.copy(alpha = alpha * 0.97f),
+            0.82f to Color.White.copy(alpha = alpha * 0.88f),
+            0.88f to Color.White.copy(alpha = alpha * 0.68f),
+            0.93f to Color.White.copy(alpha = alpha * 0.42f),
+            0.97f to Color.White.copy(alpha = alpha * 0.16f),
+            1f to Color.White.copy(alpha = 0f),
+            startX = 0f,
+            endX = w
+        )
+        clipPath(clip) {
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(half, half),
+                size = Size(rectW, rectH),
+                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                style = Stroke(width = t)
+            )
+        }
+    }
+}
+
+@Composable
+fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val pageOverscrollEffect = rememberSpringVerticalOverscrollEffect()
+    val themeSwitcher = LocalThemeModeSwitcher.current
+    var themeTapOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    // 深浅两色各记一组调参数值，切主题时滑块自动切到那一组。
+    var lightRecipe by remember { mutableStateOf(HighlightLabLightDefaults) }
+    var darkRecipe by remember { mutableStateOf(HighlightLabDarkDefaults) }
+    val recipe = if (dark) darkRecipe else lightRecipe
+    val updateRecipe: ((HighlightLabRecipe) -> HighlightLabRecipe) -> Unit = { transform ->
+        if (dark) darkRecipe = transform(darkRecipe) else lightRecipe = transform(lightRecipe)
+    }
+
+    val labBackdrop = rememberLayerBackdrop()
+    var dialogAnchor by remember { mutableStateOf(Rect.Zero) }
+    var openOriginal by remember { mutableStateOf<LabDialogKind?>(null) }
+    var openOptimized by remember { mutableStateOf<LabDialogKind?>(null) }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .layerBackdrop(labBackdrop)
+                .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                GlassBackButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("highlight-lab-back")
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "高光调试",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "左：现用原版　右：统一优化（上下高光 + 左右窄黑影）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+
+            // ---------- 主题切换 + 调参滑块 ----------
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.surface.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "当前主题：${if (dark) "深色" else "浅色"}（深浅各记一组数值）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiquidGlassButton(
+                        text = if (dark) "切到浅色" else "切到深色",
+                        onClick = {
+                            themeSwitcher?.requestThemeMode(if (dark) "light" else "dark", themeTapOrigin)
+                        },
+                        compact = true,
+                        modifier = Modifier
+                            .onTapOrigin { themeTapOrigin = it }
+                            .testTag("highlight-lab-theme")
+                    )
+                }
+                LabSliderRow(
+                    label = "高光强度",
+                    value = recipe.highlightAlpha,
+                    range = 0f..0.8f,
+                    valueText = String.format(Locale.US, "%.2f", recipe.highlightAlpha)
+                ) { v -> updateRecipe { it.copy(highlightAlpha = v) } }
+                LabSliderRow(
+                    label = "高光线宽",
+                    value = recipe.lineWidthDp,
+                    range = 0.25f..2.0f,
+                    valueText = String.format(Locale.US, "%.2fdp", recipe.lineWidthDp)
+                ) { v -> updateRecipe { it.copy(lineWidthDp = v) } }
+                LabSliderRow(
+                    label = "左右阴影强度",
+                    value = recipe.sideShadowAlpha,
+                    range = 0f..0.8f,
+                    valueText = String.format(Locale.US, "%.2f", recipe.sideShadowAlpha)
+                ) { v -> updateRecipe { it.copy(sideShadowAlpha = v) } }
+                LabSliderRow(
+                    label = "左右阴影宽度",
+                    value = recipe.sideShadowWidthDp,
+                    range = 0.5f..4.0f,
+                    valueText = String.format(Locale.US, "%.1fdp", recipe.sideShadowWidthDp)
+                ) { v -> updateRecipe { it.copy(sideShadowWidthDp = v) } }
+            }
+
+            // ---------- 一、按键 ----------
+            LabSectionHeader(
+                title = "一、按键",
+                desc = "左：现用业务组件（深色＝内收上下高光；浅色＝kyant 整圈斜向高光）。右：统一新配方（上下内收高光 + 左右外侧窄黑影）。"
+            )
+            LabWallCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LabCompareRow(
+                        caption = "胶囊玻璃按钮（普通）",
+                        left = {
+                            LiquidGlassButton(text = "保存训练", onClick = {})
+                        },
+                        right = {
+                            LabGlassPill(
+                                text = "保存训练",
+                                dark = dark,
+                                compact = false,
+                                accented = false,
+                                optimized = true,
+                                recipe = recipe
+                            )
+                        }
+                    )
+                    LabCompareRow(
+                        caption = "胶囊玻璃按钮（紧凑 / 带色底）",
+                        left = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidGlassButton(text = "保存", onClick = {}, compact = true)
+                                LiquidGlassButton(text = "删除", onClick = {}, tint = colors.error, compact = true)
+                            }
+                        },
+                        right = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LabGlassPill(
+                                    text = "保存", dark = dark, compact = true,
+                                    accented = false, optimized = true, recipe = recipe
+                                )
+                                LabGlassPill(
+                                    text = "删除", dark = dark, compact = true,
+                                    accented = true, optimized = true, recipe = recipe
+                                )
+                            }
+                        }
+                    )
+                    LabCompareRow(
+                        caption = "圆形图标按钮（返回 / 更多）",
+                        left = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassBackButton(onClick = {})
+                                LiquidGlassIconButton(
+                                    iconRes = R.drawable.ic_more_vertical,
+                                    contentDescription = "更多",
+                                    onClick = {},
+                                    size = 44.dp
+                                )
+                            }
+                        },
+                        right = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LabGlassCircle(
+                                    iconRes = R.drawable.ic_arrow_back,
+                                    dark = dark, optimized = true, recipe = recipe
+                                )
+                                LabGlassCircle(
+                                    iconRes = R.drawable.ic_more_vertical,
+                                    dark = dark, optimized = true, recipe = recipe
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+
+            // ---------- 二、弹窗 ----------
+            LabSectionHeader(
+                title = "二、弹窗（V4 / V3 / V1）",
+                desc = "左：现用弹窗玻璃（深色内收高光 / 浅色 kyant 整圈高光）。右：新配方。卡内为半宽静态面板预览；下方按钮可分别打开全屏真实弹窗对比。"
+            )
+            LabWallCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LabDialogKind.entries.forEach { kind ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                kind.label,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LabSideLabel("原版")
+                                    LabDialogPanelReplica(dark, optimized = false, recipe = recipe, kind = kind)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LabSideLabel("优化版")
+                                    LabDialogPanelReplica(dark, optimized = true, recipe = recipe, kind = kind)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LabWallActionButton(
+                                    text = "打开原版 ${kind.label}",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onGloballyPositioned { dialogAnchor = it.boundsInWindow() }
+                                ) { openOriginal = kind }
+                                LabWallActionButton(
+                                    text = "打开优化版 ${kind.label}",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onGloballyPositioned { dialogAnchor = it.boundsInWindow() }
+                                ) { openOptimized = kind }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- 三、底栏 ----------
+            LabSectionHeader(
+                title = "三、底栏",
+                desc = "同参数复刻件：左保留现用修饰符，右只换新配方。玻璃条本体、选中药丸、未选中药丸一起看。"
+            )
+            LabWallCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LabSideLabel("原版")
+                        LabBottomBarReplica(dark = dark, optimized = false, recipe = recipe)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LabSideLabel("优化版")
+                        LabBottomBarReplica(dark = dark, optimized = true, recipe = recipe)
+                    }
+                }
+            }
+
+            // ---------- 四、下拉菜单 ----------
+            LabSectionHeader(
+                title = "四、下拉菜单",
+                desc = "触发胶囊与更多菜单圆按钮：左边直接调业务组件（点击可看现用展开动效）。下拉面板与更多菜单面板：静态展开态左右对照。"
+            )
+            LabWallCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val sortItems = remember { listOf("最近编辑", "创建时间", "标题") }
+                    var ourSortIndex by remember { mutableStateOf(0) }
+                    LabCompareRow(
+                        caption = "触发胶囊（业务 GlassMenuDropdown）",
+                        left = {
+                            GlassMenuDropdown(
+                                label = "",
+                                selectedLabel = "排序：${sortItems[ourSortIndex]}",
+                                items = sortItems.map { GlassMenuItem(it, selected = it == sortItems[ourSortIndex]) },
+                                onItemClick = { ourSortIndex = it },
+                                triggerHeight = 40.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        right = {
+                            LabDropdownTriggerReplica(
+                                label = "排序：最近编辑",
+                                dark = dark,
+                                optimized = true,
+                                recipe = recipe
+                            )
+                        }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LabSideLabel("原版 · 展开面板")
+                            LabDropdownPanelReplica(dark, optimized = false, recipe = recipe)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LabSideLabel("优化版 · 展开面板")
+                            LabDropdownPanelReplica(dark, optimized = true, recipe = recipe)
+                        }
+                    }
+                    LabCompareRow(
+                        caption = "更多菜单 · 圆形「⋯」按钮（左为业务 GlassMoreMenuButton，点开可看融球动效）",
+                        left = {
+                            val moreState = rememberGlassMoreMenuState()
+                            GlassMoreMenuButton(
+                                items = remember {
+                                    listOf(
+                                        GlassMoreMenuItem("交换训练日"),
+                                        GlassMoreMenuItem("分享计划"),
+                                        GlassMoreMenuItem("恢复导入的计划", divider = true)
+                                    )
+                                },
+                                onItemClick = {},
+                                iconRes = R.drawable.ic_more_vertical,
+                                state = moreState
+                            )
+                        },
+                        right = {
+                            LabGlassCircle(
+                                iconRes = R.drawable.ic_more_vertical,
+                                dark = dark,
+                                optimized = true,
+                                recipe = recipe
+                            )
+                        }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LabSideLabel("原版 · 更多菜单面板")
+                            LabMorePanelReplica(dark, optimized = false, recipe = recipe)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LabSideLabel("优化版 · 更多菜单面板")
+                            LabMorePanelReplica(dark, optimized = true, recipe = recipe)
+                        }
+                    }
+                }
+            }
+
+            // ---------- 五、输入框 ----------
+            LabSectionHeader(
+                title = "五、输入框",
+                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：同参数复刻件加统一新配方（深色现用实底无高光，优化版也补上同一套高光与左右黑影）。"
+            )
+            LabWallCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LabCompareRow(
+                        caption = "搜索框胶囊",
+                        left = {
+                            GlassSearchField(
+                                value = "",
+                                onValueChange = {},
+                                placeholder = "搜索模板",
+                                onSearch = {},
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        right = {
+                            LabSearchReplica(dark = dark, optimized = true, recipe = recipe)
+                        }
+                    )
+                    LabCompareRow(
+                        caption = "输入框（单行）",
+                        left = {
+                            GlassInputField(
+                                value = "",
+                                onValueChange = {},
+                                label = "体重 (kg)",
+                                placeholder = "例如 75.0",
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        right = {
+                            LabInputReplica(dark = dark, optimized = true, recipe = recipe)
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+
+        // 优化版弹窗：本页独立全屏遮罩 + 居中的新配方玻璃面板（不改业务弹窗）
+        openOptimized?.let { kind ->
+            LabHighlightDialogOverlay(
+                dark = dark,
+                kind = kind,
+                recipe = recipe,
+                backdrop = labBackdrop,
+                onDismiss = { openOptimized = null }
+            )
+        }
+    }
+
+    // 原版弹窗：直接调业务真实弹窗（走业务全局宿主，还原现用观感）
+    GlassV4Dialog(
+        visible = openOriginal == LabDialogKind.V4,
+        sourceBounds = dialogAnchor,
+        onDismissRequest = { openOriginal = null },
+        style = GlassV4DialogStyles.Standard
+    ) {
+        LabDialogSampleBody(title = "V4 弹窗 · 原版", onClose = { openOriginal = null })
+    }
+    GlassV3Dialog(
+        visible = openOriginal == LabDialogKind.V3,
+        sourceBounds = dialogAnchor,
+        onDismissRequest = { openOriginal = null },
+        style = GlassV3DialogStyles.Compact
+    ) {
+        LabDialogSampleBody(title = "V3 弹窗 · 原版", onClose = { openOriginal = null })
+    }
+    GlassMorphDialog(
+        visible = openOriginal == LabDialogKind.V1,
+        sourceBounds = dialogAnchor,
+        onDismissRequest = { openOriginal = null }
+    ) {
+        LabDialogSampleBody(title = "V1 形变弹窗 · 原版", onClose = { openOriginal = null })
+    }
+}
+
+@Composable
+private fun LabSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: String,
+    onChange: (Float) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.width(88.dp)
+        )
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            valueText,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(52.dp)
+        )
+    }
+}
+
+@Composable
+private fun LabSectionHeader(title: String, desc: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            desc,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 16.sp
+        )
+    }
+}
+
+/** 带彩色玻璃墙与独立 backdrop 的对照卡片：卡内玻璃件采样这块彩色背景，看出透底/模糊差异。 */
+@Composable
+private fun LabWallCard(content: @Composable () -> Unit) {
+    val wallBackdrop = rememberLayerBackdrop()
+    val ambient = LocalSurfaceBackdrop.current
+    val glassBackdrop = if (ambient != null) {
+        rememberCombinedBackdrop(ambient, wallBackdrop)
+    } else {
+        wallBackdrop
+    }
+    CompositionLocalProvider(LocalSurfaceBackdrop provides glassBackdrop) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))) {
+            LabColorWall(Modifier.matchParentSize().layerBackdrop(wallBackdrop))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun LabSideLabel(text: String) {
+    Text(
+        text,
+        color = Color.White,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold
+    )
+}
+
+@Composable
+private fun LabCompareRow(
+    caption: String,
+    left: @Composable () -> Unit,
+    right: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(caption, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LabSideLabel("原版")
+                Box(Modifier.fillMaxWidth()) { left() }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LabSideLabel("优化版")
+                Box(Modifier.fillMaxWidth()) { right() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabWallActionButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    Box(
+        modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (dark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.88f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (dark) Color.White else Color(0xFF1C1C1E),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun LabDialogSampleBody(title: String, onClose: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface
+        )
+        Text(
+            text = "示例正文：这段文字用于对照弹窗面板的排版与边缘高光、左右窄阴影，两边文案完全相同。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurface.copy(alpha = 0.85f),
+            lineHeight = 20.sp
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            LiquidGlassButton(text = "关闭", onClick = onClose, compact = true)
+        }
+    }
+}
+
+/** 彩色玻璃背景测试墙。 */
+@Composable
+private fun LabColorWall(modifier: Modifier = Modifier) {
+    Box(
+        modifier.drawBehind {
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFFFFD66B),
+                        Color(0xFFFF8A5B),
+                        Color(0xFF6C63FF),
+                        Color(0xFF2ED3B7)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+            )
+            drawCircle(
+                color = Color(0xFFFFF7AD).copy(alpha = 0.85f),
+                radius = size.minDimension * 0.42f,
+                center = Offset(size.width * 0.16f, size.height * 0.24f)
+            )
+            drawCircle(
+                color = Color(0xFF00C2FF).copy(alpha = 0.75f),
+                radius = size.minDimension * 0.36f,
+                center = Offset(size.width * 0.86f, size.height * 0.30f)
+            )
+            drawCircle(
+                color = Color(0xFFFF4D8D).copy(alpha = 0.68f),
+                radius = size.minDimension * 0.30f,
+                center = Offset(size.width * 0.62f, size.height * 0.80f)
+            )
+            for (i in 0 until 5) {
+                drawRect(
+                    color = Color.White.copy(alpha = 0.62f),
+                    topLeft = Offset(size.width * (0.08f + i * 0.19f), size.height * 0.64f),
+                    size = Size(size.width * 0.035f, size.height * 0.24f)
+                )
+            }
+            drawRoundRect(
+                color = Color(0xFF1C1C1E).copy(alpha = 0.78f),
+                topLeft = Offset(size.width * 0.08f, size.height * 0.08f),
+                size = Size(size.width * 0.34f, size.height * 0.12f),
+                cornerRadius = CornerRadius(size.height * 0.06f)
+            )
+        }
+    )
+}
+
+/**
+ * 通用玻璃复刻件：与业务组件同参数的 drawBackdrop 玻璃底 + 可切换的边框修饰符。
+ * - optimized = false：原版修饰符（深色 fitGlassEdgeHighlight / 浅色 kyant Highlight.Default）；
+ * - optimized = true：禁用 kyant 高光，只画 [labUnifiedHighlight]（上下内收高光 + 左右窄黑影）。
+ */
+@Composable
+private fun LabGlassReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    shape: Shape,
+    fillDark: Color,
+    fillLight: Color,
+    blurDp: Float = 4f,
+    lensH: Float = 16f,
+    lensW: Float = 26f,
+    shadowRadiusDp: Float = 20f,
+    shadowOffsetYDp: Float = 6f,
+    shadowAlphaDark: Float = 0.42f,
+    shadowAlphaLight: Float = 0.16f,
+    innerRadiusDp: Float = 8f,
+    innerAlphaDark: Float = 0.06f,
+    innerAlphaLight: Float = 0.52f,
+    oldKyantDarkHighlight: Boolean = false,
+    oldEdgeAlpha: Float? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val backdrop = LocalSurfaceBackdrop.current
+    val glass: Modifier = if (backdrop != null) {
+        Modifier.drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                blur(blurDp.dp.toPx())
+                lens(
+                    refractionHeight = lensH.dp.toPx(),
+                    refractionAmount = lensW.dp.toPx(),
+                    depthEffect = true
+                )
+            },
+            highlight = {
+                when {
+                    optimized -> null
+                    dark -> if (oldKyantDarkHighlight) Highlight.Default.copy(alpha = 0.45f) else null
+                    else -> Highlight.Default
+                }
+            },
+            shadow = {
+                Shadow(
+                    radius = shadowRadiusDp.dp,
+                    offset = DpOffset(0.dp, shadowOffsetYDp.dp),
+                    color = Color.Black.copy(alpha = if (dark) shadowAlphaDark else shadowAlphaLight)
+                )
+            },
+            innerShadow = {
+                InnerShadow(
+                    radius = innerRadiusDp.dp,
+                    offset = DpOffset(0.dp, 1.dp),
+                    color = Color.White.copy(alpha = if (dark) innerAlphaDark else innerAlphaLight)
+                )
+            },
+            onDrawSurface = {
+                drawRect(if (dark) fillDark else fillLight)
+            }
+        )
+    } else {
+        Modifier.background(if (dark) fillDark else fillLight, shape)
+    }
+    Box(
+        modifier = modifier
+            .then(glass)
+            .then(
+                when {
+                    optimized -> Modifier.labUnifiedHighlight(shape, recipe)
+                    dark && oldEdgeAlpha != null -> Modifier.fitGlassEdgeHighlight(shape, alpha = oldEdgeAlpha)
+                    else -> Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
+/** 胶囊玻璃按钮复刻件（对应 LiquidGlassButton：vibrancy + 模糊 2dp + 折射 12·24dp）。 */
+@Composable
+private fun LabGlassPill(
+    text: String,
+    dark: Boolean,
+    compact: Boolean,
+    accented: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = Capsule()
+    val surfaceColor = if (dark) {
+        FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha)
+    } else {
+        Color.White.copy(alpha = 0.3f)
+    }
+    val content: @Composable BoxScope.() -> Unit = {
+        Row(
+            modifier = if (compact) {
+                Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            } else {
+                Modifier.height(48.dp).padding(horizontal = 16.dp)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = text,
+                color = if (accented) colors.primary else colors.onSurface,
+                fontWeight = if (accented) FontWeight.SemiBold else FontWeight.Normal,
+                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+    // 带色底才会在表面垫一层底色；普通玻璃按钮透底。
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = shape,
+        fillDark = if (accented) surfaceColor else Color.Transparent,
+        fillLight = if (accented) surfaceColor else Color.Transparent,
+        blurDp = 2f,
+        lensH = 12f,
+        lensW = 24f,
+        shadowRadiusDp = 12f,
+        shadowOffsetYDp = 3f,
+        shadowAlphaDark = 0.32f,
+        shadowAlphaLight = 0.12f,
+        innerRadiusDp = 6f,
+        innerAlphaDark = 0.06f,
+        innerAlphaLight = 0.5f,
+        oldEdgeAlpha = 0.26f,
+        modifier = modifier,
+        content = content
+    )
+}
+
+/** 圆形玻璃图标按钮复刻件（对应 LiquidGlassIconButton / GlassBackButton）。 */
+@Composable
+private fun LabGlassCircle(
+    iconRes: Int,
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = CircleShape,
+        fillDark = FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha),
+        fillLight = Color.Transparent,
+        blurDp = 2f,
+        lensH = 12f,
+        lensW = 24f,
+        shadowRadiusDp = 12f,
+        shadowOffsetYDp = 3f,
+        shadowAlphaDark = 0.32f,
+        shadowAlphaLight = 0.12f,
+        innerRadiusDp = 6f,
+        innerAlphaDark = 0.06f,
+        innerAlphaLight = 0.5f,
+        oldEdgeAlpha = 0.26f,
+        modifier = modifier.size(44.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = colors.onSurface,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+/** 弹窗面板静态预览复刻件（对应 V4/V3/V1 弹窗玻璃：模糊 4dp + 折射 16·26dp + 深色 80% 膜 / 浅色白 56%）。 */
+@Composable
+private fun LabDialogPanelReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    kind: LabDialogKind,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = RoundedCornerShape(kind.cornerDp),
+        fillDark = FitDarkPalette.DialogTint.copy(FitDarkPalette.DialogTintAlpha),
+        fillLight = Color.White.copy(alpha = 0.56f),
+        blurDp = 4f,
+        lensH = 16f,
+        lensW = 26f,
+        shadowRadiusDp = 20f,
+        shadowOffsetYDp = 6f,
+        shadowAlphaDark = 0.42f,
+        shadowAlphaLight = 0.16f,
+        oldEdgeAlpha = 0.30f,
+        modifier = modifier.fillMaxWidth().height(112.dp)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                kind.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface
+            )
+            Text(
+                "示例正文：对照面板边缘的上下高光与左右黑色窄阴影。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurface.copy(alpha = 0.85f),
+                lineHeight = 15.sp
+            )
+        }
+    }
+}
+
+/** 底栏复刻件（对应 LiquidBottomBar：玻璃条胶囊 + 选中药丸 + 未选中药丸）。 */
+@Composable
+private fun LabBottomBarReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val labels = listOf("训练", "计划", "我的")
+    val selected = 0
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = Capsule(),
+        fillDark = FitDarkPalette.BarGlass.copy(alpha = FitDarkPalette.BarGlassAlpha),
+        fillLight = Color(0xFFFAFAFA).copy(alpha = 0.4f),
+        blurDp = 8f,
+        lensH = 24f,
+        lensW = 24f,
+        shadowRadiusDp = 20f,
+        shadowOffsetYDp = 3f,
+        shadowAlphaDark = 0f,
+        shadowAlphaLight = 0f,
+        innerRadiusDp = 8f,
+        innerAlphaDark = 0.06f,
+        innerAlphaLight = 0.5f,
+        oldEdgeAlpha = 0.30f,
+        modifier = modifier.fillMaxWidth().height(64.dp)
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            labels.forEachIndexed { index, label ->
+                val isSelected = index == selected
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(Capsule())
+                        .background(
+                            if (isSelected) {
+                                if (dark) FitDarkPalette.BarPill.copy(FitDarkPalette.BarPillAlpha)
+                                else Color.Black.copy(alpha = 0.1f)
+                            } else {
+                                Color.Transparent
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (dark) Color.White else Color.Black,
+                        fontSize = 10.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 下拉触发胶囊复刻件（对应 GlassMenuDropdown 的 fitLiquidGlassSurface 配方）。 */
+@Composable
+private fun LabDropdownTriggerReplica(
+    label: String,
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = Capsule(),
+        fillDark = FitDarkPalette.ButtonSurface.copy(FitDarkPalette.ButtonSurfaceAlpha),
+        fillLight = Color.White.copy(alpha = 0.5f),
+        blurDp = 4f,
+        lensH = 16f,
+        lensW = 26f,
+        shadowRadiusDp = 12f,
+        shadowOffsetYDp = 3f,
+        shadowAlphaDark = 0.32f,
+        shadowAlphaLight = 0.12f,
+        oldEdgeAlpha = 0.26f,
+        modifier = modifier.fillMaxWidth().height(40.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurface,
+            maxLines = 1
+        )
+    }
+}
+
+/** 下拉展开面板静态复刻件（对应 GlassMenuOverlay 玻璃菜单：圆角 20dp，模糊 4dp + 折射 14·26dp）。 */
+@Composable
+private fun LabDropdownPanelReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val items = listOf("最近编辑", "创建时间", "标题")
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = RoundedCornerShape(20.dp),
+        fillDark = FitDarkPalette.MenuPanel.copy(FitDarkPalette.MenuPanelAlpha),
+        fillLight = Color.White.copy(alpha = 0.56f),
+        blurDp = 4f,
+        lensH = 14f,
+        lensW = 26f,
+        shadowRadiusDp = 20f,
+        shadowOffsetYDp = 6f,
+        shadowAlphaDark = 0.42f,
+        shadowAlphaLight = 0.16f,
+        oldEdgeAlpha = 0.30f,
+        modifier = modifier.fillMaxWidth().height(126.dp)
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceEvenly
+        ) {
+            items.forEachIndexed { index, item ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (index == 0) "✓" else "",
+                        color = colors.onSurface,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.width(16.dp)
+                    )
+                    Text(
+                        text = item,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 更多菜单展开面板静态复刻件（对应 GlassMoreMenu 面板：模糊 10dp，深色 #2A2A2D·62% / 浅色白 58%）。 */
+@Composable
+private fun LabMorePanelReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val items = listOf("交换训练日", "分享计划", "恢复导入的计划")
+    LabGlassReplica(
+        dark = dark,
+        optimized = optimized,
+        recipe = recipe,
+        shape = RoundedCornerShape(24.dp),
+        fillDark = Color(0xFF2A2A2D).copy(alpha = 0.62f),
+        fillLight = Color.White.copy(alpha = 0.58f),
+        blurDp = 10f,
+        lensH = 12f,
+        lensW = 12f,
+        shadowRadiusDp = 22f,
+        shadowOffsetYDp = 8f,
+        shadowAlphaDark = 0.45f,
+        shadowAlphaLight = 0.18f,
+        innerAlphaDark = 0.08f,
+        innerAlphaLight = 0.48f,
+        oldKyantDarkHighlight = true,
+        oldEdgeAlpha = null,
+        modifier = modifier.fillMaxWidth().height(118.dp)
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.SpaceEvenly
+        ) {
+            items.forEach { item ->
+                Text(
+                    text = item,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurface,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 搜索框胶囊复刻件：深色现用实底 #333337（无高光），优化版补上统一高光 + 左右窄黑影；
+ * 浅色玻璃配方同 GlassSearchField（模糊 4dp + 折射 16·26dp + 白 50%）。
+ */
+@Composable
+private fun LabSearchReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(percent = 50)
+    if (dark) {
+        Box(
+            modifier
+                .height(44.dp)
+                .fillMaxWidth()
+                .background(FitDarkPalette.Field, shape)
+                .then(if (optimized) Modifier.labUnifiedHighlight(shape, recipe) else Modifier)
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                "搜索模板",
+                style = MaterialTheme.typography.bodyMedium,
+                color = FitDarkPalette.OnSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    } else {
+        LabGlassReplica(
+            dark = false,
+            optimized = optimized,
+            recipe = recipe,
+            shape = shape,
+            fillDark = FitDarkPalette.Field,
+            fillLight = Color.White.copy(alpha = 0.5f),
+            blurDp = 4f,
+            lensH = 16f,
+            lensW = 26f,
+            shadowRadiusDp = 10f,
+            shadowOffsetYDp = 2f,
+            shadowAlphaDark = 0.32f,
+            shadowAlphaLight = 0.12f,
+            oldEdgeAlpha = null,
+            modifier = modifier.height(44.dp).fillMaxWidth()
+        ) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+                Text(
+                    "搜索模板",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/** 输入框复刻件：深色现用纯色 #333337（无高光），优化版补上统一高光 + 左右窄黑影；浅色同 GlassInputField 玻璃底。 */
+@Composable
+private fun LabInputReplica(
+    dark: Boolean,
+    optimized: Boolean,
+    recipe: HighlightLabRecipe,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape: Shape = if (dark) Capsule() else RoundedCornerShape(16.dp)
+    val fieldContent: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                "体重 (kg)",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (dark) FitDarkPalette.OnSurfaceVariant else colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "例如 75.0",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (dark) FitDarkPalette.OnSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.55f)
+            )
+        }
+    }
+    if (dark) {
+        Box(
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .background(FitDarkPalette.Field, shape)
+                .then(Modifier.labUnifiedHighlight(shape, recipe))
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            fieldContent()
+        }
+    } else {
+        LabGlassReplica(
+            dark = false,
+            optimized = optimized,
+            recipe = recipe,
+            shape = shape,
+            fillDark = FitDarkPalette.Field,
+            fillLight = Color.White.copy(alpha = 0.5f),
+            blurDp = 3f,
+            lensH = 14f,
+            lensW = 22f,
+            shadowRadiusDp = 10f,
+            shadowOffsetYDp = 2f,
+            shadowAlphaLight = 0f,
+            oldEdgeAlpha = null,
+            modifier = modifier.fillMaxWidth().heightIn(min = 50.dp)
+        ) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                fieldContent()
+            }
+        }
+    }
+}
+
+/** 优化版弹窗实机预览：全屏黑遮罩 + 居中玻璃面板（新配方高光）。 */
+@Composable
+private fun LabHighlightDialogOverlay(
+    dark: Boolean,
+    kind: LabDialogKind,
+    recipe: HighlightLabRecipe,
+    backdrop: com.kyant.backdrop.Backdrop,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(kind.cornerDp)
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Color.Black.copy(alpha = if (dark) 0.45f else 0.28f))
+                .clickable(onClick = onDismiss)
+        )
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .then(
+                    Modifier.drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { shape },
+                        effects = {
+                            vibrancy()
+                            blur(4.dp.toPx())
+                            lens(
+                                refractionHeight = 16.dp.toPx(),
+                                refractionAmount = 26.dp.toPx(),
+                                depthEffect = true
+                            )
+                        },
+                        highlight = { null },
+                        shadow = {
+                            Shadow(
+                                radius = 20.dp,
+                                offset = DpOffset(0.dp, 6.dp),
+                                color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
+                            )
+                        },
+                        innerShadow = {
+                            InnerShadow(
+                                radius = 8.dp,
+                                offset = DpOffset(0.dp, 1.dp),
+                                color = Color.White.copy(alpha = if (dark) 0.06f else 0.52f)
+                            )
+                        },
+                        onDrawSurface = {
+                            drawRect(
+                                if (dark) FitDarkPalette.DialogTint.copy(FitDarkPalette.DialogTintAlpha)
+                                else Color.White.copy(alpha = 0.56f)
+                            )
+                        }
+                    )
+                )
+                .then(Modifier.labUnifiedHighlight(shape, recipe))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "${kind.label} · 优化版高光",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface
+            )
+            Text(
+                text = "示例正文：这段文字用于对照弹窗面板的排版与边缘高光、左右窄阴影，两边文案完全相同。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurface.copy(alpha = 0.85f),
+                lineHeight = 20.sp
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text(
+                    text = "关闭",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}

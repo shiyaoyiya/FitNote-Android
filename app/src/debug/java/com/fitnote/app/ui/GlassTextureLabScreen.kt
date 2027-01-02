@@ -60,6 +60,7 @@ import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.GlassDialogDebugMotion
 import com.fitnote.app.ui.components.GlassMenuItem
 import com.fitnote.app.ui.components.GlassMenuDropdown
+import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.GlassMoreMenuButton
 import com.fitnote.app.ui.components.GlassMoreMenuItem
 import com.fitnote.app.ui.components.GlassV4Dialog
@@ -70,6 +71,7 @@ import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
 import com.fitnote.app.ui.theme.onTapOrigin
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
@@ -115,8 +117,25 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
     }
     var themeTapOrigin by remember { mutableStateOf(Offset.Zero) }
 
-    // 本页局部 backdrop：页面内容录进 labBackdrop，新下拉菜单 / 新弹窗玻璃的 kyant 玻璃从它采样。
+    // 本页局部 backdrop：页面内容录进 labBackdrop 供覆盖层采样。
+    // 页内玻璃按钮（新下拉菜单触发胶囊、更多菜单按钮、现版下拉菜单）必须采样它所在卡片的那块
+    // 彩色测试墙，否则会读到根 AmbientBackground，看起来就像完全透明的塑料片、没有任何模糊。
+    // 注意不能用包含按钮本身的 labBackdrop 做 LocalSurfaceBackdrop（会形成图层自引用，RenderNode
+    // 树成环导致 RenderThread SIGSEGV），所以给每个测试卡片的 LabGlassWall 单独录一层 backdrop。
     val labBackdrop = rememberLayerBackdrop()
+    val ambientBackdrop = LocalSurfaceBackdrop.current
+    val menuWallBackdrop = rememberLayerBackdrop()
+    val menuGlassBackdrop = if (ambientBackdrop != null) {
+        rememberCombinedBackdrop(ambientBackdrop, menuWallBackdrop)
+    } else {
+        menuWallBackdrop
+    }
+    val moreWallBackdrop = rememberLayerBackdrop()
+    val moreGlassBackdrop = if (ambientBackdrop != null) {
+        rememberCombinedBackdrop(ambientBackdrop, moreWallBackdrop)
+    } else {
+        moreWallBackdrop
+    }
     val mochiMenuHost = remember { LabMochiMenuHostState() }
     val iosDialogHost = rememberLabIosDialogHostState()
     // 真实 mochi 下拉菜单用的采样源（mochi 自带一层 backdrop，与 kyant 互不干扰）
@@ -265,13 +284,14 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                     title = "二、下拉菜单：Mochi 原版 vs 新下拉菜单",
                     desc = "左：真实 mochi-compose MochiDropdown（玻璃菜单 LiquidMenu：按下按钮整颗变形成菜单并盖住按钮，玻璃托盘 + 按钮色融球交叉淡入淡出）\n中：新下拉菜单（按 mochi DropdownMorph 逐式复刻的水滴托盘 + 全程半透明玻璃融球，可慢放）\n右：我们现版的 GlassMenuDropdown（178dp 宽 / 圆角 20 / 选中高亮 + 右侧 ✓）\n慢放倍率现在同时作用于两个弹窗、两个下拉菜单与更多菜单。"
                 )
+                CompositionLocalProvider(LocalSurfaceBackdrop provides menuGlassBackdrop) {
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .height(280.dp)
                         .clip(RoundedCornerShape(24.dp))
                 ) {
-                    LabGlassWall(Modifier.matchParentSize())
+                    LabGlassWall(Modifier.matchParentSize().layerBackdrop(menuWallBackdrop))
                     Row(
                         Modifier.fillMaxSize().padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -351,18 +371,20 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                         }
                     }
                 }
+                }
                 // 分化计划右上角「更多菜单」（GlassMoreMenuButton：液态玻璃圆按钮 + 面板贴边统一边框）
                 LabBarCompareCard(
                     title = "更多菜单（分化计划右上角 · 液态玻璃按钮）",
                     desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮改为与页面其他按钮同款的液态玻璃（深色 #343438·62% 半透明底 + 模糊 2dp / 折射 12·24dp + 贴边高光，不再是纯色实底）；展开后的面板同样改成动态融球毛玻璃（vibrancy + 模糊 10dp + 阴影 + 统一贴边边框）；轮廓按平滑融球液滴逐帧重画，高密度采样让圆角顺滑、不再呈多边形。"
                 ) {
+                    CompositionLocalProvider(LocalSurfaceBackdrop provides moreGlassBackdrop) {
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .height(96.dp)
                             .clip(RoundedCornerShape(20.dp))
                     ) {
-                        LabGlassWall(Modifier.matchParentSize())
+                        LabGlassWall(Modifier.matchParentSize().layerBackdrop(moreWallBackdrop))
                         Text(
                             if (moreMenuClickCount == 0) {
                                 "点右上角 ⋯ 看水滴托盘展开 / 收起\n（按钮 48dp，液态玻璃 + 贴边统一边框）"
@@ -388,6 +410,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                                 .testTag("glass-texture-lab-more-menu")
                         )
                     }
+                }
                 }
 
                 Spacer(Modifier.height(24.dp))
