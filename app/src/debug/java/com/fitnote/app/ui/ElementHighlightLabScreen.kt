@@ -161,11 +161,9 @@ private val HighlightLabDarkDefaults = HighlightLabRecipe(
 )
 
 /**
- * 在 kyant 原版高光 shader 的基础上改成“只亮朝上那半边”：
- * 原版 intensity = |dot(grad, normal)|^falloff 会把对面那条边一起点亮（45° 四边均匀、90° 上下同亮）；
- * 这里同样用 kyant 轮廓梯度 grad 和方向 normal，只取 lit = clamp(-dot(grad, normal), 0, 1)，
- * 于是 angle = 90° 时 normal 朝下、顶部 d=-1 最亮、左右 d=0、底部 d=+1 → 0，
- * 高光只落在顶部且左右严格对称；再乘 (1 - 0.28*u²) 让顶部正中略强于两角，中心点在正上方。
+ * 在 kyant 原版高光 shader 的基础上加横向中心权重，保留“上下两条边都亮”：
+ * 原版 intensity = |dot(grad, normal)|^falloff：angle=90° 时顶部与底部都亮、左右为 0；
+ * 这里保留 abs(d)（上下高光都要有，不是单边），再乘 (1 - 0.28*u²) 让上下正中略强于两角，左右严格对称。
  */
 private val HIGHLIGHT_LAB_DIRECTIONAL_SHADER = """
 uniform float2 size;
@@ -205,7 +203,7 @@ half4 main(float2 coord) {
     float2 grad = gradRounded(c, halfSize, gradRadius);
     float2 normal = float2(cos(angle), sin(angle));
     float d = dot(grad, normal);
-    float lit = clamp(-d, 0.0, 1.0);
+    float lit = abs(d);
     float intensity = pow(lit, falloff);
     float u = c.x / max(halfSize.x, 1.0);
     intensity *= 1.0 - 0.28 * u * u;
@@ -378,379 +376,359 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "左：现用原版　右：优化版（按键 / 弹窗 / 底栏 / 下拉菜单 / 输入框各自独立调参）",
+                        "每个组件一页：上面样式预览，下面独立调参；左原版 / 右优化版",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                 }
             }
 
-            // ---------- 主题切换 + 调参滑块 ----------
-            Column(
+            // ---------- 主题切换 ----------
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "当前主题：${if (dark) "深色" else "浅色"}（各组件深浅各记一组）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                LiquidGlassButton(
+                    text = if (dark) "切到浅色" else "切到深色",
+                    onClick = {
+                        themeSwitcher?.requestThemeMode(if (dark) "light" else "dark", themeTapOrigin)
+                    },
+                    compact = true,
+                    modifier = Modifier
+                        .onTapOrigin { themeTapOrigin = it }
+                        .testTag("highlight-lab-theme")
+                )
+            }
+
+            // ---------- 组件页面切换栏 ----------
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(colors.surface.copy(alpha = 0.72f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "当前主题：${if (dark) "深色" else "浅色"} · 正在调整：${selectedComponent.label}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    LiquidGlassButton(
-                        text = if (dark) "切到浅色" else "切到深色",
-                        onClick = {
-                            themeSwitcher?.requestThemeMode(if (dark) "light" else "dark", themeTapOrigin)
-                        },
-                        compact = true,
-                        modifier = Modifier
-                            .onTapOrigin { themeTapOrigin = it }
-                            .testTag("highlight-lab-theme")
-                    )
+                HighlightLabComponent.entries.forEach { component ->
+                    val selected = component == selectedComponent
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) colors.primary else Color.Transparent)
+                            .clickable { selectedComponent = component }
+                            .testTag("highlight-lab-component-${component.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = component.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                 }
-                // 组件类型切换：每个组件独立一组参数，点哪个就调哪个。
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    HighlightLabComponent.entries.forEach { component ->
-                        val selected = component == selectedComponent
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(percent = 50))
-                                .background(
-                                    if (selected) colors.primary.copy(alpha = 0.90f)
-                                    else colors.surfaceVariant.copy(alpha = 0.55f)
-                                )
-                                .clickable { selectedComponent = component }
-                                .testTag("highlight-lab-component-${component.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
+            }
+
+            // ---------- 当前组件的独立页面：上面样式预览，下面调参滑块 ----------
+            when (selectedComponent) {
+                HighlightLabComponent.Button -> {
+                    LabSectionHeader(
+                        title = "按键",
+                        desc = "左：现用原版　右：优化版（按键专属高光/阴影，滑块只调整按键）。"
+                    )
+                    LabWallCard {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = component.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
-                                maxLines = 1
+                            LabCompareRow(
+                                caption = "胶囊玻璃按钮（普通）",
+                                left = {
+                                    LiquidGlassButton(text = "保存训练", onClick = {})
+                                },
+                                right = {
+                                    LabGlassPill(
+                                        text = "保存训练",
+                                        dark = dark,
+                                        compact = false,
+                                        accented = false,
+                                        optimized = true,
+                                        recipe = buttonRecipe
+                                    )
+                                }
+                            )
+                            LabCompareRow(
+                                caption = "胶囊玻璃按钮（紧凑 / 带色底）",
+                                left = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LiquidGlassButton(text = "保存", onClick = {}, compact = true)
+                                        LiquidGlassButton(text = "删除", onClick = {}, tint = colors.error, compact = true)
+                                    }
+                                },
+                                right = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LabGlassPill(
+                                            text = "保存", dark = dark, compact = true,
+                                            accented = false, optimized = true, recipe = buttonRecipe
+                                        )
+                                        LabGlassPill(
+                                            text = "删除", dark = dark, compact = true,
+                                            accented = true, optimized = true, recipe = buttonRecipe
+                                        )
+                                    }
+                                }
+                            )
+                            LabCompareRow(
+                                caption = "圆形图标按钮（返回 / 更多）",
+                                left = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        GlassBackButton(onClick = {})
+                                        LiquidGlassIconButton(
+                                            iconRes = R.drawable.ic_more_vertical,
+                                            contentDescription = "更多",
+                                            onClick = {},
+                                            size = 44.dp
+                                        )
+                                    }
+                                },
+                                right = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LabGlassCircle(
+                                            iconRes = R.drawable.ic_arrow_back,
+                                            dark = dark, optimized = true, recipe = buttonRecipe
+                                        )
+                                        LabGlassCircle(
+                                            iconRes = R.drawable.ic_more_vertical,
+                                            dark = dark, optimized = true, recipe = buttonRecipe
+                                        )
+                                    }
+                                }
                             )
                         }
                     }
                 }
-                LabSliderRow(
-                    label = "高光旋转角度",
-                    value = recipe.angleDeg,
-                    range = 0f..180f,
-                    valueText = String.format(Locale.US, "%.0f°", recipe.angleDeg)
-                ) { v -> updateRecipe { it.copy(angleDeg = v) } }
-                LabSliderRow(
-                    label = "高光强度",
-                    value = recipe.alpha,
-                    range = 0f..1.0f,
-                    valueText = String.format(Locale.US, "%.2f", recipe.alpha)
-                ) { v -> updateRecipe { it.copy(alpha = v) } }
-                LabSliderRow(
-                    label = "高光线宽",
-                    value = recipe.widthDp,
-                    range = 0.25f..2.0f,
-                    valueText = String.format(Locale.US, "%.2fdp", recipe.widthDp)
-                ) { v -> updateRecipe { it.copy(widthDp = v) } }
-                LabSliderRow(
-                    label = "高光模糊",
-                    value = recipe.blurDp,
-                    range = 0f..1.0f,
-                    valueText = String.format(Locale.US, "%.2fdp", recipe.blurDp)
-                ) { v -> updateRecipe { it.copy(blurDp = v) } }
-                LabSliderRow(
-                    label = "两侧阴影强度",
-                    value = recipe.sideShadowAlpha,
-                    range = 0f..1.0f,
-                    valueText = String.format(Locale.US, "%.2f", recipe.sideShadowAlpha)
-                ) { v -> updateRecipe { it.copy(sideShadowAlpha = v) } }
-                LabSliderRow(
-                    label = "两侧阴影宽度",
-                    value = recipe.sideShadowWidthDp,
-                    range = 0.5f..3.0f,
-                    valueText = String.format(Locale.US, "%.2fdp", recipe.sideShadowWidthDp)
-                ) { v -> updateRecipe { it.copy(sideShadowWidthDp = v) } }
-            }
 
-            // ---------- 一、按键 ----------
-            LabSectionHeader(
-                title = "一、按键",
-                desc = "左：现用业务组件（原版高光）。右：优化版按键专属参数（顶部高光 + 外侧窄线阴影），在页面顶部选「按键」可单独调。"
-            )
-            LabWallCard {
-                Column(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    LabCompareRow(
-                        caption = "胶囊玻璃按钮（普通）",
-                        left = {
-                            LiquidGlassButton(text = "保存训练", onClick = {})
-                        },
-                        right = {
-                            LabGlassPill(
-                                text = "保存训练",
-                                dark = dark,
-                                compact = false,
-                                accented = false,
-                                optimized = true,
-                                recipe = buttonRecipe
-                            )
-                        }
+                HighlightLabComponent.Dialog -> {
+                    LabSectionHeader(
+                        title = "弹窗",
+                        desc = "左：现用原版　右：优化版（弹窗专属高光/阴影；V4/V3/V1 玻璃样式相同，仅动效不同）。"
                     )
-                    LabCompareRow(
-                        caption = "胶囊玻璃按钮（紧凑 / 带色底）",
-                        left = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LiquidGlassButton(text = "保存", onClick = {}, compact = true)
-                                LiquidGlassButton(text = "删除", onClick = {}, tint = colors.error, compact = true)
-                            }
-                        },
-                        right = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LabGlassPill(
-                                    text = "保存", dark = dark, compact = true,
-                                    accented = false, optimized = true, recipe = buttonRecipe
-                                )
-                                LabGlassPill(
-                                    text = "删除", dark = dark, compact = true,
-                                    accented = true, optimized = true, recipe = buttonRecipe
-                                )
-                            }
-                        }
-                    )
-                    LabCompareRow(
-                        caption = "圆形图标按钮（返回 / 更多）",
-                        left = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassBackButton(onClick = {})
-                                LiquidGlassIconButton(
-                                    iconRes = R.drawable.ic_more_vertical,
-                                    contentDescription = "更多",
-                                    onClick = {},
-                                    size = 44.dp
-                                )
-                            }
-                        },
-                        right = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LabGlassCircle(
-                                    iconRes = R.drawable.ic_arrow_back,
-                                    dark = dark, optimized = true, recipe = buttonRecipe
-                                )
-                                LabGlassCircle(
-                                    iconRes = R.drawable.ic_more_vertical,
-                                    dark = dark, optimized = true, recipe = buttonRecipe
-                                )
-                            }
-                        }
-                    )
-                }
-            }
-
-            // ---------- 二、弹窗 ----------
-            LabSectionHeader(
-                title = "二、弹窗（V4 / V3 / V1）",
-                desc = "左：现用弹窗玻璃（原版高光）。右：优化版弹窗专属参数（顶部高光 + 两侧窄线阴影），弹出走液滴飞出/缩回动效。卡内为半宽静态面板预览；下方按钮可分别打开真实弹窗对比。"
-            )
-            LabWallCard {
-                Column(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    LabDialogKind.entries.forEach { kind ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                kind.label,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                    LabWallCard {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val previewKind = LabDialogKind.V4
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LabSideLabel("原版")
-                                    LabDialogPanelReplica(dark, optimized = false, recipe = dialogRecipe, kind = kind)
+                                    LabDialogPanelReplica(dark, optimized = false, recipe = dialogRecipe, kind = previewKind)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LabSideLabel("优化版")
-                                    LabDialogPanelReplica(dark, optimized = true, recipe = dialogRecipe, kind = kind)
+                                    LabDialogPanelReplica(dark, optimized = true, recipe = dialogRecipe, kind = previewKind)
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LabWallActionButton(
-                                    text = "打开原版 ${kind.label}",
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onGloballyPositioned { dialogAnchor = it.boundsInWindow() }
-                                ) { openOriginal = kind }
-                                LabWallActionButton(
-                                    text = "打开优化版 ${kind.label}",
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onGloballyPositioned { dialogAnchor = it.boundsInWindow() }
-                                ) { openOptimized = kind }
+                            Text(
+                                "V4 / V3 / V1 用同一套玻璃样式，点下面按钮看各自动效：",
+                                color = Color.White,
+                                fontSize = 11.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LabDialogKind.entries.forEach { kind ->
+                                    LabWallActionButton(
+                                        text = "原版 ${kind.label}",
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .onGloballyPositioned { dialogAnchor = it.boundsInWindow() }
+                                    ) { openOriginal = kind }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LabDialogKind.entries.forEach { kind ->
+                                    LabWallActionButton(
+                                        text = "优化版 ${kind.label}",
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .onGloballyPositioned { dialogAnchor = it.boundsInWindow() }
+                                    ) { openOptimized = kind }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // ---------- 三、底栏 ----------
-            LabSectionHeader(
-                title = "三、底栏",
-                desc = "同参数复刻件：左保留现用修饰符，右用底栏专属的高光 + 两侧窄线阴影（顶部选「底栏」单独调）。玻璃条本体、选中药丸、未选中药丸一起看。"
-            )
-            LabWallCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LabSideLabel("原版")
-                        LabBottomBarReplica(dark = dark, optimized = false, recipe = bottomBarRecipe)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LabSideLabel("优化版")
-                        LabBottomBarReplica(dark = dark, optimized = true, recipe = bottomBarRecipe)
+                HighlightLabComponent.BottomBar -> {
+                    LabSectionHeader(
+                        title = "底栏",
+                        desc = "左：原版　右：优化版（底栏专属高光/阴影，滑块只调整底栏）。"
+                    )
+                    LabWallCard {
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LabSideLabel("原版")
+                                LabBottomBarReplica(dark = dark, optimized = false, recipe = bottomBarRecipe)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LabSideLabel("优化版")
+                                LabBottomBarReplica(dark = dark, optimized = true, recipe = bottomBarRecipe)
+                            }
+                        }
                     }
                 }
-            }
 
-            // ---------- 四、下拉菜单 ----------
-            LabSectionHeader(
-                title = "四、下拉菜单",
-                desc = "触发胶囊与更多菜单圆按钮：左边直接调业务组件（点击可看现用展开动效）。下拉面板与更多菜单面板：静态展开态左右对照；右侧用下拉菜单专属参数（顶部选「下拉菜单」单独调）。"
-            )
-            LabWallCard {
-                Column(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val sortItems = remember { listOf("最近编辑", "创建时间", "标题") }
-                    var ourSortIndex by remember { mutableStateOf(0) }
-                    LabCompareRow(
-                        caption = "触发胶囊（业务 GlassMenuDropdown）",
-                        left = {
-                            GlassMenuDropdown(
-                                label = "",
-                                selectedLabel = "排序：${sortItems[ourSortIndex]}",
-                                items = sortItems.map { GlassMenuItem(it, selected = it == sortItems[ourSortIndex]) },
-                                onItemClick = { ourSortIndex = it },
-                                triggerHeight = 40.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        },
-                        right = {
-                            LabDropdownTriggerReplica(
-                                label = "排序：最近编辑",
-                                dark = dark,
-                                optimized = true,
-                                recipe = dropdownRecipe
-                            )
-                        }
+                HighlightLabComponent.Dropdown -> {
+                    LabSectionHeader(
+                        title = "下拉菜单",
+                        desc = "左：原版（业务组件可直接点开）　右：优化版（下拉菜单专属高光/阴影，滑块只调整下拉菜单）。"
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            LabSideLabel("原版 · 展开面板")
-                            LabDropdownPanelReplica(dark, optimized = false, recipe = dropdownRecipe)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            LabSideLabel("优化版 · 展开面板")
-                            LabDropdownPanelReplica(dark, optimized = true, recipe = dropdownRecipe)
-                        }
-                    }
-                    LabCompareRow(
-                        caption = "更多菜单 · 圆形「⋯」按钮（左为业务 GlassMoreMenuButton，点开可看融球动效）",
-                        left = {
-                            val moreState = rememberGlassMoreMenuState()
-                            GlassMoreMenuButton(
-                                items = remember {
-                                    listOf(
-                                        GlassMoreMenuItem("交换训练日"),
-                                        GlassMoreMenuItem("分享计划"),
-                                        GlassMoreMenuItem("恢复导入的计划", divider = true)
+                    LabWallCard {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val sortItems = remember { listOf("最近编辑", "创建时间", "标题") }
+                            var ourSortIndex by remember { mutableStateOf(0) }
+                            LabCompareRow(
+                                caption = "触发胶囊（业务 GlassMenuDropdown）",
+                                left = {
+                                    GlassMenuDropdown(
+                                        label = "",
+                                        selectedLabel = "排序：${sortItems[ourSortIndex]}",
+                                        items = sortItems.map { GlassMenuItem(it, selected = it == sortItems[ourSortIndex]) },
+                                        onItemClick = { ourSortIndex = it },
+                                        triggerHeight = 40.dp,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 },
-                                onItemClick = {},
-                                iconRes = R.drawable.ic_more_vertical,
-                                state = moreState
+                                right = {
+                                    LabDropdownTriggerReplica(
+                                        label = "排序：最近编辑",
+                                        dark = dark,
+                                        optimized = true,
+                                        recipe = dropdownRecipe
+                                    )
+                                }
                             )
-                        },
-                        right = {
-                            LabGlassCircle(
-                                iconRes = R.drawable.ic_more_vertical,
-                                dark = dark,
-                                optimized = true,
-                                recipe = dropdownRecipe
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LabSideLabel("原版 · 展开面板")
+                                    LabDropdownPanelReplica(dark, optimized = false, recipe = dropdownRecipe)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LabSideLabel("优化版 · 展开面板")
+                                    LabDropdownPanelReplica(dark, optimized = true, recipe = dropdownRecipe)
+                                }
+                            }
+                            LabCompareRow(
+                                caption = "更多菜单 · 圆形「⋯」按钮（左为业务 GlassMoreMenuButton，点开可看融球动效）",
+                                left = {
+                                    val moreState = rememberGlassMoreMenuState()
+                                    GlassMoreMenuButton(
+                                        items = remember {
+                                            listOf(
+                                                GlassMoreMenuItem("交换训练日"),
+                                                GlassMoreMenuItem("分享计划"),
+                                                GlassMoreMenuItem("恢复导入的计划", divider = true)
+                                            )
+                                        },
+                                        onItemClick = {},
+                                        iconRes = R.drawable.ic_more_vertical,
+                                        state = moreState
+                                    )
+                                },
+                                right = {
+                                    LabGlassCircle(
+                                        iconRes = R.drawable.ic_more_vertical,
+                                        dark = dark,
+                                        optimized = true,
+                                        recipe = dropdownRecipe
+                                    )
+                                }
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LabSideLabel("原版 · 更多菜单面板")
+                                    LabMorePanelReplica(dark, optimized = false, recipe = dropdownRecipe)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LabSideLabel("优化版 · 更多菜单面板")
+                                    LabMorePanelReplica(dark, optimized = true, recipe = dropdownRecipe)
+                                }
+                            }
                         }
+                    }
+                }
+
+                HighlightLabComponent.Input -> {
+                    LabSectionHeader(
+                        title = "输入框",
+                        desc = "左：原版业务输入框　右：优化版（输入框专属高光/阴影，滑块只调整输入框）。"
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            LabSideLabel("原版 · 更多菜单面板")
-                            LabMorePanelReplica(dark, optimized = false, recipe = dropdownRecipe)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            LabSideLabel("优化版 · 更多菜单面板")
-                            LabMorePanelReplica(dark, optimized = true, recipe = dropdownRecipe)
+                    LabWallCard {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            LabCompareRow(
+                                caption = "搜索框胶囊",
+                                left = {
+                                    GlassSearchField(
+                                        value = "",
+                                        onValueChange = {},
+                                        placeholder = "搜索模板",
+                                        onSearch = {},
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                right = {
+                                    LabSearchReplica(dark = dark, optimized = true, recipe = inputRecipe)
+                                }
+                            )
+                            LabCompareRow(
+                                caption = "输入框（单行）",
+                                left = {
+                                    GlassInputField(
+                                        value = "",
+                                        onValueChange = {},
+                                        label = "体重 (kg)",
+                                        placeholder = "例如 75.0",
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                right = {
+                                    LabInputReplica(dark = dark, optimized = true, recipe = inputRecipe)
+                                }
+                            )
                         }
                     }
                 }
             }
 
-            // ---------- 五、输入框 ----------
-            LabSectionHeader(
-                title = "五、输入框",
-                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：输入框专属参数（顶部高光 + 两侧窄线阴影，深色实底也补同款高光；顶部选「输入框」单独调）。"
-            )
-            LabWallCard {
-                Column(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    LabCompareRow(
-                        caption = "搜索框胶囊",
-                        left = {
-                            GlassSearchField(
-                                value = "",
-                                onValueChange = {},
-                                placeholder = "搜索模板",
-                                onSearch = {},
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        },
-                        right = {
-                            LabSearchReplica(dark = dark, optimized = true, recipe = inputRecipe)
-                        }
-                    )
-                    LabCompareRow(
-                        caption = "输入框（单行）",
-                        left = {
-                            GlassInputField(
-                                value = "",
-                                onValueChange = {},
-                                label = "体重 (kg)",
-                                placeholder = "例如 75.0",
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        },
-                        right = {
-                            LabInputReplica(dark = dark, optimized = true, recipe = inputRecipe)
-                        }
-                    )
+            // ---------- 调参滑块：放在当前组件预览下面，只调整当前组件 ----------
+            HighlightRecipeControlCard(
+                componentLabel = selectedComponent.label,
+                dark = dark,
+                recipe = recipe,
+                updateRecipe = updateRecipe,
+                onReset = {
+                    recipes[selectedComponent] =
+                        if (dark) HighlightLabDarkDefaults else HighlightLabLightDefaults
                 }
-            }
+            )
 
             Spacer(Modifier.height(24.dp))
+
         }
 
         // 优化版弹窗：本页独立全屏遮罩 + 居中的新配方玻璃面板（不改业务弹窗）
@@ -824,6 +802,82 @@ private fun LabSliderRow(
             textAlign = TextAlign.End,
             modifier = Modifier.width(52.dp)
         )
+    }
+}
+
+@Composable
+private fun HighlightRecipeControlCard(
+    componentLabel: String,
+    dark: Boolean,
+    recipe: HighlightLabRecipe,
+    updateRecipe: ((HighlightLabRecipe) -> HighlightLabRecipe) -> Unit,
+    onReset: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surface.copy(alpha = 0.72f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${componentLabel} · 调参（${if (dark) "深色" else "浅色"}）",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "恢复默认",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .clickable(onClick = onReset)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("highlight-lab-reset")
+            )
+        }
+        LabSliderRow(
+            label = "高光旋转角度",
+            value = recipe.angleDeg,
+            range = 0f..180f,
+            valueText = String.format(Locale.US, "%.0f°", recipe.angleDeg)
+        ) { v -> updateRecipe { it.copy(angleDeg = v) } }
+        LabSliderRow(
+            label = "高光强度",
+            value = recipe.alpha,
+            range = 0f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", recipe.alpha)
+        ) { v -> updateRecipe { it.copy(alpha = v) } }
+        LabSliderRow(
+            label = "高光线宽",
+            value = recipe.widthDp,
+            range = 0.25f..2.0f,
+            valueText = String.format(Locale.US, "%.2fdp", recipe.widthDp)
+        ) { v -> updateRecipe { it.copy(widthDp = v) } }
+        LabSliderRow(
+            label = "高光模糊",
+            value = recipe.blurDp,
+            range = 0f..1.5f,
+            valueText = String.format(Locale.US, "%.2fdp", recipe.blurDp)
+        ) { v -> updateRecipe { it.copy(blurDp = v) } }
+        LabSliderRow(
+            label = "两侧阴影强度",
+            value = recipe.sideShadowAlpha,
+            range = 0f..1.0f,
+            valueText = String.format(Locale.US, "%.2f", recipe.sideShadowAlpha)
+        ) { v -> updateRecipe { it.copy(sideShadowAlpha = v) } }
+        LabSliderRow(
+            label = "两侧阴影宽度",
+            value = recipe.sideShadowWidthDp,
+            range = 0.5f..4.0f,
+            valueText = String.format(Locale.US, "%.2fdp", recipe.sideShadowWidthDp)
+        ) { v -> updateRecipe { it.copy(sideShadowWidthDp = v) } }
     }
 }
 
