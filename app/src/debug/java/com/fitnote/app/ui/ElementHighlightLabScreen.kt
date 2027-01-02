@@ -411,7 +411,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
     var openOriginal by remember { mutableStateOf<LabDialogKind?>(null) }
     var openOptimized by remember { mutableStateOf<LabDialogKind?>(null) }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(colors.background)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -600,7 +600,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             }
                             Text(
                                 "V4 / V3 / V1 用同一套玻璃样式，点下面按钮看各自动效：",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -975,21 +975,11 @@ private fun LabSectionHeader(title: String, desc: String) {
     }
 }
 
-/** 带彩色玻璃墙与独立 backdrop 的对照卡片：卡内玻璃件采样这块彩色背景，看出透底/模糊差异。 */
+/** 对照区容器：不再铺彩色玻璃墙，组件直接落在页面纯色主题背景上，只对照高光与阴影。 */
 @Composable
 private fun LabWallCard(content: @Composable () -> Unit) {
-    val wallBackdrop = rememberLayerBackdrop()
-    val ambient = LocalSurfaceBackdrop.current
-    val glassBackdrop = if (ambient != null) {
-        rememberCombinedBackdrop(ambient, wallBackdrop)
-    } else {
-        wallBackdrop
-    }
-    CompositionLocalProvider(LocalSurfaceBackdrop provides glassBackdrop) {
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))) {
-            LabColorWall(Modifier.matchParentSize().layerBackdrop(wallBackdrop))
-            content()
-        }
+    Box(Modifier.fillMaxWidth()) {
+        content()
     }
 }
 
@@ -997,7 +987,7 @@ private fun LabWallCard(content: @Composable () -> Unit) {
 private fun LabSideLabel(text: String) {
     Text(
         text,
-        color = Color.White,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold
     )
@@ -1010,7 +1000,12 @@ private fun LabCompareRow(
     right: @Composable () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(caption, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(
+            caption,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LabSideLabel("原版")
