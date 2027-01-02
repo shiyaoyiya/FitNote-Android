@@ -1381,7 +1381,7 @@ private fun LabDialogPanelReplica(
         innerAlphaDark = 0.10f,
         innerAlphaLight = 0.50f,
         oldEdgeAlpha = 0.34f,
-        sheenAlpha = if (dark) 0.06f else 0.16f,
+        sheenAlpha = 0f,
         modifier = modifier.fillMaxWidth().height(112.dp)
     ) {
         Column(
@@ -1542,7 +1542,7 @@ private fun LabDropdownPanelReplica(
         innerAlphaLight = 0.48f,
         oldKyantDarkHighlight = true,
         oldEdgeAlpha = null,
-        sheenAlpha = if (dark) 0.06f else 0.16f,
+        sheenAlpha = 0f,
         modifier = modifier.fillMaxWidth().height(146.dp)
     ) {
         Column(
@@ -1919,16 +1919,6 @@ private fun LabHighlightDialogOverlay(
                         drawRect(
                             if (dark) Color(0xFF26262A).copy(alpha = 0.80f)
                             else Color.White.copy(alpha = 0.55f)
-                        )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = if (dark) 0.06f else 0.16f),
-                                    Color.White.copy(alpha = 0f)
-                                ),
-                                startY = 0f,
-                                endY = size.height * 0.55f
-                            )
                         )
                     }
                 )

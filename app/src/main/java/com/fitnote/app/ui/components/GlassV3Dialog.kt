@@ -431,7 +431,8 @@ private fun V3DialogLayer(
     val liquidShadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
     val shadowSpreadPx = with(density) { FitNewDialogGlassLook.shadowRadiusDp.dp.toPx() }
     val shadowOffsetYPx = with(density) { FitNewDialogGlassLook.shadowOffsetYDp.dp.toPx() }
-    val sheenStrength = if (dark) FitNewDialogGlassLook.sheenDark else FitNewDialogGlassLook.sheenLight
+    // 玻璃膜保持均匀纯色（不再叠整面顶部 sheen，避免大弹窗出现明显上下渐变）。
+    val sheenStrength = 0f
     val marginPx = with(density) { 16.dp.toPx() }
     val minPanelPx = with(density) { 120.dp.toPx() }
     val verticalMarginPx = with(density) { entry.verticalMargin.toPx() }
