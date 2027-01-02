@@ -47,6 +47,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
@@ -57,18 +58,21 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnote.app.R
@@ -106,6 +110,11 @@ import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 import java.util.Locale
 import kotlin.math.pow
 
@@ -126,32 +135,123 @@ internal data class HighlightLabRecipe(
     fun toHighlight(): Highlight = Highlight(
         width = widthDp.dp,
         blurRadius = blurDp.dp,
-        alpha = 1f,
-        style = HighlightStyle.Default(
-            color = Color.White.copy(alpha = alpha),
-            angle = angleDeg,
-            falloff = 1f
-        )
+        // kyant 的 HighlighStyle.color 会被 shader 强制改成不透明，真正控制整体亮度的是 Highlight.alpha（图层透明度）。
+        alpha = alpha.coerceIn(0f, 1f),
+        style = HighlightLabDirectionalStyle(angleDeg = angleDeg)
     )
 }
 
 private val HighlightLabLightDefaults = HighlightLabRecipe(
-    angleDeg = 85f,
-    alpha = 0.30f,
+    angleDeg = 90f,
+    alpha = 0.38f,
     widthDp = 0.50f,
     blurDp = 0.25f,
-    sideShadowAlpha = 0.16f,
-    sideShadowWidthDp = 1.0f
+    sideShadowAlpha = 0.30f,
+    sideShadowWidthDp = 1.5f
 )
 
 private val HighlightLabDarkDefaults = HighlightLabRecipe(
-    angleDeg = 85f,
-    alpha = 0.28f,
+    angleDeg = 90f,
+    alpha = 0.45f,
     widthDp = 0.50f,
     blurDp = 0.25f,
-    sideShadowAlpha = 0.50f,
-    sideShadowWidthDp = 1.0f
+    sideShadowAlpha = 0.65f,
+    sideShadowWidthDp = 1.5f
 )
+
+/**
+ * 在 kyant 原版高光 shader 的基础上改成“只亮朝上那半边”：
+ * 原版 intensity = |dot(grad, normal)|^falloff 会把对面那条边一起点亮（45° 四边均匀、90° 上下同亮）；
+ * 这里同样用 kyant 轮廓梯度 grad 和方向 normal，只取 lit = clamp(-dot(grad, normal), 0, 1)，
+ * 于是 angle = 90° 时 normal 朝下、顶部 d=-1 最亮、左右 d=0、底部 d=+1 → 0，
+ * 高光只落在顶部且左右严格对称；再乘 (1 - 0.28*u²) 让顶部正中略强于两角，中心点在正上方。
+ */
+private val HIGHLIGHT_LAB_DIRECTIONAL_SHADER = """
+uniform float2 size;
+uniform float4 cornerRadii;
+layout(color) uniform half4 color;
+uniform float angle;
+uniform float falloff;
+
+float radiusAt(float2 c, float4 r) {
+    if (c.x >= 0.0) {
+        if (c.y <= 0.0) return r.y;
+        else return r.z;
+    } else {
+        if (c.y <= 0.0) return r.x;
+        else return r.w;
+    }
+}
+
+float2 gradRounded(float2 coord, float2 halfSize, float radius) {
+    float2 corner = abs(coord) - (halfSize - float2(radius));
+    if (corner.x >= 0.0 || corner.y >= 0.0) {
+        float2 m = max(corner, 0.0);
+        float len = length(m);
+        if (len < 0.0001) return float2(0.0, 1.0);
+        return sign(coord) * (m / len);
+    } else {
+        float gx = step(corner.y, corner.x);
+        return sign(coord) * float2(gx, 1.0 - gx);
+    }
+}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 c = coord - halfSize;
+    float radius = radiusAt(c, cornerRadii);
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = gradRounded(c, halfSize, gradRadius);
+    float2 normal = float2(cos(angle), sin(angle));
+    float d = dot(grad, normal);
+    float lit = clamp(-d, 0.0, 1.0);
+    float intensity = pow(lit, falloff);
+    float u = c.x / max(halfSize.x, 1.0);
+    intensity *= 1.0 - 0.28 * u * u;
+    return color * intensity;
+}
+"""
+
+private data class HighlightLabDirectionalStyle(
+    val angleDeg: Float,
+    val falloff: Float = 1f
+) : HighlightStyle {
+    override val color: Color get() = Color.White
+    override val blendMode: BlendMode get() = BlendMode.Plus
+
+    override fun DrawScope.createShader(
+        shape: Shape,
+        runtimeShaderCache: com.kyant.backdrop.RuntimeShaderCache
+    ): com.kyant.backdrop.RuntimeShader? {
+        if (!com.kyant.backdrop.isRuntimeShaderSupported()) return null
+        val maxRadius = size.minDimension / 2f
+        val radii = if (shape is CornerBasedShape) {
+            val isLtr = layoutDirection == LayoutDirection.Ltr
+            val topLeft = if (isLtr) shape.topStart.toPx(size, this) else shape.topEnd.toPx(size, this)
+            val topRight = if (isLtr) shape.topEnd.toPx(size, this) else shape.topStart.toPx(size, this)
+            val bottomRight = if (isLtr) shape.bottomEnd.toPx(size, this) else shape.bottomStart.toPx(size, this)
+            val bottomLeft = if (isLtr) shape.bottomStart.toPx(size, this) else shape.bottomEnd.toPx(size, this)
+            floatArrayOf(
+                topLeft.coerceAtMost(maxRadius),
+                topRight.coerceAtMost(maxRadius),
+                bottomRight.coerceAtMost(maxRadius),
+                bottomLeft.coerceAtMost(maxRadius)
+            )
+        } else {
+            floatArrayOf(maxRadius, maxRadius, maxRadius, maxRadius)
+        }
+        return runtimeShaderCache.obtainRuntimeShader(
+            "FitNoteHighlightLabDirectional",
+            HIGHLIGHT_LAB_DIRECTIONAL_SHADER
+        ).apply {
+            setFloatUniform("size", size.width, size.height)
+            setFloatUniform("cornerRadii", radii)
+            setColorUniform("color", Color.White)
+            setFloatUniform("angle", angleDeg * (PI / 180f).toFloat())
+            setFloatUniform("falloff", falloff)
+        }
+    }
+}
 
 /**
  * 两侧很细的线阴影：贴形状外侧的一条窄黑影，只在左右弧面出现、向中间消失。
@@ -904,12 +1004,14 @@ private fun LabGlassReplica(
     }
     Box(
         modifier = modifier
+            // 窄线阴影必须放在玻璃修饰符外层先画，否则会被 drawBackdrop 的玻璃层盖住（之前放在里面所以看不出效果）。
+            .then(if (optimized) Modifier.labSideLineShadow(shape, recipe) else Modifier)
             .then(glass)
             .then(
-                when {
-                    optimized -> Modifier.labSideLineShadow(shape, recipe)
-                    dark && oldEdgeAlpha != null -> Modifier.fitGlassEdgeHighlight(shape, alpha = oldEdgeAlpha)
-                    else -> Modifier
+                if (!optimized && dark && oldEdgeAlpha != null) {
+                    Modifier.fitGlassEdgeHighlight(shape, alpha = oldEdgeAlpha)
+                } else {
+                    Modifier
                 }
             ),
         contentAlignment = Alignment.Center,
@@ -1273,15 +1375,17 @@ private fun Modifier.labSolidHighlightSurface(
 ): Modifier {
     val backdrop = LocalSurfaceBackdrop.current
     if (!highlightEnabled || backdrop == null) return this.background(fill, shape)
-    return this.drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {},
-        highlight = { recipe.toHighlight() },
-        shadow = null,
-        innerShadow = null,
-        onDrawSurface = { drawRect(fill) }
-    ).labSideLineShadow(shape, recipe)
+    return this
+        .labSideLineShadow(shape, recipe)
+        .drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {},
+            highlight = { recipe.toHighlight() },
+            shadow = null,
+            innerShadow = null,
+            onDrawSurface = { drawRect(fill) }
+        )
 }
 
 /**
@@ -1406,7 +1510,9 @@ private fun LabInputReplica(
 
 /**
  * 优化版弹窗实机预览：全屏遮罩 + 居中玻璃面板（新配方高光）。
- * 带真实进出场动效：从触发按钮位置以弹簧放大/位移到屏幕中心展开，关闭时收回。
+ * 动效照搬业务 V4/V3/V1 的几何节奏：触发按钮边缘先鼓出小液滴种子 → 沿按钮到屏幕中心方向脱离飞行 →
+ * 边飞边以 ease-out 摊开成圆角面板（末段圆泡才收成面板圆角），弹簧过冲落定；关闭走逆过程缩回按钮。
+ * 面板本体用新配方高光 + 两侧窄线阴影，业务弹窗零改动。
  */
 @Composable
 private fun LabHighlightDialogOverlay(
@@ -1418,26 +1524,77 @@ private fun LabHighlightDialogOverlay(
     onDismiss: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(kind.cornerDp)
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     var rootBounds by remember { mutableStateOf(Rect.Zero) }
     var panelSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var closing by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 260f))
+        progress.animateTo(
+            1f,
+            spring(dampingRatio = 0.76f, stiffness = 185f, visibilityThreshold = 0.0005f)
+        )
     }
 
     val dismiss: () -> Unit = {
         if (!closing) {
             closing = true
             scope.launch {
-                progress.animateTo(0f, tween(durationMillis = 160))
+                progress.animateTo(
+                    0f,
+                    spring(dampingRatio = 0.80f, stiffness = 165f, visibilityThreshold = 0.0005f)
+                )
                 onDismiss()
             }
         }
     }
+
+    val p = progress.value
+    val panelW = panelSize.width.toFloat()
+    val panelH = panelSize.height.toFloat()
+    val hasMetrics = panelW > 1f && panelH > 1f && rootBounds.width > 1f
+    val targetCenter = rootBounds.center
+    val panelRect = Rect(
+        targetCenter.x - panelW / 2f,
+        targetCenter.y - panelH / 2f,
+        targetCenter.x + panelW / 2f,
+        targetCenter.y + panelH / 2f
+    )
+    val seedSize = with(density) { 36.dp.toPx() }
+    val seed = if (hasMetrics && anchor.width > 1f && anchor.height > 1f) {
+        labDialogSeed(anchor, panelRect, seedSize)
+    } else {
+        Rect(
+            targetCenter.x - seedSize / 2f,
+            targetCenter.y - seedSize / 2f,
+            targetCenter.x + seedSize / 2f,
+            targetCenter.y + seedSize / 2f
+        )
+    }
+    val cornerPx = with(density) { kind.cornerDp.toPx() }
+    val clampedP = p.coerceIn(0f, 1f)
+    val morph = if (hasMetrics) {
+        labDialogMorphRect(
+            seed = seed,
+            panel = panelRect,
+            panelCornerPx = cornerPx,
+            progress = p,
+            cornerProgress = labSmoothstep(0.42f, 0.98f, clampedP),
+            density = density.density
+        )
+    } else {
+        null
+    }
+    val contentAlpha = labSmoothstep(0.62f, 0.90f, clampedP)
+    val contentScale = 0.78f + 0.22f * labSmoothstep(0.52f, 0.98f, clampedP)
+    val shape = if (morph != null) {
+        RoundedCornerShape(with(density) { morph.radiusPx.toDp() })
+    } else {
+        RoundedCornerShape(kind.cornerDp)
+    }
+    val scrimTarget = if (dark) 0.45f else 0.28f
 
     Box(
         Modifier
@@ -1447,8 +1604,10 @@ private fun LabHighlightDialogOverlay(
         Box(
             Modifier
                 .matchParentSize()
-                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
-                .background(Color.Black.copy(alpha = if (dark) 0.45f else 0.28f))
+                .graphicsLayer {
+                    alpha = scrimTarget * labSmoothstep(0.30f, 0.86f, progress.value)
+                }
+                .background(Color.Black)
                 .clickable(onClick = dismiss)
         )
         Column(
@@ -1457,85 +1616,166 @@ private fun LabHighlightDialogOverlay(
                 .padding(horizontal = 24.dp)
                 .fillMaxWidth()
                 .graphicsLayer {
-                    val p = progress.value
-                    val hasAnchor = anchor.width > 1f && rootBounds.width > 1f
-                    val startScale = if (panelSize.width > 0 && hasAnchor) {
-                        (anchor.width / panelSize.width).coerceIn(0.18f, 0.55f)
+                    val m = morph
+                    if (hasMetrics && m != null && panelW > 1f && panelH > 1f) {
+                        alpha = 1f
+                        scaleX = m.width / panelW
+                        scaleY = m.height / panelH
+                        translationX = m.centerX - targetCenter.x
+                        translationY = m.centerY - targetCenter.y
                     } else {
-                        0.82f
+                        alpha = 0f
                     }
-                    val delta = if (hasAnchor) anchor.center - rootBounds.center else Offset.Zero
-                    val s = startScale + (1f - startScale) * p
-                    scaleX = s
-                    scaleY = s
-                    translationX = delta.x * (1f - p)
-                    translationY = delta.y * (1f - p)
-                    alpha = p.coerceIn(0f, 1f)
                 }
                 .onSizeChanged { panelSize = it }
-                .then(
-                    Modifier.drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { shape },
-                        effects = {
-                            vibrancy()
-                            blur(4.dp.toPx())
-                            lens(
-                                refractionHeight = 16.dp.toPx(),
-                                refractionAmount = 26.dp.toPx(),
-                                depthEffect = true
-                            )
-                        },
-                        highlight = { recipe.toHighlight() },
-                        shadow = {
-                            Shadow(
-                                radius = 20.dp,
-                                offset = DpOffset(0.dp, 6.dp),
-                                color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
-                            )
-                        },
-                        innerShadow = {
-                            InnerShadow(
-                                radius = 8.dp,
-                                offset = DpOffset(0.dp, 1.dp),
-                                color = Color.White.copy(alpha = if (dark) 0.06f else 0.52f)
-                            )
-                        },
-                        onDrawSurface = {
-                            drawRect(
-                                if (dark) FitDarkPalette.DialogTint.copy(FitDarkPalette.DialogTintAlpha)
-                                else Color.White.copy(alpha = 0.56f)
-                            )
-                        }
-                    ).labSideLineShadow(shape, recipe)
+                // 阴影画在玻璃外层，才不会被 drawBackdrop 的玻璃层盖掉。
+                .labSideLineShadow(shape, recipe)
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { shape },
+                    effects = {
+                        vibrancy()
+                        blur(4.dp.toPx())
+                        lens(
+                            refractionHeight = 16.dp.toPx(),
+                            refractionAmount = 26.dp.toPx(),
+                            depthEffect = true
+                        )
+                    },
+                    highlight = { recipe.toHighlight() },
+                    shadow = {
+                        Shadow(
+                            radius = 20.dp,
+                            offset = DpOffset(0.dp, 6.dp),
+                            color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
+                        )
+                    },
+                    innerShadow = {
+                        InnerShadow(
+                            radius = 8.dp,
+                            offset = DpOffset(0.dp, 1.dp),
+                            color = Color.White.copy(alpha = if (dark) 0.06f else 0.52f)
+                        )
+                    },
+                    onDrawSurface = {
+                        drawRect(
+                            if (dark) FitDarkPalette.DialogTint.copy(FitDarkPalette.DialogTintAlpha)
+                            else Color.White.copy(alpha = 0.56f)
+                        )
+                    }
                 )
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "${kind.label} · 优化版高光",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface
-            )
-            Text(
-                text = "示例正文：这段文字用于对照弹窗面板的排版与边缘高光、左右窄阴影，两边文案完全相同。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurface.copy(alpha = 0.85f),
-                lineHeight = 20.sp
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = contentAlpha
+                        scaleX = contentScale
+                        scaleY = contentScale
+                    }
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = "关闭",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .clickable(onClick = dismiss)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                    text = "${kind.label} · 优化版高光",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface
                 )
+                Text(
+                    text = "示例正文：这段文字用于对照弹窗面板的排版与边缘高光、左右窄阴影，两边文案完全相同。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurface.copy(alpha = 0.85f),
+                    lineHeight = 20.sp
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Text(
+                        text = "关闭",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(percent = 50))
+                            .clickable(onClick = dismiss)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
     }
+}
+
+private fun labSmoothstep(edge0: Float, edge1: Float, x: Float): Float {
+    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/** 与业务 V4 相同的液滴种子：端点贴在按钮/卡片朝屏幕中心的那条边上。 */
+private fun labDialogSeed(anchor: Rect, panel: Rect, seedSizePx: Float): Rect {
+    val s = seedSizePx.coerceAtMost(min(anchor.width, anchor.height)).coerceAtLeast(1f)
+    val half = s * 0.5f
+    val dx = panel.center.x - anchor.center.x
+    val dy = panel.center.y - anchor.center.y
+    val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+    val ux = dx / dist
+    val uy = dy / dist
+    val halfW = anchor.width / 2f
+    val halfH = anchor.height / 2f
+    val tx = if (abs(ux) > 0.0001f) halfW / abs(ux) else Float.MAX_VALUE
+    val ty = if (abs(uy) > 0.0001f) halfH / abs(uy) else Float.MAX_VALUE
+    val reach = (min(tx, ty) - half).coerceAtLeast(0f)
+    val cx = anchor.center.x + ux * reach
+    val cy = anchor.center.y + uy * reach
+    return Rect(cx - half, cy - half, cx + half, cy + half)
+}
+
+private data class LabDialogMorphRect(
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+    val radiusPx: Float
+)
+
+/** 与业务 V4 [v4StandaloneMorphRect] 同一套几何：0→0.32 吐泡脱离，0.32→1 ease-out 飞向中心摊开成面板。 */
+private fun labDialogMorphRect(
+    seed: Rect,
+    panel: Rect,
+    panelCornerPx: Float,
+    progress: Float,
+    cornerProgress: Float,
+    density: Float
+): LabDialogMorphRect {
+    val raw = progress.coerceAtLeast(0f)
+    val settleT = raw.coerceIn(0f, 1f)
+    val detachEnd = 0.32f
+    val detach = labSmoothstep(0f, detachEnd, settleT)
+    val exRaw = if (raw <= detachEnd) 0f else ((raw - detachEnd) / (1f - detachEnd)).coerceAtLeast(0f)
+    val ex = if (exRaw <= 1f) 1f - (1f - exRaw) * (1f - exRaw) else exRaw
+    val moveT = ex.coerceIn(0f, 1f)
+    val cardW = panel.width.coerceAtLeast(1f)
+    val cardH = panel.height.coerceAtLeast(1f)
+    val seedMin = min(seed.width, seed.height).coerceAtLeast(1f)
+    val dxDir = panel.center.x - seed.center.x
+    val dyDir = panel.center.y - seed.center.y
+    val dist = sqrt(dxDir * dxDir + dyDir * dyDir).coerceAtLeast(1f)
+    val detachTravel = min(42f * density, dist * 0.36f)
+    val detachedCx = seed.center.x + dxDir / dist * detachTravel * detach
+    val detachedCy = seed.center.y + dyDir / dist * detachTravel * detach
+    val bubbleW = (seedMin * 0.42f) + (seedMin * 0.96f - seedMin * 0.42f) * detach
+    val bubbleH = bubbleW * (1f + 0.08f * detach)
+    val width = (bubbleW + (cardW - bubbleW) * ex).coerceAtLeast(1f)
+    val height = (bubbleH + (cardH - bubbleH) * ex).coerceAtLeast(1f)
+    val cx = detachedCx + (panel.center.x - detachedCx) * moveT
+    val travelDir = if (panel.center.y >= seed.center.y) 1f else -1f
+    val dip = travelDir * min(6f * density, abs(panel.center.y - seed.center.y) * 0.08f) *
+        sin(PI.toFloat() * moveT)
+    val cy = detachedCy + (panel.center.y - detachedCy) * moveT + dip
+    val cp = cornerProgress.coerceIn(0f, 1f)
+    val corners = panelCornerPx + cardW * 0.48f * (1f - cp)
+    val finalRadius = min(cardH / 2f, corners)
+    val bubbleRadius = min(bubbleW, bubbleH) / 2f
+    val radius = (bubbleRadius + (finalRadius - bubbleRadius) * cp)
+        .coerceIn(0f, min(width, height) / 2f)
+    return LabDialogMorphRect(cx, cy, width, height, radius)
 }
