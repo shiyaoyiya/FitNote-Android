@@ -79,7 +79,7 @@ import kotlin.math.sqrt
  * 只改「玻璃外观」这一层，不改业务 GlassV4* 任何代码）：
  *
  * 1. 黑色遮罩：保留现用 V4 同款黑幕（浅色 0.28 / 深色 0.45，随开启进度渐入）；
- * 2. 玻璃更通透：浅色白膜 0.55 → 0.34，深色 #26262A 0.80 → 0.52；
+ * 2. 玻璃膜厚对齐原版弹窗（浅色白膜 0.55 / 深色 #26262A 0.80），不再过度通透；
  * 3. 折射与高光：vibrancy + blur 4dp → 10dp + lens(14dp, 26dp, depthEffect)，
  *    边缘高光 Highlight + 顶部内收高光（sheen）+ 内阴影，深色保留内收边高光；
  * 4. 阴影更明显：18dp / 0.16（深 0.40）→ 28dp 偏移 10dp / 0.26（深 0.58），把弹窗从背景里托起来。
@@ -88,14 +88,14 @@ internal object LabIosDialogLook {
     const val blurDp = 10f
     const val lensHeightDp = 14f
     const val lensAmountDp = 26f
-    const val tintLight = 0.34f
-    const val tintDark = 0.52f
+    const val tintLight = 0.55f
+    const val tintDark = 0.80f
     const val shadowLight = 0.26f
     const val shadowDark = 0.58f
     const val shadowRadiusDp = 28f
     const val shadowOffsetYDp = 10f
-    const val sheenLight = 0.30f
-    const val sheenDark = 0.14f
+    const val sheenLight = 0.16f
+    const val sheenDark = 0.06f
 }
 
 @Stable

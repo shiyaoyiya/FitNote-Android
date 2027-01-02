@@ -759,9 +759,11 @@ private fun GlassMoreMenuOverlay(
                             )
                         }
                         Canvas(Modifier.matchParentSize()) {
+                            // 更多菜单面板没有全屏黑遮罩：原来的观感是「背景先压黑 45% 再叠 80% 膜」，
+                            // 等效透底约 11%，这里直接用更厚的玻璃底补回同等厚实度（浅色同理）。
                             drawRect(
-                                if (isDark) Color(0xFF2A2A2D).copy(alpha = 0.62f)
-                                else Color.White.copy(alpha = 0.58f)
+                                if (isDark) Color(0xFF26262A).copy(alpha = 0.88f)
+                                else Color.White.copy(alpha = 0.68f)
                             )
                         }
                     }
