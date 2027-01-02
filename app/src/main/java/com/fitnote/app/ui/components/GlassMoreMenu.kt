@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
@@ -108,6 +110,7 @@ import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.coroutines.resume
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
@@ -254,21 +257,14 @@ fun GlassMoreMenuButton(
     var anchorWindow by remember { mutableStateOf(Rect.Zero) }
     var active by remember { mutableStateOf(false) }
     val rootView = LocalView.current
+    val scope = rememberCoroutineScope()
+    var capturing by remember { mutableStateOf(false) }
     var windowSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
     var windowSnapshotOrigin by remember { mutableStateOf(Offset.Zero) }
-    // Popup 是独立窗口，kyant 的 LayerBackdrop 在 Popup 窗口里无法直接采样主窗口图层（画不出内容，
-    // 面板只剩半透明底色、下面的页面文字会原样透出来）。所以展开时先让主窗口画一帧（此时按钮已隐藏），
-    // 再用 PixelCopy 抓一张主窗口快照，作为 Popup 内面板的玻璃 backdrop（仍可 vibrancy + 模糊 10dp）。
+    // Popup 是独立窗口，Popup 弹出来后主窗口会被遮挡，这时再 PixelCopy 主窗口只能抓到透明废图；
+    // 所以必须在展开前（还没有 Popup 时）先抓快照：点按钮→先隐藏按钮画一帧→抓主窗口→再展开菜单。
     LaunchedEffect(active) {
-        if (active) {
-            withFrameNanos { }
-            val loc = IntArray(2)
-            rootView.getLocationOnScreen(loc)
-            windowSnapshotOrigin = Offset(loc[0].toFloat(), loc[1].toFloat())
-            windowSnapshot = captureWindowSnapshot(rootView)
-        } else {
-            windowSnapshot = null
-        }
+        if (!active) windowSnapshot = null
     }
     // 0..1：展开时是 t / 0.45s 的线性时钟（内部换算成 Mochi 打开弹簧），收起时是剩余时间比例
     val progress = remember { Animatable(0f) }
@@ -316,7 +312,7 @@ fun GlassMoreMenuButton(
                 .graphicsLayer {
                     scaleX = pressScale
                     scaleY = pressScale
-                    alpha = if (active) 0f else 1f
+                    alpha = if (active || expanded || capturing) 0f else 1f
                 }
                 // 注意不要在这之前 clip(CircleShape)：浅色走 Highlight.Default（描边高光），要先画玻璃底。
                 .then(buttonGlassModifier)
@@ -330,7 +326,25 @@ fun GlassMoreMenuButton(
                     interactionSource = interaction,
                     indication = null,
                     role = Role.Button,
-                    onClick = { onExpandedChange(!expanded) }
+                    onClick = {
+                        if (expanded) {
+                            onExpandedChange(false)
+                        } else {
+                            scope.launch {
+                                capturing = true
+                                try {
+                                    withFrameNanos { }
+                                    val loc = IntArray(2)
+                                    rootView.getLocationOnScreen(loc)
+                                    windowSnapshotOrigin = Offset(loc[0].toFloat(), loc[1].toFloat())
+                                    windowSnapshot = captureWindowSnapshot(rootView)
+                                } finally {
+                                    onExpandedChange(true)
+                                    capturing = false
+                                }
+                            }
+                        }
+                    }
                 )
                 .semantics { this.contentDescription = contentDescription },
             contentAlignment = Alignment.Center
@@ -703,6 +717,7 @@ private fun GlassMoreMenuOverlay(
                             .matchParentSize()
                             .graphicsLayer {
                                 val blurPx = 22.dp.toPx()
+                                compositingStrategy = CompositingStrategy.Offscreen
                                 renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                             }
                     ) {
@@ -738,20 +753,17 @@ private fun GlassMoreMenuOverlay(
                                 }
                             }
                     ) {
-                        Canvas(
-                            Modifier
-                                .matchParentSize()
-                                .graphicsLayer {
-                                    val blurPx = 10.dp.toPx()
-                                    renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
-                                }
-                        ) {
-                            // 快照像素 (0,0) 对齐屏幕左上角；heroBounds 左上角在屏幕上的位置减去快照原点
+                        Canvas(Modifier.matchParentSize()) {
+                            // 快照像素 (0,0) 对齐屏幕左上角；要让 heroBounds 左上角处的屏幕像素落在
+                            // 当前画布的 (0,0)，topLeft 必须是负的屏幕坐标（之前符号写反，整张快照被
+                            // 画到了裁剪区外面，等于没画，只剩 88% 底色透出清晰文字）。
                             val imageTopLeft = Offset(
-                                origin.x + heroBounds.left - snapshotOrigin.x,
-                                origin.y + heroBounds.top - snapshotOrigin.y
+                                snapshotOrigin.x - (origin.x + heroBounds.left),
+                                snapshotOrigin.y - (origin.y + heroBounds.top)
                             )
                             val saturation = ColorMatrix().apply { setToSaturation(1.45f) }
+                            // 快照在抓取时已做 CPU 预模糊（Popup 窗口里的 graphicsLayer BlurEffect 在真机上不生效），
+                            // 这里按屏幕坐标直接画出来即可。
                             drawImage(
                                 image = snap,
                                 topLeft = imageTopLeft,
@@ -978,12 +990,34 @@ private suspend fun captureWindowSnapshot(view: View): ImageBitmap? {
             bitmap,
             { result ->
                 if (cont.isActive) {
-                    cont.resume(if (result == PixelCopy.SUCCESS) bitmap.asImageBitmap() else null)
+                    val image = if (result == PixelCopy.SUCCESS) preBlurMoreMenuSnapshot(bitmap) else null
+                    cont.resume(image?.asImageBitmap())
                 }
             },
             Handler(Looper.getMainLooper())
         )
     }
+}
+
+/**
+ * Popup 独立窗口里 graphicsLayer 的 BlurEffect 在真机上来不及/不生效（背景文字仍清晰透出），
+ * 这里直接在抓到的整窗快照上做两次降采样再放大回原尺寸，得到稳定的毛玻璃模糊背景。
+ * 1080x2400 → 两次 6 倍缩小 ≈ 36 倍模糊，和 10dp 高斯模糊观感接近。
+ */
+private fun preBlurMoreMenuSnapshot(source: Bitmap): Bitmap? {
+    var cur: Bitmap = source
+    val factors = intArrayOf(6, 6)
+    for (factor in factors) {
+        val w = (cur.width / factor).coerceAtLeast(1)
+        val h = (cur.height / factor).coerceAtLeast(1)
+        val next = Bitmap.createScaledBitmap(cur, w, h, true)
+        if (next !== cur && cur !== source) cur.recycle()
+        cur = next
+    }
+    val out = Bitmap.createScaledBitmap(cur, source.width, source.height, true)
+    if (cur !== source) cur.recycle()
+    if (out !== source) source.recycle()
+    return out
 }
 
 private fun View.findActivityWindow(): Window? {

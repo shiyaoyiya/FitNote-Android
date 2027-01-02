@@ -1,8 +1,18 @@
 package com.fitnote.app.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
+import android.view.Window
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -27,12 +37,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -42,6 +61,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
@@ -59,6 +79,7 @@ import com.fitnote.app.ui.components.OutsideTapScrim
 import com.fitnote.app.ui.components.fitGlassEdgeHighlight
 import com.fitnote.app.ui.components.withGlassDialogWallClockMotion
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
@@ -73,6 +94,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * 玻璃质感调试页专用：「新弹窗玻璃」——仿 iOS 26/27 液态玻璃观感调整过的弹窗（与现用 V4 弹窗同一套液滴/形变动效，
@@ -84,6 +107,16 @@ import kotlin.math.sqrt
  *    边缘高光 Highlight + 顶部内收高光（sheen）+ 内阴影，深色保留内收边高光；
  * 4. 阴影更明显：18dp / 0.16（深 0.40）→ 28dp 偏移 10dp / 0.26（深 0.58），把弹窗从背景里托起来。
  */
+/** drawBackdrop 只用来画阴影/高光/圆角裁切，背景内容自己画，故传一个不画任何内容的 backdrop。 */
+private val LabIosEmptyBackdrop = object : Backdrop {
+    override val isCoordinatesDependent: Boolean = false
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?
+    ) {}
+}
+
 internal object LabIosDialogLook {
     const val blurDp = 10f
     const val lensHeightDp = 14f
@@ -209,6 +242,18 @@ fun LabIosDialogHost(
     val visible = state.visible
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val view = LocalView.current
+    var windowSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
+    // 弹窗玻璃的真实背景快照：打开当帧用 PixelCopy 抓主窗口（此时弹窗刚开始透明展开），
+    // 后面在弹窗内用 BlurEffect + drawImage 画出真正被模糊/拉软的背景。
+    // （真机上直接拿 kyant LayerBackdrop 采样或 drawLayer 嵌套都会画不出内容，只剩 80% 底色透出清晰文字。）
+    LaunchedEffect(visible, entry.token) {
+        if (visible) {
+            windowSnapshot = captureLabDialogWindowSnapshot(view)
+        } else {
+            windowSnapshot = null
+        }
+    }
 
     val openSpec = remember { spring(dampingRatio = 0.76f, stiffness = 185f, visibilityThreshold = 0.0005f) }
     val closeSpec = remember { spring(dampingRatio = 0.80f, stiffness = 165f, visibilityThreshold = 0.0005f) }
@@ -288,7 +333,8 @@ fun LabIosDialogHost(
             hostOrigin = hostOrigin,
             progress = { progress.value },
             dark = dark,
-            backdrop = backdrop
+            backdrop = backdrop,
+            windowSnapshot = windowSnapshot
         )
         if (interactive && !visible) {
             OutsideTapScrim(anchorLocal = anchorHoleLocal, onClick = {})
@@ -302,7 +348,8 @@ private fun LabIosMorphDialogLayer(
     hostOrigin: Offset,
     progress: () -> Float,
     dark: Boolean,
-    backdrop: Backdrop
+    backdrop: Backdrop,
+    windowSnapshot: ImageBitmap?
 ) {
     val density = LocalDensity.current
     val colors = MaterialTheme.colorScheme
@@ -440,15 +487,11 @@ private fun LabIosMorphDialogLayer(
 
         val glassModifier: Modifier = when {
             useGlass && backdrop != null -> Modifier.drawBackdrop(
-                backdrop = backdrop,
+                // 背景内容改由下方 Canvas 自己按窗口坐标画进 BlurEffect 层；
+                // 这里只借 drawBackdrop 的圆角裁切 / 阴影 / 高光，传入一个什么都不画的空 backdrop。
+                backdrop = LabIosEmptyBackdrop,
                 shape = { shape },
-                effects = {
-                    vibrancy()
-                    blur(glassEffects.blurPx)
-                    // 注意：不要再叠 kyant 的 lens()。该 SDF 折射 runtime shader 在真机（Android 17）
-                    // 上会让整条 RenderEffect 链失效/输出透明，导致玻璃面板只剩 80% 透明底色、
-                    // 背后的文字完全不被模糊。这里与 Mochi 原版下拉一致，只做 vibrancy + 强模糊。
-                },
+                effects = { },
                 highlight = { Highlight.Default.copy(alpha = if (dark) 0.45f else 1f) },
                 shadow = {
                     Shadow(
@@ -464,25 +507,6 @@ private fun LabIosMorphDialogLayer(
                         radius = 10.dp,
                         offset = DpOffset(0.dp, 1.dp),
                         color = Color.White.copy(alpha = if (dark) 0.10f else 0.50f)
-                    )
-                },
-                onDrawSurface = {
-                    if (dark) {
-                        drawRect(Color(0xFF26262A).copy(alpha = LabIosDialogLook.tintDark))
-                    } else {
-                        drawRect(Color.White.copy(alpha = LabIosDialogLook.tintLight))
-                    }
-                },
-                onDrawFront = {
-                    // 顶部内收高光（sheen）：把「玻璃很薄、有弧度」的感觉托出来
-                    val sheen = if (dark) LabIosDialogLook.sheenDark else LabIosDialogLook.sheenLight
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = sheen), Color.Transparent),
-                            startY = 0f,
-                            endY = size.height * 0.55f
-                        ),
-                        cornerRadius = CornerRadius(frame.radiusPx, frame.radiusPx)
                     )
                 }
             )
@@ -503,7 +527,67 @@ private fun LabIosMorphDialogLayer(
                             Modifier.fitGlassEdgeHighlight(shape, alpha = 0.34f)
                         } else Modifier
                     )
-            )
+            ) {
+                if (useGlass) {
+                    if (windowSnapshot != null) {
+                        // 真实背景模糊：打开当帧用 PixelCopy 抓到的整窗快照按窗口坐标画入本面板，
+                        // 再用 GraphicsLayer 的 BlurEffect 糊化（真机上 kyant 的 LayerBackdrop 采样 / drawLayer 嵌套都画不出内容，
+                        // 只有 drawImage 这条路径确定会真正画进 BlurEffect 层）。
+                        // 顺便把快照等比放大一点（1.06）做类似原版折射的「背景被挤开/变形」感。
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    val blurPx = LabIosDialogLook.blurDp.dp.toPx()
+                                    compositingStrategy = CompositingStrategy.Offscreen
+                                    renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                                }
+                        ) {
+                            Canvas(Modifier.matchParentSize()) {
+                                val gx = hostOrigin.x + frame.left
+                                val gy = hostOrigin.y + frame.top
+                                val zoom = 1.06f
+                                val cx = size.width / 2f
+                                val cy = size.height / 2f
+                                // 让背景以面板中心略微放大，文字边缘会产生轻微形变/弯曲感
+                                scale(zoom, zoom, Offset(cx, cy)) {
+                                    drawImage(
+                                        image = windowSnapshot,
+                                        topLeft = Offset(-gx, -gy)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // 快照还没回调的 1~2 帧：先铺不透明底色，避免背景清晰文字从玻璃底下直接透出来闪一下。
+                        Canvas(Modifier.matchParentSize()) {
+                            drawRect(
+                                if (dark) Color(0xFF26262A) else Color(0xFFF1F1F4)
+                            )
+                        }
+                    }
+                    // 玻璃膜厚（深色 #26262A 80% / 浅色白膜 55%）
+                    Canvas(Modifier.matchParentSize()) {
+                        if (dark) {
+                            drawRect(Color(0xFF26262A).copy(alpha = LabIosDialogLook.tintDark))
+                        } else {
+                            drawRect(Color.White.copy(alpha = LabIosDialogLook.tintLight))
+                        }
+                    }
+                    // 顶部内收高光（sheen）：把「玻璃很薄、有弧度」的感觉托出来
+                    Canvas(Modifier.matchParentSize()) {
+                        val sheen = if (dark) LabIosDialogLook.sheenDark else LabIosDialogLook.sheenLight
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.White.copy(alpha = sheen), Color.Transparent),
+                                startY = 0f,
+                                endY = size.height * 0.55f
+                            ),
+                            cornerRadius = CornerRadius(frame.radiusPx, frame.radiusPx)
+                        )
+                    }
+                }
+            }
         }).first().measure(Constraints.fixed(glassW, glassH))
 
         layout(constraints.maxWidth, constraints.maxHeight) {
@@ -511,6 +595,34 @@ private fun LabIosMorphDialogLayer(
             contentPlaceable.place(pos.x.roundToInt(), pos.y.roundToInt())
         }
     }
+}
+
+private suspend fun captureLabDialogWindowSnapshot(view: View): ImageBitmap? {
+    if (view.width <= 0 || view.height <= 0) return null
+    val window = view.findLabDialogActivityWindow() ?: return null
+    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    return suspendCancellableCoroutine { cont ->
+        PixelCopy.request(
+            window,
+            android.graphics.Rect(0, 0, view.width, view.height),
+            bitmap,
+            { result ->
+                if (cont.isActive) {
+                    cont.resume(if (result == PixelCopy.SUCCESS) bitmap.asImageBitmap() else null)
+                }
+            },
+            Handler(Looper.getMainLooper())
+        )
+    }
+}
+
+private fun View.findLabDialogActivityWindow(): Window? {
+    var ctx = context
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx.window
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 private class LabIosGlassEffect(

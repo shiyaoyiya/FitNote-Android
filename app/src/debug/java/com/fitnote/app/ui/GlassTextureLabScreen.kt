@@ -44,9 +44,16 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +77,7 @@ import com.fitnote.app.ui.components.rememberGlassMoreMenuState
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
 import com.fitnote.app.ui.theme.onTapOrigin
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -123,6 +131,9 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
     // 注意不能用包含按钮本身的 labBackdrop 做 LocalSurfaceBackdrop（会形成图层自引用，RenderNode
     // 树成环导致 RenderThread SIGSEGV），所以给每个测试卡片的 LabGlassWall 单独录一层 backdrop。
     val labBackdrop = rememberLayerBackdrop()
+    // 记录 labBackdrop 层在窗口中的原点（真机直接让 kyant LayerBackdrop 自己换算坐标会拿不到位置，
+    // 弹窗玻璃改由自己按窗口坐标把页面图层画进 BlurEffect 层，保证背景文字真正被模糊）。
+    val labBackdropOrigin = remember { FloatArray(2) }
     val ambientBackdrop = LocalSurfaceBackdrop.current
     val menuWallBackdrop = rememberLayerBackdrop()
     val menuGlassBackdrop = if (ambientBackdrop != null) {
@@ -171,6 +182,11 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .layerBackdrop(labBackdrop)
+                    .onGloballyPositioned {
+                        val p = it.positionInWindow()
+                        labBackdropOrigin[0] = p.x
+                        labBackdropOrigin[1] = p.y
+                    }
                     .mochiBackdropSource(mochiMenuBackdrop)
                     .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
