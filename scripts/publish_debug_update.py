@@ -7,12 +7,15 @@
      （调试包只读 update-debug.json，正式版只读 update.json，本脚本永远不碰 update.json）
   4. 从公网回读清单与 APK 校验，并在真机 46edb721 在线时 adb install -r；
      安装成功后自动执行 ART 全量 AOT 编译（speed），否则侧载新包会退回 verify，全程解释/JIT 执行
+  5. 发布成功后自动提交当前改动、追加更新账本并提交、打 debug-<versionName> 标签，
+     再把当前提交和标签推到 GitHub main（不需要推送时加 --no-git）
 
 用法（本机）：
   & D:\\家政系统\\housekeeping-system\\.venv\\Scripts\\python.exe D:\\FitNote\\scripts\\publish_debug_update.py
   ... --skip-build --notes "自定义更新说明"
   ... --bump            # 发布前自动把 versionCode +1、versionName 末段 +1（改完代码发布时建议带上）
   ... --no-adb          # 不装手机
+  ... --no-git          # 不自动 commit / 记账 / 打标签 / 推送
   ... --force           # 清单 force=true
   ... --min-version-code 1
 
@@ -244,9 +247,12 @@ def adb_aot_compile(pkg=DEBUG_PKG):
         print("  警告：AOT 后 ART 状态为 %s（预期 speed），部分代码可能仍走解释/JIT" % status)
 
 
-def _git(*args):
-    r = subprocess.run(["git"] + list(args), cwd=REPO, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
+def _git(*args, timeout=180):
+    try:
+        r = subprocess.run(["git"] + list(args), cwd=REPO, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "", "git 命令超时: git " + " ".join(args)
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
 
 
@@ -308,10 +314,69 @@ def tag_release(version_name, commit):
         print("== 警告：创建标签 %s 失败: %s" % (tag, err))
 
 
+def git_publish(version_code, version_name, size, sha, notes):
+    """发布成功后自动：提交当前代码改动 -> 记账 -> 提交账本 -> 打 debug tag -> 推 main 和 tag 到 GitHub。
+
+    任何一步失败只打印警告并保留本地结果，不影响已经上传成功的调试包。
+    """
+    ledger_paths = [os.path.relpath(LEDGER_JSONL, REPO).replace("\\", "/"),
+                    os.path.relpath(CHANGELOG_MD, REPO).replace("\\", "/")]
+    ok = True
+
+    # 1) 提交本次发布的代码改动（账本文件留到记账后单独提交）
+    _git("add", "-A")
+    for p in ledger_paths:
+        _git("reset", "-q", "--", p)
+    code, _, _ = _git("diff", "--cached", "--quiet")
+    if code != 0:
+        subject = "chore(debug): 发布调试包 v%s (versionCode %s)" % (version_name, version_code)
+        rc, out, err = _git("commit", "-m", subject, "-m", notes)
+        if rc == 0:
+            print("== 已自动提交代码: %s" % subject)
+        else:
+            ok = False
+            print("== 警告：自动提交代码失败: %s" % (err or out))
+    else:
+        print("== 工作区没有需要提交的代码改动，跳过代码提交")
+
+    # 2) 记下本次对应的提交号（此时账本还没写入，工作区是否干净如实反映代码提交结果）
+    code, head, _ = _git("rev-parse", "--short", "HEAD")
+    commit = head if code == 0 else ""
+    code2, status, _ = _git("status", "--porcelain")
+    if code == 0 and code2 == 0 and status:
+        commit = (commit + "-dirty") if commit else "dirty"
+    record_history(version_code, version_name, size, sha, notes, commit)
+
+    # 3) 提交账本
+    _git("add", "--", *ledger_paths)
+    code, _, _ = _git("diff", "--cached", "--quiet")
+    if code != 0:
+        rc, out, err = _git("commit", "-m", "docs(update): 记录调试包 v%s" % version_name)
+        if rc == 0:
+            print("== 已自动提交更新账本: v%s" % version_name)
+        else:
+            ok = False
+            print("== 警告：账本提交失败: %s" % (err or out))
+
+    # 4) 打标签并把当前提交与标签推到 GitHub 的 main
+    tag_release(version_name, commit or "HEAD")
+    tag = "debug-%s" % version_name
+    rc, out, err = _git("push", "origin", "HEAD:main", "refs/tags/" + tag)
+    if rc == 0:
+        print("== 已推送到 GitHub: main + %s" % tag)
+    else:
+        ok = False
+        print("== 警告：自动推送失败（本地提交与标签已保留，稍后可手动 git push origin HEAD:main refs/tags/%s）: %s"
+              % (tag, err or out))
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--no-adb", action="store_true")
+    ap.add_argument("--no-git", action="store_true",
+                    help="发布成功后不自动提交/记账/打标签/推送（默认全部自动做）")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--min-version-code", type=int, default=1)
     ap.add_argument("--notes", default=DEFAULT_NOTES,
@@ -405,9 +470,12 @@ def main():
     print("== 公网校验通过: update-debug.json 200 application/json; APK HTTP %s, Content-Length=%s, Cache-Control=%s" % (
         s, h.get("Content-Length"), h.get("Cache-Control")))
 
-    commit = git_release_state()
-    record_history(version_code, version_name, size, sha, args.notes, commit)
-    tag_release(version_name, commit or "HEAD")
+    if args.no_git:
+        commit = git_release_state()
+        record_history(version_code, version_name, size, sha, args.notes, commit)
+        tag_release(version_name, commit or "HEAD")
+    else:
+        git_publish(version_code, version_name, size, sha, args.notes)
 
     if not args.no_adb:
         adb_install(APK)

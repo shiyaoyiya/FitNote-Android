@@ -35,3 +35,5 @@ backend/server/*report*.txt
 # 本地代码图谱分析缓存与 Compose 源码参考副本，不入库
 graphify-out/
 commonMain/
+# 本地宣传片素材与成片（体积大，不入库）
+promo/

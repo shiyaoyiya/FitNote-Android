@@ -127,9 +127,9 @@ http://47.106.64.79:814/fitnote/update-debug.json  （调试包 com.fitnote.app.
 4. 在服务器 `sha256sum` 核对一致，再从公网回读 `http://47.106.64.79:814/fitnote/update-debug.json` 和 APK 验证 200 与校验值
 5. 真机 `46edb721` 连着就顺手 `adb install -r`；没连着会跳过并提示
 6. 安装成功后自动执行 `cmd package compile -m speed -f com.fitnote.app.debug` 做全量 AOT，并用 `pm art dump` 回读确认 `status=speed`（侧载新包默认是 `verify`，不编译会全走解释/JIT）
-7. 发布成功后自动记账：向 `docs/update/debug-history.jsonl` 追加一条记录（版本、时间、大小、sha256、说明、当时 git 提交），同步在可读版 `docs/update/CHANGELOG-debug.md` 末尾追加一行，并打一个本地轻量标签 `debug-<versionName>`（之后 `git push origin main` + `git push origin debug-<versionName>` 即可）；没传 `--notes` 时用当前最新 git 提交标题作为更新说明
+7. 发布成功后自动完成 git 收尾：把当前代码改动提交为 `chore(debug): 发布调试包 v<versionName>` → 向 `docs/update/debug-history.jsonl` 追加一条记录并提交为 `docs(update): 记录调试包 v<versionName>`（同时同步可读版 `docs/update/CHANGELOG-debug.md`）→ 打本地轻量标签 `debug-<versionName>` → 执行 `git push origin HEAD:main refs/tags/debug-<versionName>` 推到 GitHub。任何一步失败只会打印警告并保留本地提交/标签，不影响已经上传成功的调试包；不想自动提交推送时加 `--no-git`。`promo/` 已加入 `.gitignore`，不会被自动提交带入
 
-常用参数：`--bump`（先自动把 `versionCode` +1、`versionName` 末段 +1，再构建上传，**改完代码发布时默认带这个**）、`--skip-build`（只重新上传当前 APK）、`--no-adb`、`--force`、`--min-version-code N`、`--notes "更新说明"`（不传则取最新 git 提交标题）。带 `--bump` 后手机「检查更新」会明确显示“发现新版本 v1.1.x”，安装后版本号也对得上。
+常用参数：`--bump`（先自动把 `versionCode` +1、`versionName` 末段 +1，再构建上传，**改完代码发布时默认带这个**）、`--skip-build`（只重新上传当前 APK）、`--no-adb`、`--no-git`、`--force`、`--min-version-code N`、`--notes "更新说明"`（不传则取最新 git 提交标题）。带 `--bump` 后手机「检查更新」会明确显示“发现新版本 v1.1.x”，安装后版本号也对得上。
 
 服务器侧布局（已配置好）：nginx 814 站点新增 `location /fitnote/ { alias /opt/fitnote/update/; add_header Cache-Control "no-cache" always; }`，文件放在 `/opt/fitnote/update/`，公网地址 `http://47.106.64.79:814/fitnote/...`。
 
