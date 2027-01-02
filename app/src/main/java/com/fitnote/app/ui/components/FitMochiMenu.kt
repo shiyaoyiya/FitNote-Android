@@ -293,6 +293,30 @@ internal class FitMochiMenuState {
     }
 }
 
+/** 下拉菜单触发按钮右侧的向下箭头：用画布折线绘制，几何中心与文字中线严格对齐（文字字形「⌄」会偏低）。 */
+@Composable
+internal fun FitMenuChevron(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 10.dp
+) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = 1.5.dp.toPx()
+        val path = Path().apply {
+            moveTo(w * 0.16f, h * 0.34f)
+            lineTo(w * 0.50f, h * 0.67f)
+            lineTo(w * 0.84f, h * 0.34f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
 @Composable
 internal fun FitMochiMenuTrigger(
     host: FitMochiMenuState,
@@ -461,12 +485,7 @@ internal fun FitMochiMenuTrigger(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.width(2.dp))
-            Text(
-                text = "⌄",
-                style = resolvedStyle.copy(fontSize = 13.sp),
-                color = colors.onSurface.copy(alpha = 0.72f),
-                fontWeight = FontWeight.SemiBold
-            )
+            FitMenuChevron(color = colors.onSurface.copy(alpha = 0.72f))
         }
     }
 }
@@ -717,13 +736,7 @@ internal fun FitMochiMenuOverlayHost(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.width(2.dp))
-                            Text(
-                                text = "⌄",
-                                style = entry.textStyle.copy(fontSize = 13.sp),
-                                color = colors.onSurface.copy(alpha = 0.72f),
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.graphicsLayer { translationY = (-2).dp.toPx() }
-                            )
+                            FitMenuChevron(color = colors.onSurface.copy(alpha = 0.72f))
                         }
                     }
                 }).first().measure(Constraints.fixed(anchorW.roundToInt().coerceAtLeast(1), anchorH.roundToInt().coerceAtLeast(1)))

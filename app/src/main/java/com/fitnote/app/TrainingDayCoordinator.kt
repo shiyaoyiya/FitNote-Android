@@ -35,11 +35,12 @@ internal class TrainingDayCoordinator(
     dayTemplates: StateFlow<List<DayTemplateEntity>>,
     timer: StateFlow<RestTimerEntity?>,
     defaultRestSeconds: () -> Int,
-    notify: (String) -> Unit
+    notify: (String) -> Unit,
+    onTrainingFinished: () -> Unit = {}
 ) {
     private val sessions = TrainingSessionCoordinator(
         app, db, scope, localBackups, days, entries, stages, dayActions, templates,
-        plan, planSlots, dayTemplates, timer, defaultRestSeconds, notify
+        plan, planSlots, dayTemplates, timer, defaultRestSeconds, notify, onTrainingFinished
     )
     private val entriesCoordinator = TrainingEntryCoordinator(db, scope, sessions, notify)
     private val commands = TrainingDayCommandCoordinator(
@@ -115,6 +116,8 @@ internal class TrainingDayCoordinator(
     fun tick() = sessions.tick()
     fun retryBackup(sessionKey: String) = sessions.retryBackup(sessionKey)
     suspend fun reconcileSessions(now: Long = System.currentTimeMillis()) = sessions.reconcileSessions(now)
+    suspend fun isTrainingActiveNow(date: String = LocalDate.now().toString()): Boolean =
+        sessions.isTrainingActiveNow(date)
     fun resolve(date: String, day: DayEntity?, idleMinutes: Int): SessionResolution =
         sessions.resolve(date, day, idleMinutes)
     fun suggestedTemplateIndex(date: LocalDate): Int? = sessions.suggestedTemplateIndex(date)

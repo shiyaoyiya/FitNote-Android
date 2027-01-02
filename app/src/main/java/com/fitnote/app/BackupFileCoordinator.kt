@@ -8,6 +8,7 @@ import com.fitnote.app.backup.AndroidBackupFileAccess
 import com.fitnote.app.backup.AUTO_BACKUP_KEEP
 import com.fitnote.app.backup.AutoBackupStore
 import com.fitnote.app.backup.BACKUP_SHARE_CACHE_PATH
+import com.fitnote.app.backup.BackupContentFingerprint
 import com.fitnote.app.backup.BackupDirectoryDocument
 import com.fitnote.app.backup.BackupDirectoryFile
 import com.fitnote.app.backup.BackupDirectoryManager
@@ -514,11 +515,12 @@ internal class BackupFileCoordinator(
                     )
                     localBackupProgress.value = 0.82f
                     localBackups.recordSuccessfulBackup(prepared)
-                    // 手动保存到目录成功：计入“今天本地已备份”，当天的自动备份会跳过本地通道。
+                    // 手动保存到目录成功：更新本地内容对比基准，之后没新内容时自动检查不会重复写入。
                     autoBackupStore.markLocalSuccess(
                         LocalDate.now().toString(),
                         System.currentTimeMillis(),
-                        manual = true
+                        manual = true,
+                        fingerprint = runCatching { BackupContentFingerprint.of(prepared.content) }.getOrNull()
                     )
                     localBackupProgress.value = 0.92f
                     val refresh = runCatching { freshFirstPageState(treeUri, writable = true) }

@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fitnote.app.backup.AutoBackupChannelStatus
+import com.fitnote.app.backup.AutoBackupCheckResult
 import com.fitnote.app.backup.AutoBackupOutcome
 import com.fitnote.app.backup.AutoBackupState
 import com.fitnote.app.ui.components.DialogCloseIcon
@@ -68,11 +69,11 @@ internal fun autoBackupMoreTrailing(state: AutoBackupState, today: String = Loca
     if (state.running) return "备份中…"
     val channels = listOf(state.cloud, state.local)
     val todaySuccess = channels
-        .filter { it.outcome == AutoBackupOutcome.SUCCESS && it.day == today }
-        .maxByOrNull { it.atMillis }
+        .filter { it.successDay == today && it.successAtMillis > 0L }
+        .maxByOrNull { it.successAtMillis }
     if (todaySuccess != null) {
-        val time = formatAutoBackupTime(todaySuccess.day, todaySuccess.atMillis, today)
-        val label = if (todaySuccess.manual) "已手动备份" else "成功"
+        val time = formatAutoBackupTime(todaySuccess.successDay, todaySuccess.successAtMillis, today)
+        val label = if (todaySuccess.outcome == AutoBackupOutcome.SUCCESS && todaySuccess.manual) "已手动备份" else "成功"
         return if (time.isEmpty()) label else "$time $label"
     }
     val latest = channels.filter { it.outcome != null }.maxByOrNull { it.atMillis } ?: return "已开启"
@@ -90,7 +91,7 @@ internal fun autoBackupMoreTrailing(state: AutoBackupState, today: String = Loca
 internal fun autoBackupBackupPageHint(state: AutoBackupState, today: String = LocalDate.now().toString()): String {
     if (!state.enabled) return "自动备份：未开启（可在日历右上角「更多」里开启）"
     val summary = autoBackupSummary(state, today)
-    return "自动备份：已开启，每天首次进入时执行 · " +
+    return "自动备份：已开启，每次打开时检查 · " +
         if (state.running) "正在备份…" else (summary?.let { "上次：$it" } ?: "尚未执行")
 }
 
@@ -115,23 +116,43 @@ internal fun autoBackupSummary(state: AutoBackupState, today: String = LocalDate
     return if (prefix.isEmpty()) label else "$prefix $label"
 }
 
-/** 设置弹窗里单个通道的详细状态行。 */
+/** 设置弹窗里单个通道的详细状态：最近备份结果 + 最近一次检查的结果（两行）。 */
 internal fun autoBackupChannelLine(
     label: String,
     status: AutoBackupChannelStatus,
     today: String = LocalDate.now().toString()
 ): String {
-    val outcome = status.outcome ?: return "$label：尚未执行"
-    val whenText = formatAutoBackupTime(status.day, status.atMillis, today)
-    val timePart = if (whenText.isEmpty()) "" else "$whenText "
-    return when (outcome) {
-        AutoBackupOutcome.SUCCESS ->
-            "$label：$timePart${if (status.manual) "手动备份完成" else "自动备份完成"}"
-        AutoBackupOutcome.FAILED ->
-            "$label：${timePart}失败（${shortReason(status.message)}）"
-        AutoBackupOutcome.SKIPPED ->
-            "$label：${timePart}已跳过（${shortReason(status.message)}）"
+    val backupText = when (status.outcome) {
+        null -> "尚未备份"
+        AutoBackupOutcome.SUCCESS -> {
+            val whenText = formatAutoBackupTime(status.day, status.atMillis, today)
+            val timePart = if (whenText.isEmpty()) "" else "$whenText "
+            "$timePart${if (status.manual) "手动备份完成" else "自动备份完成"}"
+        }
+        AutoBackupOutcome.FAILED -> {
+            val whenText = formatAutoBackupTime(status.day, status.atMillis, today)
+            val timePart = if (whenText.isEmpty()) "" else "$whenText "
+            "${timePart}失败（${shortReason(status.message)}）"
+        }
+        AutoBackupOutcome.SKIPPED -> {
+            val whenText = formatAutoBackupTime(status.day, status.atMillis, today)
+            val timePart = if (whenText.isEmpty()) "" else "$whenText "
+            "${timePart}已跳过（${shortReason(status.message)}）"
+        }
     }
+    val checkText = status.checkResult?.let { result ->
+        val whenText = formatAutoBackupTime(status.checkDay, status.checkAtMillis, today)
+        val timePart = if (whenText.isEmpty()) "" else "$whenText · "
+        val labelText = when (result) {
+            AutoBackupCheckResult.BACKED_UP -> "已备份"
+            AutoBackupCheckResult.NO_CHANGE -> "无新内容"
+            AutoBackupCheckResult.FAILED -> "失败（${shortReason(status.checkMessage)}）"
+            AutoBackupCheckResult.SKIPPED -> "已跳过（${shortReason(status.checkMessage)}）"
+            AutoBackupCheckResult.DEFERRED -> "训练中，结束后自动备份"
+        }
+        "${label}最近检查：$timePart$labelText"
+    } ?: "${label}最近检查：尚未检查"
+    return "${label}最近备份：$backupText\n$checkText"
 }
 
 @Composable
@@ -166,9 +187,9 @@ internal fun AutoBackupSettingsDialogContent(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("开启每日自动备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("开启自动备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "每天首次进入软件时自动执行一次",
+                    "每次打开软件时检查，有新增内容才备份；训练中顺延到训练结束",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )
@@ -183,9 +204,10 @@ internal fun AutoBackupSettingsDialogContent(
         HorizontalDivider(color = colors.primary.copy(alpha = 0.18f))
         Text("规则说明", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         AutoBackupRuleLine("云端：已登录时上传一份完整快照；云端合计最多保留 10 份（手动 + 自动），超出由服务端自动删除最旧的。")
-        AutoBackupRuleLine("本地：已选择备份目录且可写时保存一份完整快照；只清理自动文件、保留最近 10 份，手动保存的文件不会被自动删除。")
-        AutoBackupRuleLine("跳过规则：当天该通道已经手动备份成功，就不再重复自动备份；手动删掉今天的自动备份后当天不会补传。")
-        AutoBackupRuleLine("失败重试：当天失败后，之后每次回到软件都会重试，直到当天成功一次；不弹通知、不弹窗。")
+        AutoBackupRuleLine("本地：已选择备份目录且可写时保存一份完整快照；只清理自动文件、保留最近 10 份，手动文件不会被自动删除。")
+        AutoBackupRuleLine("检查规则：每次打开软件（以及训练结束）时会与上一次成功备份对比，有变化才备份；没有变化不生成文件；只改深色模式、液态玻璃这类本机外观不算变化。")
+        AutoBackupRuleLine("手动备份：手动备份同样会更新对比基准，之后没变化不会重复自动备份。")
+        AutoBackupRuleLine("失败与跳过：失败等下次打开软件时自动重试；未登录/未选目录会跳过并显示原因；不弹通知、不弹窗。")
         AutoBackupRuleLine("开关只保存在本机，不随备份迁移。")
         HorizontalDivider(color = colors.primary.copy(alpha = 0.18f))
         Text("最近结果", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
@@ -204,7 +226,7 @@ internal fun AutoBackupSettingsDialogContent(
         if (state.enabled) {
             Spacer(Modifier.height(2.dp))
             LiquidGlassButton(
-                text = if (state.running) "备份中…" else "立即重试",
+                text = if (state.running) "备份中…" else "立即检查并备份",
                 onClick = onRetry,
                 enabled = !state.running,
                 compact = true,

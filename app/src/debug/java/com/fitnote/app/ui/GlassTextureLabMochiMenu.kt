@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnote.app.ui.components.FitDarkPalette
+import com.fitnote.app.ui.components.FitMenuChevron
 import com.fitnote.app.ui.components.GlassDialogDebugMotion
 import com.fitnote.app.ui.components.fitGlassHighlight
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
@@ -271,11 +272,6 @@ fun LabMochiDropdown(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
         label = "labNewTriggerPress"
     )
-    val arrow by animateFloatAsState(
-        targetValue = if (host.visible) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 438f),
-        label = "labNewTriggerArrow"
-    )
     var anchorWindow by remember { mutableStateOf(Rect.Zero) }
     var cornerPx by remember { mutableFloatStateOf(0f) }
 
@@ -363,16 +359,7 @@ fun LabMochiDropdown(
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
-            Text(
-                text = "⌄",
-                color = colors.onSurface.copy(alpha = 0.72f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.graphicsLayer {
-                    rotationZ = arrow
-                    translationY = (-2).dp.toPx()
-                }
-            )
+            FitMenuChevron(color = colors.onSurface.copy(alpha = 0.72f))
         }
     }
 }
@@ -601,13 +588,7 @@ fun LabMochiMenuOverlayHost(
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "⌄",
-                                color = colors.onSurface.copy(alpha = 0.72f),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.graphicsLayer { translationY = (-2).dp.toPx() }
-                            )
+                            FitMenuChevron(color = colors.onSurface.copy(alpha = 0.72f))
                         }
                     }
                 }).first().measure(Constraints.fixed(anchorW.roundToInt().coerceAtLeast(1), anchorH.roundToInt().coerceAtLeast(1)))

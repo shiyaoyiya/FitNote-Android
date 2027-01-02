@@ -1028,9 +1028,7 @@ private fun LegacyGlassMenuDropdown(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.width(4.dp))
-            Text(
-                "▾",
-                style = labelTextStyle,
+            FitMenuChevron(
                 color = if (expanded) colors.primary else colors.onSurfaceVariant
             )
         }

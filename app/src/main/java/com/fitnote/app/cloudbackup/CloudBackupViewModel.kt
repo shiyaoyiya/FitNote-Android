@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.fitnote.app.account.AccountSession
 import com.fitnote.app.account.SessionState
 import com.fitnote.app.backup.AutoBackupStore
+import com.fitnote.app.backup.BackupContentFingerprint
 import com.fitnote.app.backup.BackupGateway
 import com.fitnote.app.backup.FileBackupBaselineStore
 import com.fitnote.app.backup.IncrementalBackupService
@@ -41,14 +42,15 @@ class CloudBackupViewModel(app: Application) : AndroidViewModel(app) {
         onBackupSucceeded = { snapshot ->
             withContext(Dispatchers.IO) {
                 incrementalBackups.recordSuccessfulBackup(snapshot)
-                // 手动上传成功：计入“今天云端已备份”，当天的自动备份会跳过云端通道。
+                // 手动上传成功：更新该账号的内容对比基准，之后没新内容时自动检查不会重复上传。
                 val key = currentAccountKey
                 if (key != null) {
                     autoBackupStore.markCloudSuccess(
                         java.time.LocalDate.now().toString(),
                         System.currentTimeMillis(),
                         key,
-                        manual = true
+                        manual = true,
+                        fingerprint = runCatching { BackupContentFingerprint.of(snapshot) }.getOrNull()
                     )
                 }
             }

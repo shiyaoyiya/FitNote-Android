@@ -46,7 +46,9 @@ internal class TrainingSessionCoordinator(
     private val dayTemplates: StateFlow<List<DayTemplateEntity>>,
     private val timer: StateFlow<RestTimerEntity?>,
     private val defaultRestSeconds: () -> Int,
-    private val notify: (String) -> Unit
+    private val notify: (String) -> Unit,
+    /** 训练结束（手动、自动收起、超时自动完成）时通知自动备份立即补抓。 */
+    private val onTrainingFinished: () -> Unit = {}
 ) {
     private val dao = db.dao()
 
@@ -99,6 +101,7 @@ internal class TrainingSessionCoordinator(
             localBackups.saveAutoBackup(key)
         }
         notify("训练已结束")
+        onTrainingFinished()
     }
 
     /**
@@ -141,6 +144,7 @@ internal class TrainingSessionCoordinator(
             localBackups.saveAutoBackup(key)
         }
         notify("训练已结束")
+        onTrainingFinished()
     }
 
     fun startRest(seconds: Int? = null, label: String? = null, date: String? = null) = scope.launch(Dispatchers.IO) {
@@ -243,6 +247,8 @@ internal class TrainingSessionCoordinator(
         val idleMinutes = configuredIdleMinutes()
         val restRunning = (runCatching { dao.timer() }.getOrNull() ?: timer.value)
             ?.let { it.running && (it.endAt ?: 0L) > now } == true
+        val todayDate = today()
+        var completedToday = false
         allDays.forEach { day ->
             val dayPlanned = allPlanned.filter { it.date == day.date && it.included }
             val dayValid = allEntries.filter {
@@ -274,8 +280,25 @@ internal class TrainingSessionCoordinator(
                 val key = "${day.date}:${facts.startedAt ?: ended}"
                 val exists = dao.backupRecords().any { it.sessionKey == key && it.success }
                 if (!exists) localBackups.saveAutoBackup(key)
+                if (day.date == todayDate) completedToday = true
             }
         }
+        if (completedToday) onTrainingFinished()
+    }
+
+    /** 当前是否正处于训练中（今天的会话解析为 ACTIVE，包含组间休息计时）。 */
+    suspend fun isTrainingActiveNow(date: String = today()): Boolean {
+        val day = dao.days().firstOrNull { it.date == date } ?: return false
+        val facts = databaseSessionFacts(day)
+        val now = System.currentTimeMillis()
+        val restRunning = (runCatching { dao.timer() }.getOrNull() ?: timer.value)
+            ?.let { it.running && (it.endAt ?: 0L) > now } == true
+        return TrainingRules.resolveSession(
+            facts,
+            now,
+            idleMinutes = configuredIdleMinutes(),
+            restTimerActive = restRunning
+        ).state == SessionState.ACTIVE
     }
 
     fun resolve(date: String, day: DayEntity?, idleMinutes: Int): SessionResolution {

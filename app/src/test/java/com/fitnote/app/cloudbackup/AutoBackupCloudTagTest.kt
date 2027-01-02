@@ -23,11 +23,14 @@ class AutoBackupCloudTagTest {
     @Test
     fun autoUploadFileNameIsTaggedAsAuto() {
         assertTrue(isAutoBackupCloudRecord(record("fitnote-auto_2026-12-22-074000.json", null)))
-        assertTrue(isAutoBackupCloudRecord(record("FITNOTE-AUTO_abc.json", "每日自动备份")))
+        assertTrue(isAutoBackupCloudRecord(record("FITNOTE-AUTO_abc.json", "自动备份")))
+        assertTrue(isAutoBackupCloudRecord(record("fitnote-auto_2027-01-03-080000.json", "自动备份")))
     }
 
     @Test
     fun autoUploadRemarkIsTaggedEvenWhenFileNameChanged() {
+        assertTrue(isAutoBackupCloudRecord(record("backup_123.json", "自动备份")))
+        // 旧版本写入的备注仍能识别
         assertTrue(isAutoBackupCloudRecord(record("backup_123.json", "每日自动备份")))
     }
 

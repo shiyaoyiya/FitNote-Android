@@ -18,15 +18,18 @@ data class CloudBackupRecord(
     val createTimeMillis: Long?
 )
 
-/** 每日自动备份上传时使用的文件名前缀与备注，用于在云端列表里识别并打「自动」标签。 */
+/** 自动备份上传时使用的文件名前缀与备注，用于在云端列表里识别并打「自动」标签。 */
 const val AUTO_BACKUP_CLOUD_FILE_PREFIX = "fitnote-auto"
-const val AUTO_BACKUP_CLOUD_NOTE = "每日自动备份"
+const val AUTO_BACKUP_CLOUD_NOTE = "自动备份"
+/** 旧版本自动备份写入的备注（新版本改为「自动备份」，旧记录仍要能识别）。 */
+const val AUTO_BACKUP_CLOUD_NOTE_LEGACY = "每日自动备份"
 
-/** 云端记录是否来自每日自动备份（旧记录只有备注能识别时也兼容）。 */
+/** 云端记录是否来自自动备份（旧记录只有备注能识别时也兼容）。 */
 fun isAutoBackupCloudRecord(record: CloudBackupRecord): Boolean {
     val fileName = record.fileName.trim().lowercase()
     if (fileName.startsWith(AUTO_BACKUP_CLOUD_FILE_PREFIX)) return true
-    return record.remark?.trim() == AUTO_BACKUP_CLOUD_NOTE
+    val remark = record.remark?.trim()
+    return remark == AUTO_BACKUP_CLOUD_NOTE || remark == AUTO_BACKUP_CLOUD_NOTE_LEGACY
 }
 
 data class CloudBackupPage(

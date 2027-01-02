@@ -395,6 +395,9 @@ private fun V4StandaloneMorphDialogLayer(
 
     val panelPosRef = remember(entry.token) { arrayOfNulls<Offset>(1) }
     val morphOffsetRef = remember(entry.token) { FloatArray(2) }
+    // 弹簧过冲（p > 1）时面板实际外框尺寸大于最终卡片，内容层/贴边高光必须按同一比例同步放大，
+    // 否则高光边框会停在最终位置不跟着外弹，看起来边框先落位、与弹窗分成两层。
+    val morphScaleRef = remember(entry.token) { FloatArray(2) { 1f } }
     val liquidGeom = remember(entry.token) { FloatArray(24) }
     val trailState = remember(entry.token) { V4StandaloneTrailState() }
     // 收起后半段内容已卸载，仍要按原来的内容高度算面板几何，避免液滴/面板尺寸跳变。
@@ -526,9 +529,15 @@ private fun V4StandaloneMorphDialogLayer(
                                 // 与下拉菜单同节奏：泡泡展开中后段内容才由糊缩变清晰，收起时先退场再缩回液滴。
                                 // ease-out 展开让外框在 0.62 前已能包住内容（覆盖率≈1），蓝板随面板显影、不再晚一步/悬空。
                                 alpha = v4StandaloneSmoothstep(0.62f, 0.90f, p)
-                                val s = lerp(0.78f, 1f, v4StandaloneSmoothstep(0.52f, 0.98f, p))
-                                scaleX = s
-                                scaleY = s
+                                if (p > 1f) {
+                                    // 跟随面板弹簧过冲：外框被弹大多少，内容和贴边高光就同步放大多少。
+                                    scaleX = morphScaleRef[0]
+                                    scaleY = morphScaleRef[1]
+                                } else {
+                                    val s = lerp(0.78f, 1f, v4StandaloneSmoothstep(0.52f, 0.98f, p))
+                                    scaleX = s
+                                    scaleY = s
+                                }
                                 transformOrigin = TransformOrigin.Center
                                 translationX = morphOffsetRef[0]
                                 translationY = morphOffsetRef[1]
@@ -614,6 +623,10 @@ private fun V4StandaloneMorphDialogLayer(
         val frameRect = Rect(frame.left, frame.top, frame.left + frame.width, frame.top + frame.height)
         morphOffsetRef[0] = frameRect.center.x - panelRect.center.x
         morphOffsetRef[1] = frameRect.center.y - panelRect.center.y
+        if (panelRect.width > 0f && panelRect.height > 0f) {
+            morphScaleRef[0] = frameRect.width / panelRect.width
+            morphScaleRef[1] = frameRect.height / panelRect.height
+        }
 
         val prevP = if (entry.adaptiveMotion && liquid) trailState.previousOf(pRaw) else null
         val trailActive = prevP != null &&

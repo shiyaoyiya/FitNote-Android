@@ -156,7 +156,8 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         dayTemplates = dayTemplates,
         timer = timer,
         defaultRestSeconds = { settings.value.defaultRestSeconds },
-        notify = ::notify
+        notify = ::notify,
+        onTrainingFinished = { autoBackup.onTrainingFinished() }
     )
     private val backupExchange = BackupExchangeCoordinator(
         app = app,
@@ -168,14 +169,20 @@ class FitNoteViewModel(app: Application) : AndroidViewModel(app) {
         reconcileSessions = { trainingDay.reconcileSessions() },
         notify = ::notify
     )
-    private val autoBackup = AutoBackupCoordinator(
-        app = app,
-        gateway = gateway,
-        localBackups = localBackups,
-        backupExchange = backupExchange,
-        store = autoBackupStore,
-        scope = viewModelScope
-    )
+    // lazy：AutoBackupCoordinator 需要读取 trainingDay 是否训练中，而 trainingDay 的训练结束
+    // 回调又指向 autoBackup，用 lazy 打破构造顺序上的循环引用（回调只在实际事件发生后才执行）。
+    private val autoBackup: AutoBackupCoordinator by lazy {
+        AutoBackupCoordinator(
+            app = app,
+            gateway = gateway,
+            localBackups = localBackups,
+            backupExchange = backupExchange,
+            store = autoBackupStore,
+            scope = viewModelScope,
+            isTrainingActive = { trainingDay.isTrainingActiveNow() },
+            notify = ::notify
+        )
+    }
 
     val autoBackupState: StateFlow<AutoBackupState> get() = autoBackup.state
 
