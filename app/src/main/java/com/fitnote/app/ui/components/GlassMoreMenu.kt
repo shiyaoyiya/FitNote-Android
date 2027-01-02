@@ -14,7 +14,10 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -680,69 +683,107 @@ private fun GlassMoreMenuOverlay(
                 max(anchorLocal.right, panelRect.right) + glassPad,
                 max(anchorLocal.bottom, panelRect.bottom) + glassPad
             ) else Rect.Zero
-            // 在组合阶段读取进度：kyant ShapeProvider 会按 Shape 实例缓存 Outline，如果 Shape 在
-            // createOutline 里才读 progress()，对象不变导致轮廓永远停在第一次算出的中间态（手机快帧率
-            // 会停在放大的圆球、面板不是圆角矩形）。每帧重组生成新 Shape，轮廓才会跟着动画走完。
-            val frameClock = progress()
-            val heroShape = object : Shape {
-                override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-                    val frame = glassMoreMenuMorphFrame(
-                        expanded, frameClock, anchorLocal, panelRect, panelCornerPx, densityPx
-                    )
-                    val path = glassMoreMenuLiquidPath(frame)
-                    path.translate(Offset(-heroBounds.left, -heroBounds.top))
-                    return Outline.Generic(path)
-                }
-            }
-            val snapshotBackdrop = if (snapshot != null && ready) {
-                val snapOffset = Offset(
-                    snapshotOrigin.x - (origin.x + heroBounds.left),
-                    snapshotOrigin.y - (origin.y + heroBounds.top)
-                )
-                remember(snapshot, snapOffset) { MoreMenuSnapshotBackdrop(snapshot, snapOffset) }
-            } else null
-            if (backdrop != null && snapshotBackdrop != null && ready) {
-                // 展开后的面板与「新下拉菜单」同款毛玻璃：用主窗口快照当 backdrop（vibrancy + 模糊 10dp +
-                // 柔和投影 + 内高光 + 贴边统一边框），由融球轮廓裁剪，不再用纯色实底；快照未就绪时先用
-                // 下方原始纯色面板兜底，避免出现一帧透底。
+            val snap = snapshot
+            if (backdrop != null && snap != null && ready) {
+                // 展开后的面板与「新下拉菜单」同款毛玻璃：Popup 内直接画主窗口快照（RenderEffect 模糊 +
+                // 提饱和 + 深/浅玻璃底色 + 模糊阴影 + 统一贴边高光边框）。
+                // 注意不能用 kyant drawBackdrop 的 shape 来跑融球形变：它的 ShapeProvider/RenderNode
+                // 会缓存第一次算出的轮廓，真机上动画停在中间态变成一颗椭圆玻璃，而不是面板圆角矩形。
+                // 这里用 graphicsLayer 的 clip+shape 每帧读 progress() 重建轮廓（graphicsLayer 的 lambda
+                // 是逐帧观察状态重执行的），形变与玻璃裁剪严格同步。
                 Box(
                     Modifier
                         .offset { IntOffset(heroBounds.left.roundToInt(), heroBounds.top.roundToInt()) }
                         .width(with(density) { heroBounds.width.toDp() })
                         .height(with(density) { heroBounds.height.toDp() })
-                        .drawBackdrop(
-                            backdrop = snapshotBackdrop,
-                            shape = { heroShape },
-                            effects = {
-                                // 融球并集是任意轮廓，kyant lens 只支持圆角矩形/CornerBasedShape，会抛
-                                // UnsupportedOperationException；面板这里做 vibrancy + 模糊，同样是与
-                                // 「新下拉菜单」一致的毛玻璃透底观感。
-                                vibrancy()
-                                blur(10.dp.toPx())
-                            },
-                            highlight = { Highlight.Default.copy(alpha = if (isDark) 0.45f else 1f) },
-                            shadow = {
-                                Shadow(
-                                    radius = 22.dp,
-                                    offset = DpOffset(0.dp, 8.dp),
-                                    color = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f)
-                                )
-                            },
-                            innerShadow = {
-                                InnerShadow(
-                                    radius = 8.dp,
-                                    offset = DpOffset(0.dp, 1.dp),
-                                    color = Color.White.copy(alpha = if (isDark) 0.08f else 0.48f)
-                                )
-                            },
-                            onDrawSurface = {
-                                drawRect(
-                                    if (isDark) Color(0xFF2A2A2D).copy(alpha = 0.62f)
-                                    else Color.White.copy(alpha = 0.58f)
-                                )
+                ) {
+                    // 1) 投影：沿当前融球轮廓铺黑，再用模糊层柔化
+                    Canvas(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                val blurPx = 22.dp.toPx()
+                                renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                             }
+                    ) {
+                        val frame = glassMoreMenuMorphFrame(
+                            expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
                         )
-                )
+                        val path = glassMoreMenuLiquidPath(frame).apply {
+                            translate(Offset(-heroBounds.left, -heroBounds.top + 8.dp.toPx()))
+                        }
+                        drawPath(
+                            path,
+                            Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f)
+                        )
+                    }
+                    // 2) 毛玻璃本体：按当前融球轮廓裁切，内部是主窗口快照（模糊 10dp + 提饱和）+ 玻璃底色
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                val frame = glassMoreMenuMorphFrame(
+                                    expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
+                                )
+                                val path = glassMoreMenuLiquidPath(frame).apply {
+                                    translate(Offset(-heroBounds.left, -heroBounds.top))
+                                }
+                                clip = true
+                                shape = object : Shape {
+                                    override fun createOutline(
+                                        size: Size,
+                                        layoutDirection: LayoutDirection,
+                                        density: Density
+                                    ): Outline = Outline.Generic(path)
+                                }
+                            }
+                    ) {
+                        Canvas(
+                            Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    val blurPx = 10.dp.toPx()
+                                    renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                                }
+                        ) {
+                            // 快照像素 (0,0) 对齐屏幕左上角；heroBounds 左上角在屏幕上的位置减去快照原点
+                            val imageTopLeft = Offset(
+                                origin.x + heroBounds.left - snapshotOrigin.x,
+                                origin.y + heroBounds.top - snapshotOrigin.y
+                            )
+                            val saturation = ColorMatrix().apply { setToSaturation(1.45f) }
+                            drawImage(
+                                image = snap,
+                                topLeft = imageTopLeft,
+                                colorFilter = ColorFilter.colorMatrix(saturation)
+                            )
+                        }
+                        Canvas(Modifier.matchParentSize()) {
+                            drawRect(
+                                if (isDark) Color(0xFF2A2A2D).copy(alpha = 0.62f)
+                                else Color.White.copy(alpha = 0.58f)
+                            )
+                        }
+                    }
+                    // 3) 统一贴边边框：上/下高光 + 左右阴影，跟随当前融合轮廓逐帧重画
+                    Canvas(Modifier.matchParentSize()) {
+                        val frame = glassMoreMenuMorphFrame(
+                            expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
+                        )
+                        val path = glassMoreMenuLiquidPath(frame).apply {
+                            translate(Offset(-heroBounds.left, -heroBounds.top))
+                        }
+                        drawFitGlassEdgeHighlightPath(
+                            path = path,
+                            bounds = path.getBounds(),
+                            alpha = if (isDark) 0.30f else 0.28f,
+                            inset = 0.dp,
+                            light = !isDark,
+                            lightShadowAlpha = 0.15f,
+                            eraseColor = null
+                        )
+                    }
+                }
             } else if (ready) {
                 // 没有 backdrop（静态磨砂/纯色兜底）时仍画纯色面板 + 统一贴边边框。
                 androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
