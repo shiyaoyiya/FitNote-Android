@@ -263,7 +263,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                 // ---------- 二、下拉菜单 ----------
                 LabSectionTitle(
                     title = "二、下拉菜单：Mochi 原版 vs 新下拉菜单",
-                    desc = "左：真实 mochi-compose MochiDropdown（玻璃菜单 LiquidMenu：按下按钮整颗变形成菜单并盖住按钮，玻璃托盘 + 按钮色融球交叉淡入淡出）\n中：新下拉菜单（按 mochi DropdownMorph 逐式复刻的水滴托盘 + 实底融球交叉淡化，可慢放）\n右：我们现版的 GlassMenuDropdown（178dp 宽 / 圆角 20 / 选中高亮 + 右侧 ✓）\n慢放倍率现在同时作用于两个弹窗、两个下拉菜单与更多菜单。"
+                    desc = "左：真实 mochi-compose MochiDropdown（玻璃菜单 LiquidMenu：按下按钮整颗变形成菜单并盖住按钮，玻璃托盘 + 按钮色融球交叉淡入淡出）\n中：新下拉菜单（按 mochi DropdownMorph 逐式复刻的水滴托盘 + 全程半透明玻璃融球，可慢放）\n右：我们现版的 GlassMenuDropdown（178dp 宽 / 圆角 20 / 选中高亮 + 右侧 ✓）\n慢放倍率现在同时作用于两个弹窗、两个下拉菜单与更多菜单。"
                 )
                 Box(
                     Modifier
@@ -319,7 +319,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "手写复刻 mochi 包裹形变：触发胶囊换成与现版同款的半透明液态玻璃（模糊 4dp + 折射），按下缩成水滴沉进玻璃托盘，托盘拉长放大成 250dp / 圆角 32 菜单盖住按钮原位；收起时水滴往外弹一下再长回按钮。",
+                                "手写复刻 mochi 包裹形变：触发胶囊与展开托盘都是半透明液态玻璃（按钮模糊 4dp → 面板模糊 10dp，贴边高光）；按下缩成水滴沉进玻璃托盘，托盘拉长放大成 250dp / 圆角 32 菜单盖住按钮原位；收起时水滴往外弹一下，再长回玻璃按钮，全程不闪纯色。",
                                 color = Color.White.copy(alpha = 0.92f),
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp
@@ -354,7 +354,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                 // 分化计划右上角「更多菜单」（GlassMoreMenuButton：液态玻璃圆按钮 + 面板贴边统一边框）
                 LabBarCompareCard(
                     title = "更多菜单（分化计划右上角 · 液态玻璃按钮）",
-                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮改为与页面其他按钮同款的液态玻璃（深色 #343438·62% 半透明底 + 模糊 2dp / 折射 12·24dp + 内收高光，不再是纯色实底）；展开后的面板仍为纯色实底，统一边框贴边画（上下高光、向左右渐隐）；轮廓按平滑融球液滴逐帧重画，高密度采样让圆角顺滑、不再呈多边形。"
+                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮改为与页面其他按钮同款的液态玻璃（深色 #343438·62% 半透明底 + 模糊 2dp / 折射 12·24dp + 贴边高光，不再是纯色实底）；展开后的面板同样改成动态融球毛玻璃（vibrancy + 模糊 10dp + 阴影 + 统一贴边边框）；轮廓按平滑融球液滴逐帧重画，高密度采样让圆角顺滑、不再呈多边形。"
                 ) {
                     Box(
                         Modifier

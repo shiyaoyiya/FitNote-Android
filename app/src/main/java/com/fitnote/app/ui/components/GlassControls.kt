@@ -428,6 +428,7 @@ fun Modifier.fitLiquidGlassSurface(
     shadowAlpha: Float? = null,
     shadowEnabled: Boolean = true,
     innerLight: Float? = null,
+    edgeHighlightInset: Dp = 1.dp,
     fallbackColor: Color? = null
 ): Modifier {
     val backdrop = LocalSurfaceBackdrop.current
@@ -503,7 +504,7 @@ fun Modifier.fitLiquidGlassSurface(
         )
     ).then(
         when {
-            dark && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.26f, circular = shape == CircleShape)
+            dark && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.26f, circular = shape == CircleShape, inset = edgeHighlightInset)
             else -> Modifier
         }
     )

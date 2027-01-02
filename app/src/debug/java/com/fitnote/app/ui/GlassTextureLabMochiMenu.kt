@@ -43,12 +43,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -59,11 +62,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnote.app.ui.components.FitDarkPalette
 import com.fitnote.app.ui.components.GlassDialogDebugMotion
+import com.fitnote.app.ui.components.fitGlassHighlight
 import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.fitnote.app.ui.components.rememberFitHaptics
 import com.kyant.backdrop.Backdrop
@@ -302,7 +308,9 @@ fun LabMochiDropdown(
                     else Color.White.copy(alpha = 0.18f),
                     innerLight = 0.20f,
                     shadowRadius = 8.dp,
-                    shadowOffsetY = 2.dp
+                    shadowOffsetY = 2.dp,
+                    // 深色贴边高光：高光带从按钮最外缘起画（inset=0），高光外面不再露出一圈玻璃底色造成分层。
+                    edgeHighlightInset = 0.dp
                 )
                 .clip(RoundedCornerShape(percent = 50))
                 .pointerInput(host, items, label) {
@@ -414,7 +422,6 @@ fun LabMochiMenuOverlayHost(
 
     BackHandler(enabled = visible) { host.dismiss() }
 
-    val solidColor = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
     val hoverColor = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     val cardCornerPx = with(density) { LabMenuCorner.toPx() }
     val densityPx = density.density
@@ -481,42 +488,60 @@ fun LabMochiMenuOverlayHost(
             if (host.rowHeightPx != rowHpx) host.rowHeightPx = rowHpx
 
             val frame = currentFrame()
-            val glassW = frame.platter.width.roundToInt().coerceAtLeast(1)
-            val glassH = frame.platter.height.roundToInt().coerceAtLeast(1)
+            val heroBounds = labHeroBounds(frame)
+            val glassW = heroBounds.width.roundToInt().coerceAtLeast(1)
+            val glassH = heroBounds.height.roundToInt().coerceAtLeast(1)
 
-            val blurPx = with(density) { 10.dp.toPx() }
-            val lensHeightPx = with(density) { 12.dp.toPx() }
-            val lensAmountPx = with(density) { 22.dp.toPx() }
+            // 触发按钮本身已经是半透明玻璃胶囊，所以形变主体全程都画玻璃（托盘 ∪ 水滴的融球轮廓）：
+            // - 展开 t=0 时水滴就是按钮矩形，玻璃形状/参数与真按钮一致，接缝无跳变；
+            // - 收起末段水滴长回按钮矩形，k=settled→0 时玻璃参数也回到按钮口径（模糊 4dp / 折射 12·20dp /
+            //   #343438·62% / 白 18% / 内高光 0.20 / 阴影 8dp），结束时正好就是真按钮；
+            // 不再叠 mochi 那层按钮色纯色融球（那是给纯色按钮用的），避免深色模式收起时出现几帧不透明黑色。
+            val heroShape = object : Shape {
+                override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                    val f = currentFrame()
+                    val b = labHeroBounds(f)
+                    val path = labLiquidPath(f.platter, f.radiusPx, f.droplet, f.blendPx)
+                    path.translate(Offset(-b.left, -b.top))
+                    return Outline.Generic(path)
+                }
+            }
             val glassModifier = Modifier.drawBackdrop(
                 backdrop = backdrop,
-                shape = {
-                    val f = currentFrame()
-                    RoundedCornerShape(with(density) { f.radiusPx.toDp() })
-                },
+                shape = { heroShape },
                 effects = {
+                    val k = currentFrame().settled.coerceIn(0f, 1f)
+                    // kyant 的 lens（折射 SDF）只支持圆角矩形/CornerBasedShape；融球并集是任意轮廓，
+                    // 这里只做 vibrancy + 模糊（同样能透出背后的彩色测试墙并模糊），不再加 lens 避免崩溃。
                     vibrancy()
-                    blur(blurPx)
-                    lens(refractionHeight = lensHeightPx, refractionAmount = lensAmountPx, depthEffect = true)
+                    blur(labLerp(4f, 10f, k).dp.toPx())
                 },
-                highlight = { Highlight.Default.copy(alpha = if (dark) 0.45f else 1f) },
+                highlight = {
+                    val k = currentFrame().settled.coerceIn(0f, 1f)
+                    if (dark) Highlight.Default.copy(alpha = 0.45f * k)
+                    else if (k < 0.35f) fitGlassHighlight() else Highlight.Default
+                },
                 shadow = {
+                    val k = currentFrame().settled.coerceIn(0f, 1f)
                     Shadow(
-                        radius = 22.dp,
-                        offset = DpOffset(0.dp, 8.dp),
-                        color = Color.Black.copy(alpha = if (dark) 0.45f else 0.18f)
+                        radius = labLerp(8f, 22f, k).dp,
+                        offset = DpOffset(0.dp, labLerp(2f, 8f, k).dp),
+                        color = Color.Black.copy(alpha = if (dark) labLerp(0.32f, 0.45f, k) else labLerp(0.12f, 0.18f, k))
                     )
                 },
                 innerShadow = {
+                    val k = currentFrame().settled.coerceIn(0f, 1f)
                     InnerShadow(
                         radius = 8.dp,
                         offset = DpOffset(0.dp, 1.dp),
-                        color = Color.White.copy(alpha = if (dark) 0.08f else 0.48f)
+                        color = Color.White.copy(alpha = if (dark) labLerp(0.20f, 0.08f, k) else labLerp(0.50f, 0.48f, k))
                     )
                 },
                 onDrawSurface = {
+                    val k = currentFrame().settled.coerceIn(0f, 1f)
                     drawRect(
-                        if (dark) Color(0xFF2A2A2D).copy(alpha = 0.62f)
-                        else Color.White.copy(alpha = 0.58f)
+                        if (dark) lerp(FitDarkPalette.ButtonSurface, Color(0xFF2A2A2D), k).copy(alpha = 0.62f)
+                        else Color.White.copy(alpha = labLerp(0.18f, 0.58f, k))
                     )
                 }
             )
@@ -524,21 +549,9 @@ fun LabMochiMenuOverlayHost(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = currentFrame().glassAlpha }
                         .then(glassModifier)
                 )
             }).first().measure(Constraints.fixed(glassW, glassH))
-
-            // 1) 实底融球层：真实 mochi 在玻璃菜单形变时把「按钮 + 面板」整块纯色 metaball 按 (1 - settled) 淡出，
-            //    和玻璃托盘 (smoothstep(0.12, 0.55, settled) * (1 - absorbed)) 交叉淡化；不是把一颗实底水滴叠在玻璃上面。
-            val solidPlaceable = subcompose("lab-new-menu-solid", {
-                Canvas(Modifier.fillMaxSize()) {
-                    val f = currentFrame()
-                    val alpha = (1f - f.settled).coerceIn(0f, 1f)
-                    if (alpha <= 0.001f) return@Canvas
-                    drawPath(labLiquidPath(f.platter, f.radiusPx, f.droplet, f.blendPx), solidColor, alpha = alpha)
-                }
-            }).first().measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
 
             val contentPlaceable = subcompose("lab-new-menu-content", {
                 LabMochiMenuContent(
@@ -601,10 +614,8 @@ fun LabMochiMenuOverlayHost(
             } else null
 
             layout(constraints.maxWidth, constraints.maxHeight) {
-                // 绘制顺序与 mochi 一致：纯色融球层在最底，玻璃托盘在它上面，内容与按钮文字在最上；
-                // 展开前期纯色按钮与玻璃托盘半透明交叠，收起时玻璃淡出、纯色融球缩回按钮，没有实底水滴盖住玻璃的覆盖感。
-                solidPlaceable.place(0, 0)
-                glassPlaceable.place(frame.platter.left.roundToInt(), frame.platter.top.roundToInt())
+                // 绘制顺序：玻璃融球（托盘 ∪ 水滴，全程半透明）→ 菜单内容 → 按钮文字克隆。
+                glassPlaceable.place(heroBounds.left.roundToInt(), heroBounds.top.roundToInt())
                 glyphPlaceable?.place(anchorLocal.left.roundToInt(), anchorLocal.top.roundToInt())
                 contentPlaceable.place(cardRect.left.roundToInt(), cardRect.top.roundToInt())
             }
@@ -759,6 +770,17 @@ private class LabMorphFrame(
     val glyphBlurDp: Float,
     val glassAlpha: Float
 )
+
+/** 玻璃融球（托盘 ∪ 水滴）的绘制包围盒，预留光滑并集向外鼓出的余量。 */
+private fun labHeroBounds(f: LabMorphFrame): Rect {
+    val pad = f.blendPx.coerceAtLeast(0f) * 0.30f + 6f
+    return Rect(
+        min(f.platter.left, f.droplet.left) - pad,
+        min(f.platter.top, f.droplet.top) - pad,
+        max(f.platter.right, f.droplet.right) + pad,
+        max(f.platter.bottom, f.droplet.bottom) + pad
+    )
+}
 
 private fun labSpring(stiffness: Float, ratio: Float, t: Float): Float {
     if (t <= 0f) return 0f

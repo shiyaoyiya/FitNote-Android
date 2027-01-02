@@ -41,10 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,6 +61,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -65,11 +70,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -180,7 +188,8 @@ fun GlassMoreMenuButton(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
-    // 展开后的面板仍是纯色实底（浅色白 / 深色 surfaceContainerHighest）；圆形按钮则与页面其他按钮
+    // 展开后的面板也采用动态融球毛玻璃（vibrancy + 模糊 10dp + 阴影 + 贴边统一边框，无法用
+    // backdrop 时回退纯色）；圆形按钮则与页面其他按钮
     // （LiquidGlassIconButton / GlassBackButton / LiquidGlassButton）同款：真实液态玻璃采样 backdrop，
     // vibrancy + 模糊 2dp + 折射 12·24dp，深色垫 #343438·62% 半透明底，再沿圆内壁加 0.26 高光，不再用纯色实底。
     val panelColor = if (dark) colors.surfaceContainerHighest else Color.White
@@ -275,8 +284,9 @@ fun GlassMoreMenuButton(
                 // 注意不要在这之前 clip(CircleShape)：浅色走 Highlight.Default（描边高光），要先画玻璃底。
                 .then(buttonGlassModifier)
                 .then(
-                    // 深色圆形按钮与 LiquidGlassIconButton 一致：沿圆内壁两段弧的极浅高光（alpha 0.26，内缩 1dp）。
-                    if (dark) Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true)
+                    // 深色圆形按钮与 LiquidGlassIconButton 一致：沿圆内壁两段弧的极浅高光（alpha 0.26）。
+                    // inset=0：高光带从按钮最外缘起画，高光外面不再露出一圈玻璃底色（否则彩色背景上分层很明显）。
+                    if (dark) Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true, inset = 0.dp)
                     else Modifier
                 )
                 .clickable(
@@ -304,6 +314,7 @@ fun GlassMoreMenuButton(
                 anchorWindow = anchorWindow,
                 progress = { progress.value },
                 panelColor = panelColor,
+                backdrop = if (useGlass) backdrop else null,
                 style = style,
             )
         }
@@ -548,6 +559,7 @@ private fun GlassMoreMenuOverlay(
     anchorWindow: Rect,
     progress: () -> Float,
     panelColor: Color,
+    backdrop: Backdrop?,
     style: GlassMoreMenuStyle,
 ) {
     val density = LocalDensity.current
@@ -622,31 +634,91 @@ private fun GlassMoreMenuOverlay(
                         if (expanded && progress() > 0.25f) onDismissRequest()
                     }
             )
-            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                if (!ready) return@Canvas
-                val frame = glassMoreMenuMorphFrame(
-                    expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
+            val isDark = colors.surface.luminance() < 0.5f
+            val glassPad = with(density) { 40.dp.toPx() }
+            val heroBounds = if (ready) Rect(
+                min(anchorLocal.left, panelRect.left) - glassPad,
+                min(anchorLocal.top, panelRect.top) - glassPad,
+                max(anchorLocal.right, panelRect.right) + glassPad,
+                max(anchorLocal.bottom, panelRect.bottom) + glassPad
+            ) else Rect.Zero
+            val heroShape = object : Shape {
+                override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                    val frame = glassMoreMenuMorphFrame(
+                        expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
+                    )
+                    val path = glassMoreMenuLiquidPath(frame)
+                    path.translate(Offset(-heroBounds.left, -heroBounds.top))
+                    return Outline.Generic(path)
+                }
+            }
+            if (backdrop != null && ready) {
+                // 展开后的面板与「新下拉菜单」同款：真实液态玻璃采样页面 backdrop（vibrancy + 模糊 10dp +
+                // 折射 12·22dp + 柔和投影 + 内高光），不再用纯色实底；形状跟着融球液滴轮廓逐帧重画。
+                val bd = backdrop
+                Box(
+                    Modifier
+                        .offset { IntOffset(heroBounds.left.roundToInt(), heroBounds.top.roundToInt()) }
+                        .width(with(density) { heroBounds.width.toDp() })
+                        .height(with(density) { heroBounds.height.toDp() })
+                        .drawBackdrop(
+                            backdrop = bd,
+                            shape = { heroShape },
+                            effects = {
+                                // 融球并集是任意轮廓，kyant lens 只支持圆角矩形/CornerBasedShape，会抛
+                                // UnsupportedOperationException；面板这里做 vibrancy + 模糊，同样是与
+                                // 「新下拉菜单」一致的毛玻璃透底观感。
+                                vibrancy()
+                                blur(10.dp.toPx())
+                            },
+                            highlight = { Highlight.Default.copy(alpha = if (isDark) 0.45f else 1f) },
+                            shadow = {
+                                Shadow(
+                                    radius = 22.dp,
+                                    offset = DpOffset(0.dp, 8.dp),
+                                    color = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f)
+                                )
+                            },
+                            innerShadow = {
+                                InnerShadow(
+                                    radius = 8.dp,
+                                    offset = DpOffset(0.dp, 1.dp),
+                                    color = Color.White.copy(alpha = if (isDark) 0.08f else 0.48f)
+                                )
+                            },
+                            onDrawSurface = {
+                                drawRect(
+                                    if (isDark) Color(0xFF2A2A2D).copy(alpha = 0.62f)
+                                    else Color.White.copy(alpha = 0.58f)
+                                )
+                            }
+                        )
                 )
-                val path = glassMoreMenuLiquidPath(frame)
-                drawPath(path, panelColor)
-                val dropR = frame.dropletDiameter / 2f
-                val bounds = Rect(
-                    min(frame.platter.left, frame.dropletCenter.x - dropR),
-                    min(frame.platter.top, frame.dropletCenter.y - dropR),
-                    max(frame.platter.right, frame.dropletCenter.x + dropR),
-                    max(frame.platter.bottom, frame.dropletCenter.y + dropR)
-                )
-                val isDark = colors.surface.luminance() < 0.5f
-                drawFitGlassEdgeHighlightPath(
-                    path = path,
-                    bounds = bounds,
-                    alpha = 0.30f,
-                    // 面板是纯色实底：统一边框同样贴边画，不向内缩 1dp，避免高光外沿露出一圈面板底色。
-                    inset = 0.dp,
-                    light = !isDark,
-                    lightShadowAlpha = 0.15f,
-                    eraseColor = panelColor
-                )
+            } else if (ready) {
+                // 没有 backdrop（静态磨砂/纯色兜底）时仍画纯色面板 + 统一贴边边框。
+                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                    val frame = glassMoreMenuMorphFrame(
+                        expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
+                    )
+                    val path = glassMoreMenuLiquidPath(frame)
+                    drawPath(path, panelColor)
+                    val dropR = frame.dropletDiameter / 2f
+                    val bounds = Rect(
+                        min(frame.platter.left, frame.dropletCenter.x - dropR),
+                        min(frame.platter.top, frame.dropletCenter.y - dropR),
+                        max(frame.platter.right, frame.dropletCenter.x + dropR),
+                        max(frame.platter.bottom, frame.dropletCenter.y + dropR)
+                    )
+                    drawFitGlassEdgeHighlightPath(
+                        path = path,
+                        bounds = bounds,
+                        alpha = 0.30f,
+                        inset = 0.dp,
+                        light = !isDark,
+                        lightShadowAlpha = 0.15f,
+                        eraseColor = panelColor
+                    )
+                }
             }
             if (ready) {
                 // 飞行中的图标：按钮隐去后由水滴带着走、跟着水滴缩小再淡出
