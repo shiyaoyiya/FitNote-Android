@@ -6,10 +6,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -55,6 +58,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -162,6 +166,7 @@ internal class FitMochiMenuState {
     internal var cardLocal by mutableStateOf(Rect.Zero)
     internal var insetPx by mutableFloatStateOf(0f)
     internal var rowHeightPx by mutableFloatStateOf(0f)
+    internal var scrollOffsetPx by mutableFloatStateOf(0f)
 
     internal fun updateHost(origin: Offset) {
         if (originWindow != origin) originWindow = origin
@@ -187,6 +192,7 @@ internal class FitMochiMenuState {
         openT = seedLinear.coerceIn(0f, 1f) * FitMorphOpenSeconds
         visible = true
         hoverIndex = -1
+        scrollOffsetPx = 0f
     }
 
     internal fun updateOpen(
@@ -224,7 +230,7 @@ internal class FitMochiMenuState {
         val rect = cardLocal
         val rowH = rowHeightPx
         val idx = if (rect.width > 0f && rowH > 0f && local.x in rect.left..rect.right && local.y in rect.top..rect.bottom) {
-            val raw = ((local.y - rect.top - insetPx) / rowH).toInt().coerceIn(0, e.items.size - 1)
+            val raw = ((local.y - rect.top - insetPx + scrollOffsetPx) / rowH).toInt().coerceIn(0, e.items.size - 1)
             if (e.items[raw].clickable) raw else -1
         } else -1
         if (idx != hoverIndex) hoverIndex = idx
@@ -282,6 +288,7 @@ internal class FitMochiMenuState {
             entry = null
             closing = false
             closeT = 0f
+            scrollOffsetPx = 0f
         }
     }
 }
@@ -392,6 +399,7 @@ internal fun FitMochiMenuTrigger(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         pressed = true
+                        var dragged = false
                         try {
                             if (host.entry != null) {
                                 // 浮层展开/收起中：点在真按钮位置（已被面板覆盖）不做处理
@@ -418,16 +426,26 @@ internal fun FitMochiMenuTrigger(
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) {
-                                    val picked = host.releaseFinger(anchor.topLeft + change.position)
-                                    if (picked >= 0) latestHaptics.confirm()
+                                    if (dragged) {
+                                        val picked = host.releaseFinger(anchor.topLeft + change.position)
+                                        if (picked >= 0) latestHaptics.confirm()
+                                    } else {
+                                        // 轻点只负责展开（保持展开，等第二次点选某一项），避免抬手瞬间误选
+                                        // 手指落点盖住的那一行；按住拖动超过 touchSlop 才进入 mochi 的滑选模式。
+                                        host.releaseFinger(null)
+                                    }
                                     change.consume()
                                     break
                                 } else {
-                                    // 与 mochi MenuEngine 一致：只有悬停项真正换了一项才震一下，
-                                    // 不能每次 pointer move 都 tick（否则按住拖动时手指微动就高频连震）。
-                                    val previousHover = host.hoverIndex
-                                    val hovered = host.updateFinger(anchor.topLeft + change.position)
-                                    if (hovered >= 0 && hovered != previousHover) latestHaptics.tick()
+                                    val dist = (change.position - down.position).getDistance()
+                                    if (!dragged && dist > viewConfiguration.touchSlop) dragged = true
+                                    if (dragged) {
+                                        // 与 mochi MenuEngine 一致：只有悬停项真正换了一项才震一下，
+                                        // 不能每次 pointer move 都 tick（否则按住拖动时手指微动就高频连震）。
+                                        val previousHover = host.hoverIndex
+                                        val hovered = host.updateFinger(anchor.topLeft + change.position)
+                                        if (hovered >= 0 && hovered != previousHover) latestHaptics.tick()
+                                    }
                                     change.consume()
                                 }
                             }
@@ -436,7 +454,7 @@ internal fun FitMochiMenuTrigger(
                         }
                     }
                 }
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -447,10 +465,10 @@ internal fun FitMochiMenuTrigger(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
             Text(
                 text = "⌄",
-                style = resolvedStyle,
+                style = resolvedStyle.copy(fontSize = 13.sp),
                 color = colors.onSurface.copy(alpha = 0.72f),
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.graphicsLayer {
@@ -560,11 +578,15 @@ internal fun FitMochiMenuOverlayHost(
             val insetPx = with(density) { FitMenuInset.toPx() }
             val rowHpx = with(density) { FitMenuRowHeight.toPx() }
             val itemCount = entry.items.size.coerceAtLeast(1)
+            val floor = viewportH - marginPx
+            val ceil = marginPx
             val cardW = min(
                 max(with(density) { FitMenuWidth.toPx() }, entry.anchorWindow.width),
                 max(1f, viewportW - marginPx * 2f)
             ).coerceAtLeast(with(density) { 160.dp.toPx() })
-            val cardH = insetPx * 2f + rowHpx * itemCount
+            val rawCardH = insetPx * 2f + rowHpx * itemCount
+            val maxCardH = max(insetPx * 2f + rowHpx, floor - ceil)
+            val cardH = min(rawCardH, maxCardH)
 
             val origin = host.originWindow
             val anchorLocal = Rect(
@@ -576,8 +598,6 @@ internal fun FitMochiMenuOverlayHost(
             // 包裹（Cover）模式：面板左缘对齐按钮左缘（clamp 到屏幕边距），下面放得下就按按钮顶边往下铺，
             // 放不下就向上反过来铺（面板底边 = 按钮底边）——展开后刚好盖住按钮所在的位置。
             val left = anchorLocal.left.coerceIn(marginPx, max(marginPx, viewportW - marginPx - cardW))
-            val floor = viewportH - marginPx
-            val ceil = marginPx
             val below = floor - anchorLocal.top
             val above = anchorLocal.bottom - ceil
             val upward = below < cardH && above > below
@@ -690,7 +710,7 @@ internal fun FitMochiMenuOverlayHost(
                                 val blurPx = f.glyphBlurDp * densityPx
                                 renderEffect = if (blurPx > 0.1f) BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp) else null
                             }
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Row(
@@ -705,10 +725,10 @@ internal fun FitMochiMenuOverlayHost(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(2.dp))
                             Text(
                                 text = "⌄",
-                                style = entry.textStyle,
+                                style = entry.textStyle.copy(fontSize = 13.sp),
                                 color = colors.onSurface.copy(alpha = 0.72f),
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.graphicsLayer { translationY = (-2).dp.toPx() }
@@ -739,11 +759,14 @@ private fun FitMochiMenuContent(
     densityPx: Float
 ) {
     val items = entry.items
+    val menuTag = entry.menuTestTag
+    val scrollState = remember(entry.token) { ScrollState(0) }
+    SideEffect { host.scrollOffsetPx = scrollState.value.toFloat() }
     Column(
         Modifier
             .fillMaxWidth()
-            .height(FitMenuInset * 2 + FitMenuRowHeight * items.size)
-            .then(if (entry.menuTestTag != null) Modifier.testTag(entry.menuTestTag!!) else Modifier)
+            .fillMaxSize()
+            .then(if (menuTag != null) Modifier.testTag(menuTag) else Modifier)
             .graphicsLayer {
                 val card = host.cardLocal
                 if (card.width > 0f) {
@@ -768,6 +791,7 @@ private fun FitMochiMenuContent(
                     renderEffect = if (blurPx > 0.1f) BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp) else null
                 }
             }
+            .verticalScroll(scrollState)
     ) {
         Spacer(Modifier.height(FitMenuInset))
         items.forEachIndexed { index, item ->
@@ -788,20 +812,25 @@ private fun FitMochiMenuContent(
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 host.setHover(index)
+                                var dragged = false
                                 var up = false
                                 while (true) {
                                     val e = awaitPointerEvent()
                                     val c = e.changes.firstOrNull { it.id == down.id } ?: break
                                     if (!c.pressed) {
-                                        up = true
-                                        c.consume()
+                                        if (!dragged && !c.isConsumed) up = true
                                         break
                                     }
-                                    c.consume()
+                                    if (c.positionChange().getDistance() > viewConfiguration.touchSlop || c.isConsumed) {
+                                        dragged = true
+                                    }
+                                    // 不消费 move：让外层 verticalScroll 在长列表时能接手滚动
                                 }
                                 if (up) {
                                     haptics.confirm()
                                     host.selectFromTap(index)
+                                } else {
+                                    host.setHover(-1)
                                 }
                             }
                         }
