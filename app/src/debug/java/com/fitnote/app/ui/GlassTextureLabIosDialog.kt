@@ -345,15 +345,8 @@ private fun LabIosMorphDialogLayer(
                             translationX = morphOffsetRef[0]
                             translationY = morphOffsetRef[1]
                         }
-                        // 高光必须画在 graphicsLayer 内部，才会跟随面板缩放、位移和内容淡入。
-                        .then(
-                            if (dark) {
-                                Modifier.fitGlassEdgeHighlight(
-                                    RoundedCornerShape(entry.panelCornerRadius),
-                                    alpha = 0.34f
-                                )
-                            } else Modifier
-                        )
+                        // 边框高光改画在玻璃层（随过冲后的实际玻璃矩形逐帧重测），不再挂在内容层，
+                        // 避免弹窗弹簧往外过冲回弹时边框停在最大面板尺寸、和弹窗本体分家。
                         .then(
                             if (entry.contentPadding > 0.dp) Modifier.padding(entry.contentPadding) else Modifier
                         )
@@ -483,6 +476,13 @@ private fun LabIosMorphDialogLayer(
                     .fillMaxSize()
                     .graphicsLayer { alpha = labIosSmoothstep(0.02f, 0.14f, progress()) }
                     .then(glassModifier)
+                    // 统一边框（上下高光、左右渐隐）画在玻璃节点上：节点尺寸 = 当帧过冲后的玻璃 frame，
+                    // 弹簧往外弹时边框跟着放大，不再滞留在最终面板尺寸。
+                    .then(
+                        if (dark) {
+                            Modifier.fitGlassEdgeHighlight(shape, alpha = 0.34f)
+                        } else Modifier
+                    )
             )
         }).first().measure(Constraints.fixed(glassW, glassH))
 

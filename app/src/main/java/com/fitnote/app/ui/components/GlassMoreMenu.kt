@@ -177,8 +177,8 @@ fun GlassMoreMenuButton(
     val dark = colors.surface.luminance() < 0.5f
     val buttonColor = if (dark) colors.surfaceContainerHighest else Color.White
     val panelColor = buttonColor
-    // 按钮与展开面板的细描边：浅色用 8% 黑、深色用 16% 白，和液态玻璃的贴边轮廓保持一致
-    val borderColor = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+    // 按钮与展开面板统一用 FitNote 液态玻璃边框：上下高光（向左右渐隐），浅色再带左右外侧柔影；
+    // 面板边框按融球液滴轮廓逐帧重画（见 drawFitGlassEdgeHighlightPath），不再是 1dp 纯色描边。
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -236,9 +236,17 @@ fun GlassMoreMenuButton(
                     scaleY = pressScale
                     alpha = if (active) 0f else 1f
                 }
-                .clip(CircleShape)
-                .background(buttonColor)
-                .border(1.dp, borderColor, CircleShape)
+                // 注意不要在这之前 clip(CircleShape)：统一边框的浅色外侧柔影要画在形状外面，先裁就会被裁掉。
+                .background(buttonColor, CircleShape)
+                .then(
+                    Modifier.fitGlassEdgeHighlight(
+                        shape = CircleShape,
+                        alpha = 0.30f,
+                        circular = true,
+                        light = !dark,
+                        lightShadowAlpha = if (dark) 0f else 0.15f
+                    )
+                )
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
@@ -587,10 +595,21 @@ private fun GlassMoreMenuOverlay(
                 )
                 val path = glassMoreMenuLiquidPath(frame)
                 drawPath(path, panelColor)
-                drawPath(
+                val dropR = frame.dropletDiameter / 2f
+                val bounds = Rect(
+                    min(frame.platter.left, frame.dropletCenter.x - dropR),
+                    min(frame.platter.top, frame.dropletCenter.y - dropR),
+                    max(frame.platter.right, frame.dropletCenter.x + dropR),
+                    max(frame.platter.bottom, frame.dropletCenter.y + dropR)
+                )
+                val isDark = colors.surface.luminance() < 0.5f
+                drawFitGlassEdgeHighlightPath(
                     path = path,
-                    color = if (colors.surface.luminance() < 0.5f) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f),
-                    style = Stroke(width = 1.dp.toPx())
+                    bounds = bounds,
+                    alpha = 0.30f,
+                    light = !isDark,
+                    lightShadowAlpha = 0.15f,
+                    eraseColor = panelColor
                 )
             }
             if (ready) {

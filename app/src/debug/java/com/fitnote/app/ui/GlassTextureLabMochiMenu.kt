@@ -369,7 +369,8 @@ fun LabMochiMenuOverlayHost(
             var last = withFrameNanos { it }
             while (t < LabMorphOpenSeconds) {
                 withFrameNanos { now ->
-                    val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f) * GlassDialogDebugMotion.timeScale
+                    val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f) /
+                        GlassDialogDebugMotion.timeScale.coerceAtLeast(0.01f)
                     last = now
                     t = (t + dt).coerceAtMost(LabMorphOpenSeconds)
                     host.openT = t
@@ -381,7 +382,8 @@ fun LabMochiMenuOverlayHost(
             var last = withFrameNanos { it }
             while (t < LabMorphCloseSeconds) {
                 withFrameNanos { now ->
-                    val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f) * GlassDialogDebugMotion.timeScale
+                    val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f) /
+                        GlassDialogDebugMotion.timeScale.coerceAtLeast(0.01f)
                     last = now
                     t = (t + dt).coerceAtMost(LabMorphCloseSeconds)
                     host.closeT = t
@@ -504,7 +506,7 @@ fun LabMochiMenuOverlayHost(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = labSmooth01(0.0f, 0.10f, currentFrame().settled) }
+                        .graphicsLayer { alpha = currentFrame().glassAlpha }
                         .then(glassModifier)
                 )
             }).first().measure(Constraints.fixed(glassW, glassH))
@@ -536,8 +538,10 @@ fun LabMochiMenuOverlayHost(
             } else null
 
             layout(constraints.maxWidth, constraints.maxHeight) {
-                dropletPlaceable?.place(frame.droplet.left.roundToInt(), frame.droplet.top.roundToInt())
+                // 玻璃托盘在下、实底水滴在上：收起时水滴从托盘里抬出来长回按钮，
+                // 最后一帧正好盖住玻璃并在按钮原位无缝交接给真实触发胶囊。
                 glassPlaceable.place(frame.platter.left.roundToInt(), frame.platter.top.roundToInt())
+                dropletPlaceable?.place(frame.droplet.left.roundToInt(), frame.droplet.top.roundToInt())
                 contentPlaceable.place(cardRect.left.roundToInt(), cardRect.top.roundToInt())
             }
         }
@@ -685,7 +689,9 @@ private class LabMorphFrame(
     val glyphAlpha: Float,
     /** 剩余展开程度（0..1）：收起时作为下次接着展开的起点 */
     val p: Float,
-    /** 实底按钮水滴是否还露在外面（整个沉进托盘后只剩玻璃托盘） */
+    /** 玻璃托盘的可见度：展开时淡入；收起时一直保持可见，直到最后 80ms 才淡掉，避免收回到一半托盘突然消失闪回 */
+    val glassAlpha: Float,
+    /** 实底按钮水滴是否还露在外面（整个沉进托盘后只剩玻璃托盘；收起时一直画到终点与按钮交接） */
     val dropletVisible: Boolean
 )
 
@@ -796,7 +802,7 @@ private fun labMorphFrame(
     val cardH = card.height.coerceAtLeast(1f)
     val fallbackDroplet = labRectAt(anchor.center, anchor.width * LabDropletShare, anchor.height * LabDropletShare)
     if (cardW <= 1f || cardH <= 1f || anchor.width <= 0f) {
-        return LabMorphFrame(card, cardRadius, fallbackDroplet, 0f, 0f, 4f, 1f, 0f, 0f, false)
+        return LabMorphFrame(card, cardRadius, fallbackDroplet, 0f, 0f, 4f, 1f, 0f, 0f, 0f, false)
     }
     if (!closing) {
         val t = openT.coerceIn(0f, LabMorphOpenSeconds)
@@ -817,6 +823,7 @@ private fun labMorphFrame(
             contentScale = o.platter.width / cardW,
             glyphAlpha = 1f - under,
             p = labOpenSpring(t).coerceIn(0f, 1f),
+            glassAlpha = labSmooth01(0.0f, 0.10f, settled),
             dropletVisible = !labMerged(o.platter, o.radius, o.droplet)
         )
     }
@@ -871,6 +878,11 @@ private fun labMorphFrame(
         contentScale = min(platter.width / cardW, platter.height / cardH).coerceAtLeast(0.01f),
         glyphAlpha = labLerp(0.2f, 1f, LabGlyphCurve.transform((t / LabGlyphIn).coerceIn(0f, 1f))),
         p = (1f - progress).coerceIn(0f, 1f),
-        dropletVisible = t > 0.12f && !labMerged(platter, radius, droplet) && absorbed < 0.98f
+        // 收起全程托盘都保持可见（水滴画在它上面），最后 80ms 才淡掉；不要在水滴弹簧第一次穿过 1 时就把托盘隐藏，
+        // 否则托盘会凭空消失、看起来像按钮被直接闪回。
+        glassAlpha = 1f - labSmooth01(0.42f, 0.50f, t),
+        // 水滴一旦脱离托盘就一直画到最后一帧：progress=1 时水滴矩形恰好等于按钮矩形，
+        // finishClose 后真实触发胶囊在同位置接管，不会出现按钮先消失再闪回的断层。
+        dropletVisible = t > 0f && !labMerged(platter, radius, droplet)
     )
 }

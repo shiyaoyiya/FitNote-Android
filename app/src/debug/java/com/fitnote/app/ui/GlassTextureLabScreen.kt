@@ -99,9 +99,8 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
     val labBackdrop = rememberLayerBackdrop()
     val mochiMenuHost = remember { LabMochiMenuHostState() }
     val iosDialogHost = rememberLabIosDialogHostState()
-    // 真实 mochi 组件用的采样源（mochi 自带一层 backdrop，与 kyant 互不干扰）
+    // 真实 mochi 下拉菜单用的采样源（mochi 自带一层 backdrop，与 kyant 互不干扰）
     val mochiMenuBackdrop = rememberLabMochiBackdrop(dark)
-    val mochiBarBackdrop = rememberLabMochiBackdrop(dark)
 
     var originalDialogOpen by remember { mutableStateOf(false) }
     var originalDialogAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -135,6 +134,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
     }
     var mochiTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var ourTabIndex by rememberSaveable { mutableIntStateOf(1) }
+    val ownMochiBarBackdrop = rememberLayerBackdrop()
     val ourBarBackdrop = rememberLayerBackdrop()
 
     CompositionLocalProvider(LocalLabIosDialog provides iosDialogHost) {
@@ -159,7 +159,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "弹窗玻璃 · 下拉菜单 · 底栏（Mochi 原版对照）",
+                            "弹窗玻璃 · 下拉菜单 · 底栏（Mochi 参照对照）",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
@@ -336,10 +336,10 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                         }
                     }
                 }
-                // 分化计划右上角「更多菜单」（GlassMoreMenuButton：已补 1dp 描边）
+                // 分化计划右上角「更多菜单」（GlassMoreMenuButton：统一边框 上下高光 + 左右阴影）
                 LabBarCompareCard(
-                    title = "更多菜单（分化计划右上角 · 已补边框）",
-                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮与展开后的面板都加了 1dp 细描边（浅色 8% 黑 / 深色 16% 白）。点按按钮看水滴缩成托盘、融球颈拉长成菜单、收起回弹。"
+                    title = "更多菜单（分化计划右上角 · 统一边框）",
+                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮与展开后的面板都换成 FitNote 统一边框——上下贴边内收高光、向左右渐隐，浅色再带左右外侧柔影（和深色模式弹窗/按钮同一套画法），面板边框跟着融球液滴轮廓逐帧重画。点按按钮看水滴缩成托盘、融球颈拉长成菜单、收起回弹。"
                 ) {
                     Box(
                         Modifier
@@ -350,7 +350,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                         LabGlassWall(Modifier.matchParentSize())
                         Text(
                             if (moreMenuClickCount == 0) {
-                                "点右上角 ⋯ 看水滴托盘展开 / 收起\n（按钮 48dp，浅色白底 + 描边）"
+                                "点右上角 ⋯ 看水滴托盘展开 / 收起\n（按钮 48dp，统一边框：上下高光、左右阴影）"
                             } else {
                                 "已选第 ${moreMenuClickCount} 次操作 · 继续点 ⋯ 回放动效"
                             },
@@ -378,11 +378,11 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                 // ---------- 三、底栏 ----------
                 LabSectionTitle(
                     title = "三、底栏对比",
-                    desc = "上：真实 mochi-compose MochiTabBar（玻璃材质，点按或按住滑动切项）\n下：我们的 LiquidBottomBar 现版（点按切换）"
+                    desc = "上：用 FitNote 自己的代码完全复刻的 mochi 原版底栏（kyant 真玻璃 + 统一边框 + 药丸动效，不调用真实 MochiTabBar 组件）\n下：我们的 LiquidBottomBar 现版（点按切换）"
                 )
                 LabBarCompareCard(
-                    title = "Mochi 原版底栏（真实 MochiTabBar）",
-                    desc = "mochi-compose 0.7.0 原生玻璃底栏：64dp 高 · 玻璃材质 Regular（mochi 自己的 backdrop 采样）· 选中块果冻拉伸 + 拖尾 · 按住 1.12 放大 · 26dp 图标 + 标签"
+                    title = "Mochi 原版底栏（我们的代码复刻）",
+                    desc = "手写复刻 MochiGlassTabBar：64dp 高 · 内缩 4dp · 选中药丸 56dp（浅色黑 10% / 深色黑 30%）· 选中图标文字换主色且被药丸轮廓裁住 · 位置弹簧 0.40/0.85 微过冲 + 速度驱动果冻拉伸（横拉纵扁 ±20%）· 按住药丸外扩 13dp 变玻璃泡（lens 10/14 带色散、图标放大 1.22）+ 整条放大 1.0355 + 拖动牵引 5dp · 上下高光/左右阴影统一边框"
                 ) {
                     Box(
                         Modifier
@@ -393,17 +393,17 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                         LabGlassWall(
                             Modifier
                                 .matchParentSize()
-                                .mochiBackdropSource(mochiBarBackdrop)
+                                .layerBackdrop(ownMochiBarBackdrop)
                         )
-                        LabRealMochiTabBar(
-                            dark = dark,
+                        LabOwnMochiTabBar(
+                            backdrop = ownMochiBarBackdrop,
+                            tabs = labTabs,
                             selectedIndex = mochiTabIndex,
                             onSelect = { mochiTabIndex = it },
-                            backdrop = mochiBarBackdrop,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .padding(bottom = 14.dp)
+                                .padding(start = 8.dp, end = 8.dp, bottom = 14.dp)
                                 .testTag("glass-texture-lab-mochi-bar")
                         )
                     }

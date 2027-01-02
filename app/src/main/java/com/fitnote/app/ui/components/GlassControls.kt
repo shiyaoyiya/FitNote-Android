@@ -243,6 +243,110 @@ internal fun Modifier.fitGlassEdgeHighlight(
 }
 
 /**
+ * [fitGlassEdgeHighlight] 的同款「统一边框」（上下高光、左右渐隐；浅色带左右外阴影），
+ * 但作用在任意闭合 [path]（如更多菜单的融球液滴轮廓）上，边框随形变路径逐帧重画、不会停在某一帧的最大尺寸。
+ * 内收线宽的画法：先沿路径描边 2×(inset+t) 并裁到路径内部，再用内缩 inset 的同形路径涂 [eraseColor] 擦掉中间，
+ * 留下的高光带正好是「内缩 inset、线宽 t」，与圆角矩形版完全一致。
+ */
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFitGlassEdgeHighlightPath(
+    path: Path,
+    bounds: androidx.compose.ui.geometry.Rect,
+    alpha: Float = 0.28f,
+    lineHeight: androidx.compose.ui.unit.Dp = 0.75.dp,
+    inset: androidx.compose.ui.unit.Dp = 1.dp,
+    light: Boolean = false,
+    lightShadowAlpha: Float = 0.15f,
+    eraseColor: Color? = null
+) {
+    val w = bounds.width.coerceAtLeast(1f)
+    val h = bounds.height.coerceAtLeast(1f)
+    if (light) {
+        val padPx = 2.5.dp.toPx()
+        val peak = (lightShadowAlpha * 1.7f).coerceIn(0f, 0.34f)
+        val fadePx = minOf(h * 0.30f, w * 0.22f).coerceAtLeast(1f)
+        val f = (fadePx / w).coerceIn(0.001f, 0.5f)
+        val sideBrush = Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = peak),
+            f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            f to Color.Black.copy(alpha = 0f),
+            1f - f to Color.Black.copy(alpha = 0f),
+            1f - f * 0.80f to Color.Black.copy(alpha = peak * 0.08f),
+            1f - f * 0.52f to Color.Black.copy(alpha = peak * 0.34f),
+            1f - f * 0.24f to Color.Black.copy(alpha = peak * 0.78f),
+            1f to Color.Black.copy(alpha = peak),
+            startX = bounds.left,
+            endX = bounds.right
+        )
+        val layers = 3
+        val layerAlpha = (1f - (1f - peak).toDouble().pow(1.0 / layers).toFloat()).coerceIn(0f, 1f)
+        clipPath(path, androidx.compose.ui.graphics.ClipOp.Difference) {
+            for (i in layers downTo 1) {
+                drawPath(
+                    path = path,
+                    brush = sideBrush,
+                    style = Stroke(
+                        width = 2f * padPx * i / layers,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                    ),
+                    alpha = layerAlpha
+                )
+            }
+        }
+    }
+    val t = lineHeight.toPx()
+    val inPx = inset.toPx()
+    val brush = Brush.horizontalGradient(
+        0f to Color.White.copy(alpha = 0f),
+        0.03f to Color.White.copy(alpha = alpha * 0.16f),
+        0.07f to Color.White.copy(alpha = alpha * 0.42f),
+        0.12f to Color.White.copy(alpha = alpha * 0.68f),
+        0.18f to Color.White.copy(alpha = alpha * 0.88f),
+        0.28f to Color.White.copy(alpha = alpha * 0.97f),
+        0.36f to Color.White.copy(alpha = alpha),
+        0.50f to Color.White.copy(alpha = alpha),
+        0.64f to Color.White.copy(alpha = alpha),
+        0.72f to Color.White.copy(alpha = alpha * 0.97f),
+        0.82f to Color.White.copy(alpha = alpha * 0.88f),
+        0.88f to Color.White.copy(alpha = alpha * 0.68f),
+        0.93f to Color.White.copy(alpha = alpha * 0.42f),
+        0.97f to Color.White.copy(alpha = alpha * 0.16f),
+        1f to Color.White.copy(alpha = 0f),
+        startX = bounds.left,
+        endX = bounds.right
+    )
+    clipPath(path) {
+        drawPath(
+            path = path,
+            brush = brush,
+            style = Stroke(
+                width = 2f * (inPx + t),
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                join = androidx.compose.ui.graphics.StrokeJoin.Round
+            )
+        )
+    }
+    if (eraseColor != null) {
+        val sx = ((w - inPx * 2f) / w).coerceIn(0.01f, 1f)
+        val sy = ((h - inPx * 2f) / h).coerceIn(0.01f, 1f)
+        if (sx < 0.999f || sy < 0.999f) {
+            val m = androidx.compose.ui.graphics.Matrix().apply {
+                translate(bounds.center.x, bounds.center.y)
+                scale(sx, sy)
+                translate(-bounds.center.x, -bounds.center.y)
+            }
+            val inner = Path().apply {
+                addPath(path)
+                transform(m)
+            }
+            drawPath(inner, eraseColor)
+        }
+    }
+}
+
+/**
  * 键盘展开期间弹窗/底部弹层的降级态：暂停实时 blur/lens 采样，但不能退成纯色白卡，
  * 而是用半透明渐变底 + 亮边描边 + 柔和阴影维持静态磨砂玻璃观感。
  */
