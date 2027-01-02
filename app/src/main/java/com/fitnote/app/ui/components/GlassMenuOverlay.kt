@@ -986,11 +986,6 @@ private fun LegacyGlassMenuDropdown(
     val labelTextStyle = textStyle ?: MaterialTheme.typography.bodySmall
     var expanded by remember { mutableStateOf(false) }
     var triggerWidthPx by remember { mutableIntStateOf(0) }
-    val arrowRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = Motion.spec(Motion.Control),
-        label = "glassDropdownArrow"
-    )
     val shape = RoundedCornerShape(percent = 50)
     val gapPx = with(density) { 6.dp.roundToPx() }
     val marginPx = with(density) { 12.dp.roundToPx() }
@@ -1036,8 +1031,7 @@ private fun LegacyGlassMenuDropdown(
             Text(
                 "▾",
                 style = labelTextStyle,
-                color = if (expanded) colors.primary else colors.onSurfaceVariant,
-                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation }
+                color = if (expanded) colors.primary else colors.onSurfaceVariant
             )
         }
         if (expanded) {

@@ -234,7 +234,7 @@ fun GlassV4StandaloneDialogHost(
     val visible = state.visible
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val windowSnapshot = rememberFitDialogWindowSnapshot(visible, entry.token)
+    val windowSnapshot = rememberFitDialogWindowSnapshot(visible, entry.token, dark)
 
     // 距离自适应：锚点离屏幕中心越远，飞行路径越长。近距离保持原节奏，远距离放慢并延长“吐泡脱离”阶段，
     // 否则 1000px 的位移被压进 200 多毫秒，即使 60fps 一直满帧也会因每帧位移过大而像闪现。
@@ -381,7 +381,7 @@ private fun V4StandaloneMorphDialogLayer(
     progress: () -> Float,
     showContent: Boolean,
     blockContentInput: Boolean,
-    windowSnapshot: ImageBitmap?
+    windowSnapshot: FitDialogWindowSnapshot
 ) {
     val density = LocalDensity.current
     val colors = MaterialTheme.colorScheme
@@ -420,8 +420,12 @@ private fun V4StandaloneMorphDialogLayer(
     // 统一用新版弹窗玻璃：10dp 模糊 + 1.06 倍中心放大背景快照，动画（液滴/拖影/弹簧）保持原样。
     val glassBlurPx = with(density) { FitNewDialogGlassLook.blurDp.dp.toPx() }
     val snapGeom = remember(entry.token) { FloatArray(4) }
-    val snapshotBackdrop = remember(windowSnapshot, hostOrigin, entry.token) {
-        FitDialogSnapshotBackdrop(windowSnapshot, hostOrigin, snapGeom)
+    val snapshotBackdrop = remember(windowSnapshot, hostOrigin, entry.token, backdrop, dark) {
+        if (backdrop != null && (windowSnapshot.image == null || windowSnapshot.dark != dark)) {
+            FitLiveZoomedBackdrop(backdrop, snapGeom)
+        } else {
+            FitDialogSnapshotBackdrop(windowSnapshot.image, hostOrigin, snapGeom)
+        }
     }
 
     val liquidSurface: Modifier = if (liquid && backdrop != null) {

@@ -294,7 +294,7 @@ fun GlassV3DialogHost(state: GlassV3DialogHostState, modifier: Modifier = Modifi
     val visible = state.visible
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val windowSnapshot = rememberFitDialogWindowSnapshot(visible, entry.token)
+    val windowSnapshot = rememberFitDialogWindowSnapshot(visible, entry.token, dark)
 
     val progress = remember(entry.token) { Animatable(0f) }
     val wallClockMotion = LocalGlassDialogWallClockMotion.current
@@ -409,7 +409,7 @@ private fun V3DialogLayer(
     closing: Boolean,
     showContent: Boolean,
     blockContentInput: Boolean,
-    windowSnapshot: ImageBitmap?
+    windowSnapshot: FitDialogWindowSnapshot
 ) {
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
@@ -439,8 +439,12 @@ private fun V3DialogLayer(
     val maxHeightReductionPx = with(density) { entry.maxHeightReduction.toPx() }
     val glassBlurPx = with(density) { FitNewDialogGlassLook.blurDp.dp.toPx() }
     val snapGeom = remember(entry.token) { FloatArray(4) }
-    val snapshotBackdrop = remember(windowSnapshot, hostOrigin, entry.token) {
-        FitDialogSnapshotBackdrop(windowSnapshot, hostOrigin, snapGeom)
+    val snapshotBackdrop = remember(windowSnapshot, hostOrigin, entry.token, backdrop, dark) {
+        if (backdrop != null && (windowSnapshot.image == null || windowSnapshot.dark != dark)) {
+            FitLiveZoomedBackdrop(backdrop, snapGeom)
+        } else {
+            FitDialogSnapshotBackdrop(windowSnapshot.image, hostOrigin, snapGeom)
+        }
     }
 
     val frameRef = remember(entry.token) { FloatArray(16) }
@@ -521,15 +525,6 @@ private fun V3DialogLayer(
                                 } else Modifier
                             )
                             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                            .then(
-                                // 深色面板贴边高光必须在 graphicsLayer 内部，才能跟随缩放/圆角/淡入淡出
-                                if (dark) {
-                                    Modifier.fitGlassEdgeHighlight(
-                                        RoundedCornerShape(entry.panelCornerRadius),
-                                        alpha = 0.30f
-                                    )
-                                } else Modifier
-                            )
                             .graphicsLayer {
                                 val ignored = progress()
                                 val fr = frameRef
@@ -553,6 +548,16 @@ private fun V3DialogLayer(
                                     null
                                 }
                             }
+                            .then(
+                                // 深色面板贴边高光必须在 graphicsLayer 内部，才能跟随缩放/圆角/淡入淡出；
+                                // 放在 graphicsLayer 外面会以最终面板矩形满透明度提前画出来，看起来高光边框先于弹窗出现。
+                                if (dark) {
+                                    Modifier.fitGlassEdgeHighlight(
+                                        RoundedCornerShape(entry.panelCornerRadius),
+                                        alpha = 0.30f
+                                    )
+                                } else Modifier
+                            )
                     ) {
                         entry.content?.invoke()
                     }

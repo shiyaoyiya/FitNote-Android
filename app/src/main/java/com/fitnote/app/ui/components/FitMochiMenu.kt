@@ -314,11 +314,6 @@ internal fun FitMochiMenuTrigger(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
         label = "fitNewTriggerPress"
     )
-    val arrow by animateFloatAsState(
-        targetValue = if (host.entry?.token === token) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 438f),
-        label = "fitNewTriggerArrow"
-    )
     var anchorWindow by remember { mutableStateOf(Rect.Zero) }
     var cornerPx by remember { mutableFloatStateOf(0f) }
     val resolvedStyle = textStyle ?: TextStyle(
@@ -470,11 +465,7 @@ internal fun FitMochiMenuTrigger(
                 text = "⌄",
                 style = resolvedStyle.copy(fontSize = 13.sp),
                 color = colors.onSurface.copy(alpha = 0.72f),
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.graphicsLayer {
-                    rotationZ = arrow
-                    translationY = (-2).dp.toPx()
-                }
+                fontWeight = FontWeight.SemiBold
             )
         }
     }
