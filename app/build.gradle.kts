@@ -28,8 +28,8 @@ android {
         applicationId = "com.fitnote.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 274
-        versionName = "1.3.11"
+        versionCode = 275
+        versionName = "1.3.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -121,6 +121,8 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    // 仅调试包：玻璃质感调试页直接使用 mochi-compose 原版组件做对照，正式包不引入
+    debugImplementation(libs.mochi.compose)
     baselineProfile(project(":baselineprofile"))
 }
 

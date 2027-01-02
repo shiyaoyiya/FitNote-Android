@@ -74,10 +74,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 玻璃质感调试页专用：仿 iOS 26/27 液态玻璃观感调整过的弹窗（与现用 V4 弹窗同一套液滴/形变动效，
+ * 玻璃质感调试页专用：「新弹窗玻璃」——仿 iOS 26/27 液态玻璃观感调整过的弹窗（与现用 V4 弹窗同一套液滴/形变动效，
  * 只改「玻璃外观」这一层，不改业务 GlassV4* 任何代码）：
  *
- * 1. 不要黑色遮罩：主页面不再压一层黑幕（现用 V4 浅色 0.28 / 深色 0.45），靠玻璃本身的质感把弹窗托起来；
+ * 1. 黑色遮罩：保留现用 V4 同款黑幕（浅色 0.28 / 深色 0.45，随开启进度渐入）；
  * 2. 玻璃更通透：浅色白膜 0.55 → 0.34，深色 #26262A 0.80 → 0.52；
  * 3. 折射与高光：vibrancy + blur 4dp → 10dp + lens(14dp, 26dp, depthEffect)，
  *    边缘高光 Highlight + 顶部内收高光（sheen）+ 内阴影，深色保留内收边高光；
@@ -257,6 +257,7 @@ fun LabIosDialogHost(
         )
     }
 
+    val scrimTarget = if (dark) 0.45f else 0.28f
     Box(
         modifier
             .fillMaxSize()
@@ -266,8 +267,15 @@ fun LabIosDialogHost(
                 hostSize = it.size
             }
     ) {
-        // 注意：这里没有黑色暗幕（现用 V4 弹窗的那层 0.28 / 0.45 黑幕被去掉），
-        // 弹窗靠自身的边缘高光、内阴影与大范围柔和投影和背景分离。
+        // 保留现用 V4 弹窗同款黑色遮罩（浅色 0.28 / 深色 0.45），和更通透的玻璃一起看观感。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = scrimTarget * labIosSmoothstep(0.30f, 0.86f, progress.value)
+                }
+                .background(Color.Black)
+        )
         if (visible && interactive) {
             OutsideTapScrim(
                 anchorLocal = anchorHoleLocal,

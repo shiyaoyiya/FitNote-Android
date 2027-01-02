@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -175,6 +177,8 @@ fun GlassMoreMenuButton(
     val dark = colors.surface.luminance() < 0.5f
     val buttonColor = if (dark) colors.surfaceContainerHighest else Color.White
     val panelColor = buttonColor
+    // 按钮与展开面板的细描边：浅色用 8% 黑、深色用 16% 白，和液态玻璃的贴边轮廓保持一致
+    val borderColor = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -234,6 +238,7 @@ fun GlassMoreMenuButton(
                 }
                 .clip(CircleShape)
                 .background(buttonColor)
+                .border(1.dp, borderColor, CircleShape)
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
@@ -580,7 +585,13 @@ private fun GlassMoreMenuOverlay(
                 val frame = glassMoreMenuMorphFrame(
                     expanded, progress(), anchorLocal, panelRect, panelCornerPx, densityPx
                 )
-                drawPath(glassMoreMenuLiquidPath(frame), panelColor)
+                val path = glassMoreMenuLiquidPath(frame)
+                drawPath(path, panelColor)
+                drawPath(
+                    path = path,
+                    color = if (colors.surface.luminance() < 0.5f) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f),
+                    style = Stroke(width = 1.dp.toPx())
+                )
             }
             if (ready) {
                 // 飞行中的图标：按钮隐去后由水滴带着走、跟着水滴缩小再淡出

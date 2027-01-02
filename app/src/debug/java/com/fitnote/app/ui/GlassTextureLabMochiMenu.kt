@@ -36,9 +36,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -57,7 +60,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fitnote.app.ui.components.GlassDialogDebugMotion
@@ -75,19 +77,27 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 玻璃质感调试页专用：照本地 mochi-compose「选择列表」里的 iOS 27 玻璃菜单复刻的下拉菜单
- * （浅灰胶囊触发 + 250dp 玻璃面板、按 Mochi 纯色按钮 → 玻璃菜单的 grow 动效），不引入 mochi 依赖。
+ * 玻璃质感调试页专用：「新下拉菜单」——按 mochi-compose 玻璃菜单（LiquidMenu + morphOpen/morphClose）的
+ * 编排手写复刻的 iOS 27 风格玻璃下拉菜单（真 mochi 组件在对照另一侧直接引入 mochi-compose 渲染）。
  *
- * 复刻要点（数值来自 mochi 源码 DropdownMorph.kt / MenuList.kt / LiquidMenu）：
- * - 面板宽 250dp、圆角 32dp、上下 10dp 内边距、行高 42dp、左边距 28dp + 单选缩进 15dp（文字起点 43dp）；
- * - 对勾 20dp 在面板左侧（中心约 20dp），选中项不加高亮；按住项 22dp 内圆角高亮（面板 32dp - inset 10dp）；
- * - 打开 0.45s：openSpring = spring(400, 0.754)，按钮矩形直接长成面板（grow 路径），
- *   0→0.35 面板上盖按钮色纯色并淡出，内容 0.15→0.75 淡入；收起 0.5s：spring(420, 0.9) 缩回按钮。
+ * 布局来自 mochi LiquidMenu：面板宽 250dp、圆角 32dp、上下 10dp 内边距、行高 42dp、文字起点 43dp、
+ * 左侧 20dp 对勾；选中项不加高亮；按住项 22dp 内圆角高亮（面板 32dp − inset 10dp）。
+ *
+ * 动效来自 mochi DropdownMorph（liquid / 包裹 Cover）：
+ * - 展开（0.45s）：openSpring = spring(400, 0.754)。托盘从按钮中心 41% 大小起步、按弹簧进度一边
+ *   往面板中心移动一边整体拉长放大成面板，圆角 70ms 后由胶囊（stiffness 324 / 0.75）收成 32dp；
+ *   按钮（实底胶囊）缩成 25% 的水滴，跟着同一根弹簧往面板里沉，融进去后只剩玻璃托盘；
+ *   内容 0→0.75 淡入，带 4dp 入场模糊 + 70ms 时 1.9dp 的一下鼓包；面板在包裹模式下就铺在按钮原位上方，
+ *   展开后刚好盖住按钮。
+ * - 收起（0.5s）：内容 100ms 内模糊淡出；托盘用 dropletSpring = spring(165, 0.8)（会过冲）缩回按钮，
+ *   水滴先被往外/上抬一下再长回按钮（「回放时按钮被往外弹一下」），最后 100ms 收住正好落回按钮。
  */
 private val LabMenuWidth = 250.dp
 private val LabMenuCorner = 32.dp
@@ -95,14 +105,24 @@ private val LabMenuInset = 10.dp
 private val LabMenuRowHeight = 42.dp
 private val LabMenuTextStart = 43.dp
 private val LabMenuCheckStart = 10.dp
-private val LabMenuGap = 8.dp
 private val LabMenuMargin = 12.dp
-private const val LabGrowOpenSeconds = 0.45f
-private const val LabGrowCloseSeconds = 0.5f
-private const val LabGrowSolidOut = 0.35f
+private const val LabMorphOpenSeconds = 0.45f
+private const val LabMorphCloseSeconds = 0.5f
+private const val LabPlatterInControl = 0.41f
+private const val LabDropletShare = 0.25f
+private const val LabCornersDelay = 0.07f
+private const val LabCornersReachPerWidth = 0.48f
+private const val LabContentOut = 0.1f
+private const val LabGlyphUnderAt = 0.25f
+private const val LabGlyphIn = 0.47f
+private const val LabBlendRampSeconds = 0.12f
+private const val LabMorphBlendDp = 28f
+private const val LabRimDepthDp = 8f
 
 private val LabEaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
 private val LabEaseOut = CubicBezierEasing(0f, 0f, 0.58f, 1f)
+private val LabEaseInOut = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+private val LabGlyphCurve = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
 
 @Stable
 class LabMochiMenuHostState {
@@ -143,7 +163,7 @@ class LabMochiMenuHostState {
         if (originWindow != origin) originWindow = origin
     }
 
-    /** 触发胶囊按下：展开菜单（若正在收起，从当前进度接着长）。 */
+    /** 触发胶囊按下：展开菜单（若正在收起，从当前回收进度换算成打开时刻接着长）。 */
     internal fun pressOpen(anchorWindow: Rect, anchorCornerPx: Float, items: List<String>) {
         val seedP = if (closing) lastP.coerceIn(0f, 1f) else 0f
         val seedT = if (seedP > 0.001f) labOpenTimeForP(seedP) else 0f
@@ -187,7 +207,7 @@ class LabMochiMenuHostState {
             val local = windowPoint - originWindow
             val rect = cardLocal
             val inCard = rect.width > 0f && local.x in rect.left..rect.right && local.y in rect.top..rect.bottom
-            // 松手仍停在触发胶囊上（快速点按）：保持展开，等用户点选项或点外部。
+            // 松手仍停在触发胶囊原位（展开后被面板盖住的位置）：保持展开，等用户点选项或点外部。
             val anchor = entry?.anchorWindow
             val inAnchor = anchor != null && windowPoint.x in (anchor.left - 12f)..(anchor.right + 12f) &&
                 windowPoint.y in (anchor.top - 12f)..(anchor.bottom + 12f)
@@ -220,8 +240,8 @@ class LabMochiMenuHostState {
 }
 
 /**
- * Mochi 选择列表风格的触发胶囊（浅灰实底胶囊 + 文案 + 箭头，按下即开、按住滑选松手选中）。
- * 菜单面板由 [LabMochiMenuOverlayHost] 挂在本页根布局上绘制。
+ * 「新下拉菜单」的触发胶囊（浅灰实底胶囊 + 文案 + 箭头，按下即开、按住滑选松手选中）。
+ * 菜单展开期间按钮本身隐藏，由 [LabMochiMenuOverlayHost] 的托盘/水滴接管形变。
  */
 @Composable
 fun LabMochiDropdown(
@@ -237,12 +257,12 @@ fun LabMochiDropdown(
     val press by animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "labMochiTriggerPress"
+        label = "labNewTriggerPress"
     )
     val arrow by animateFloatAsState(
         targetValue = if (host.visible) 180f else 0f,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 438f),
-        label = "labMochiTriggerArrow"
+        label = "labNewTriggerArrow"
     )
     var anchorWindow by remember { mutableStateOf(Rect.Zero) }
     var cornerPx by remember { mutableFloatStateOf(0f) }
@@ -262,6 +282,8 @@ fun LabMochiDropdown(
                     val s = 1f + 0.04f * press
                     scaleX = s
                     scaleY = s
+                    // 托盘接管期间真按钮隐藏（浮层里画的是同一个位置的克隆）
+                    alpha = if (host.entry != null) 0f else 1f
                 }
                 .background(
                     if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB),
@@ -272,8 +294,8 @@ fun LabMochiDropdown(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         pressed = true
                         try {
-                            if (host.visible) {
-                                host.dismiss()
+                            if (host.entry != null) {
+                                // 浮层展开/收起中：点在真按钮位置（已被面板覆盖）不做处理
                                 down.consume()
                                 while (true) {
                                     val e = awaitPointerEvent()
@@ -311,7 +333,8 @@ fun LabMochiDropdown(
                 color = colors.onSurface,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
             Text(
                 text = "⌄",
@@ -344,11 +367,11 @@ fun LabMochiMenuOverlayHost(
         if (visible) {
             var t = host.openT
             var last = withFrameNanos { it }
-            while (t < LabGrowOpenSeconds) {
+            while (t < LabMorphOpenSeconds) {
                 withFrameNanos { now ->
                     val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f) * GlassDialogDebugMotion.timeScale
                     last = now
-                    t = (t + dt).coerceAtMost(LabGrowOpenSeconds)
+                    t = (t + dt).coerceAtMost(LabMorphOpenSeconds)
                     host.openT = t
                 }
             }
@@ -356,11 +379,11 @@ fun LabMochiMenuOverlayHost(
             var t = 0f
             host.closeT = 0f
             var last = withFrameNanos { it }
-            while (t < LabGrowCloseSeconds) {
+            while (t < LabMorphCloseSeconds) {
                 withFrameNanos { now ->
                     val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f) * GlassDialogDebugMotion.timeScale
                     last = now
-                    t = (t + dt).coerceAtMost(LabGrowCloseSeconds)
+                    t = (t + dt).coerceAtMost(LabMorphCloseSeconds)
                     host.closeT = t
                 }
             }
@@ -373,8 +396,9 @@ fun LabMochiMenuOverlayHost(
     val solidColor = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
     val hoverColor = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     val cardCornerPx = with(density) { LabMenuCorner.toPx() }
+    val densityPx = density.density
 
-    fun currentFrame(): LabGrowFrame = labGrowFrame(
+    fun currentFrame(): LabMorphFrame = labMorphFrame(
         closing = host.closing,
         openT = host.openT,
         closeT = host.closeT,
@@ -382,7 +406,8 @@ fun LabMochiMenuOverlayHost(
         anchor = host.anchorLocal,
         anchorRadius = entry.anchorCornerPx,
         card = host.cardLocal,
-        cardRadius = cardCornerPx
+        cardRadius = cardCornerPx,
+        density = densityPx
     )
 
     Box(
@@ -403,11 +428,12 @@ fun LabMochiMenuOverlayHost(
             val viewportW = constraints.maxWidth.toFloat()
             val viewportH = constraints.maxHeight.toFloat()
             val marginPx = with(density) { LabMenuMargin.toPx() }
-            val gapPx = with(density) { LabMenuGap.toPx() }
             val insetPx = with(density) { LabMenuInset.toPx() }
             val rowHpx = with(density) { LabMenuRowHeight.toPx() }
-            val cardW = min(with(density) { LabMenuWidth.toPx() }, viewportW - marginPx * 2f)
-                .coerceAtLeast(with(density) { 160.dp.toPx() })
+            val cardW = min(
+                max(with(density) { LabMenuWidth.toPx() }, entry.anchorWindow.width),
+                max(1f, viewportW - marginPx * 2f)
+            ).coerceAtLeast(with(density) { 160.dp.toPx() })
             val cardH = insetPx * 2f + rowHpx * entry.items.size
 
             val origin = host.originWindow
@@ -417,11 +443,16 @@ fun LabMochiMenuOverlayHost(
                 entry.anchorWindow.right - origin.x,
                 entry.anchorWindow.bottom - origin.y
             )
-            var left = anchorLocal.left.coerceIn(marginPx, max(marginPx, viewportW - marginPx - cardW))
-            var top = anchorLocal.bottom + gapPx
-            if (top + cardH > viewportH - marginPx) {
-                top = (anchorLocal.top - gapPx - cardH).coerceAtLeast(marginPx)
-            }
+            // 包裹（Cover）模式：面板左缘对齐按钮左缘（clamp 到屏幕边距），下面放得下就按按钮顶边往下铺，
+            // 放不下就向上反过来铺（面板底边 = 按钮底边）——展开后刚好盖住按钮所在的位置。
+            val left = anchorLocal.left.coerceIn(marginPx, max(marginPx, viewportW - marginPx - cardW))
+            val floor = viewportH - marginPx
+            val ceil = marginPx
+            val below = floor - anchorLocal.top
+            val above = anchorLocal.bottom - ceil
+            val upward = below < cardH && above > below
+            var top = if (upward) anchorLocal.bottom - cardH else anchorLocal.top
+            top = top.coerceIn(ceil, max(ceil, floor - cardH))
             val cardRect = Rect(left, top, left + cardW, top + cardH)
             if (host.anchorLocal != anchorLocal) host.anchorLocal = anchorLocal
             if (host.cardLocal != cardRect) host.cardLocal = cardRect
@@ -430,8 +461,8 @@ fun LabMochiMenuOverlayHost(
 
             val frame = currentFrame()
             host.lastP = frame.p
-            val glassW = frame.rect.width.roundToInt().coerceAtLeast(1)
-            val glassH = frame.rect.height.roundToInt().coerceAtLeast(1)
+            val glassW = frame.platter.width.roundToInt().coerceAtLeast(1)
+            val glassH = frame.platter.height.roundToInt().coerceAtLeast(1)
 
             val blurPx = with(density) { 10.dp.toPx() }
             val lensHeightPx = with(density) { 12.dp.toPx() }
@@ -467,28 +498,18 @@ fun LabMochiMenuOverlayHost(
                         if (dark) Color(0xFF2A2A2D).copy(alpha = 0.62f)
                         else Color.White.copy(alpha = 0.58f)
                     )
-                },
-                onDrawFront = {
-                    val f = currentFrame()
-                    val a = f.glyph
-                    if (a > 0.01f) {
-                        drawRoundRect(
-                            color = solidColor.copy(alpha = a),
-                            cornerRadius = CornerRadius(f.radiusPx, f.radiusPx)
-                        )
-                    }
                 }
             )
-            val glassPlaceable = subcompose("lab-mochi-menu-glass", {
+            val glassPlaceable = subcompose("lab-new-menu-glass", {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = labSmooth01(0.02f, 0.14f, currentFrame().settled) }
+                        .graphicsLayer { alpha = labSmooth01(0.0f, 0.10f, currentFrame().settled) }
                         .then(glassModifier)
                 )
             }).first().measure(Constraints.fixed(glassW, glassH))
 
-            val contentPlaceable = subcompose("lab-mochi-menu-content", {
+            val contentPlaceable = subcompose("lab-new-menu-content", {
                 LabMochiMenuContent(
                     host = host,
                     items = entry.items,
@@ -496,12 +517,27 @@ fun LabMochiMenuOverlayHost(
                     colors = colors,
                     cardCornerPx = cardCornerPx,
                     anchorCornerPx = entry.anchorCornerPx,
-                    haptics = haptics
+                    haptics = haptics,
+                    densityPx = densityPx
                 )
             }).first().measure(Constraints.fixed(cardW.roundToInt(), cardH.roundToInt()))
 
+            val dropW = frame.droplet.width.roundToInt().coerceAtLeast(1)
+            val dropH = frame.droplet.height.roundToInt().coerceAtLeast(1)
+            val dropletPlaceable = if (frame.dropletVisible && dropW > 2 && dropH > 2) {
+                subcompose("lab-new-menu-droplet", {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(solidColor)
+                    )
+                }).first().measure(Constraints.fixed(dropW, dropH))
+            } else null
+
             layout(constraints.maxWidth, constraints.maxHeight) {
-                glassPlaceable.place(frame.rect.left.roundToInt(), frame.rect.top.roundToInt())
+                dropletPlaceable?.place(frame.droplet.left.roundToInt(), frame.droplet.top.roundToInt())
+                glassPlaceable.place(frame.platter.left.roundToInt(), frame.platter.top.roundToInt())
                 contentPlaceable.place(cardRect.left.roundToInt(), cardRect.top.roundToInt())
             }
         }
@@ -516,7 +552,8 @@ private fun LabMochiMenuContent(
     colors: ColorScheme,
     cardCornerPx: Float,
     anchorCornerPx: Float,
-    haptics: com.fitnote.app.ui.components.FitHaptics
+    haptics: com.fitnote.app.ui.components.FitHaptics,
+    densityPx: Float
 ) {
     Column(
         Modifier
@@ -525,7 +562,7 @@ private fun LabMochiMenuContent(
             .graphicsLayer {
                 val card = host.cardLocal
                 if (card.width > 0f) {
-                    val f = labGrowFrame(
+                    val f = labMorphFrame(
                         closing = host.closing,
                         openT = host.openT,
                         closeT = host.closeT,
@@ -533,14 +570,17 @@ private fun LabMochiMenuContent(
                         anchor = host.anchorLocal,
                         anchorRadius = anchorCornerPx,
                         card = card,
-                        cardRadius = cardCornerPx
+                        cardRadius = cardCornerPx,
+                        density = densityPx
                     )
                     alpha = f.reveal
                     scaleX = f.contentScale
                     scaleY = f.contentScale
-                    translationX = f.rect.center.x - card.center.x
-                    translationY = f.rect.center.y - card.center.y
+                    translationX = f.platter.center.x - card.center.x
+                    translationY = f.platter.center.y - card.center.y
                     transformOrigin = TransformOrigin.Center
+                    val blurPx = f.blurDp * density
+                    renderEffect = if (blurPx > 0.1f) BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp) else null
                 }
             }
     ) {
@@ -550,7 +590,7 @@ private fun LabMochiMenuContent(
             val hoverAlpha by animateFloatAsState(
                 targetValue = if (hovered) 1f else 0f,
                 animationSpec = tween(durationMillis = 90),
-                label = "labMochiMenuHover"
+                label = "labNewMenuHover"
             )
             val selected = host.selectedIndex == index
             Box(
@@ -632,16 +672,21 @@ private fun LabCheckGlyph(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// ---------- 复刻 mochi DropdownMorph.growOpen / growClose ----------
+// ---------- 照 mochi DropdownMorph.kt 的 morphOpen / morphClose（liquid 玻璃菜单）----------
 
-private class LabGrowFrame(
-    val rect: Rect,
+private class LabMorphFrame(
+    val platter: Rect,
     val radiusPx: Float,
-    val reveal: Float,
-    val contentScale: Float,
-    val glyph: Float,
+    val droplet: Rect,
     val settled: Float,
-    val p: Float
+    val reveal: Float,
+    val blurDp: Float,
+    val contentScale: Float,
+    val glyphAlpha: Float,
+    /** 剩余展开程度（0..1）：收起时作为下次接着展开的起点 */
+    val p: Float,
+    /** 实底按钮水滴是否还露在外面（整个沉进托盘后只剩玻璃托盘） */
+    val dropletVisible: Boolean
 )
 
 private fun labSpring(stiffness: Float, ratio: Float, t: Float): Float {
@@ -654,22 +699,24 @@ private fun labSpring(stiffness: Float, ratio: Float, t: Float): Float {
 
 private fun labOpenSpring(t: Float): Float = labSpring(400f, 0.754f, t)
 
+private fun labRiseAndFall(t: Float, peak: Float, sharpness: Float): Float {
+    if (t <= 0f) return 0f
+    val x = t / peak
+    return x.pow(sharpness) * exp(sharpness * (1f - x))
+}
+
 private fun labOpenTimeForP(p: Float): Float {
     if (p <= 0f) return 0f
-    if (p >= 0.999f) return LabGrowOpenSeconds
-    var bestT = 0f
-    var bestDiff = Float.MAX_VALUE
-    val steps = 96
-    for (i in 0..steps) {
-        val t = LabGrowOpenSeconds * i / steps
-        val v = labOpenSpring(t)
-        val d = abs(v - p)
-        if (d < bestDiff) {
-            bestDiff = d
-            bestT = t
-        }
+    if (p >= 0.999f) return LabMorphOpenSeconds
+    // 打开弹簧过冲前是单调的，二分找第一个到达 p 的时刻
+    var lo = 0f
+    var hi = 0.2f
+    if (labOpenSpring(hi) < p) return hi / LabMorphOpenSeconds
+    repeat(20) {
+        val mid = (lo + hi) / 2f
+        if (labOpenSpring(mid) < p) lo = mid else hi = mid
     }
-    return bestT
+    return (hi / LabMorphOpenSeconds).coerceIn(0f, 1f)
 }
 
 private fun labSmooth01(a: Float, b: Float, x: Float): Float {
@@ -677,14 +724,64 @@ private fun labSmooth01(a: Float, b: Float, x: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-private fun labLerpRect(a: Rect, b: Rect, t: Float): Rect = Rect(
-    a.left + (b.left - a.left) * t,
-    a.top + (b.top - a.top) * t,
-    a.right + (b.right - a.right) * t,
-    a.bottom + (b.bottom - a.bottom) * t
-)
+private fun labLerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
-private fun labGrowFrame(
+private fun labRectAt(center: Offset, w: Float, h: Float): Rect =
+    Rect(center.x - w / 2f, center.y - h / 2f, center.x + w / 2f, center.y + h / 2f)
+
+private fun labBeyondRound(anchor: Rect): Size =
+    Size(max(0f, anchor.width - anchor.height), max(0f, anchor.height - anchor.width))
+
+private class LabOpening(val platter: Rect, val radius: Float, val droplet: Rect, val progress: Float)
+
+private fun labOpening(t: Float, anchor: Rect, card: Rect, cardRadius: Float, density: Float): LabOpening {
+    val progress = labOpenSpring(t)
+    val scale = labLerp(LabPlatterInControl * min(anchor.width, anchor.height) / card.width.coerceAtLeast(1f), 1f, progress)
+    val height = labLerp(card.width, card.height, progress)
+    val toCard = card.center.y - anchor.center.y
+    val distance = abs(toCard) / density.coerceAtLeast(1e-3f)
+    val dip = sign(toCard) * (min(1f, distance / 30f) * 23f + 0.124f * distance) * density *
+        labRiseAndFall(t, 0.098f, 3.3f)
+    val beyond = labBeyondRound(anchor)
+    val left = (1f - progress).coerceIn(0f, 1f)
+    val platterW = max(0f, card.width * scale + beyond.width * left)
+    val platterH = max(0f, height * scale + beyond.height * left)
+    val center = Offset(labLerp(anchor.center.x, card.center.x, progress), labLerp(anchor.center.y, card.center.y, progress) + dip)
+    val platter = labRectAt(center, platterW, platterH)
+    val corners = cardRadius + card.width * LabCornersReachPerWidth * (1f - labSpring(324f, 0.75f, max(0f, t - LabCornersDelay)))
+    val extent = labLerp(1f, LabDropletShare, progress)
+    val blendPx = LabMorphBlendDp * density
+    val inset = max(anchor.width, anchor.height) * LabDropletShare / 2f + blendPx + LabRimDepthDp * density
+    val sunk = Offset(labLerp(anchor.center.x, card.center.x, LabDropletShare), labLerp(anchor.center.y, card.center.y, LabDropletShare))
+    val target = if (card.width <= inset * 2f || card.height <= inset * 2f) {
+        card.center
+    } else {
+        Offset(sunk.x.coerceIn(card.left + inset, card.right - inset), sunk.y.coerceIn(card.top + inset, card.bottom - inset))
+    }
+    val droplet = labRectAt(
+        Offset(labLerp(anchor.center.x, target.x, progress), labLerp(anchor.center.y, target.y, progress)),
+        anchor.width * extent,
+        anchor.height * extent
+    )
+    return LabOpening(platter, max(0f, min(height / 2f, corners) * scale), droplet, progress)
+}
+
+/** 水滴整个沉进托盘（离托盘边超过融合半径 + 高光深度）就只剩托盘，不再按两块融。 */
+private fun labMerged(platter: Rect, radius: Float, droplet: Rect): Boolean {
+    val r = min(radius, min(platter.width, platter.height) / 2f)
+    val blendPx = 1f
+    fun dist(p: Offset): Float {
+        val qx = abs(p.x - platter.center.x) - (platter.width / 2f - r)
+        val qy = abs(p.y - platter.center.y) - (platter.height / 2f - r)
+        val ox = max(qx, 0f)
+        val oy = max(qy, 0f)
+        return sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0f) - r
+    }
+    val outermost = maxOf(dist(droplet.topLeft), dist(droplet.topRight), dist(droplet.bottomLeft), dist(droplet.bottomRight))
+    return -outermost - blendPx >= 0f
+}
+
+private fun labMorphFrame(
     closing: Boolean,
     openT: Float,
     closeT: Float,
@@ -692,48 +789,88 @@ private fun labGrowFrame(
     anchor: Rect,
     anchorRadius: Float,
     card: Rect,
-    cardRadius: Float
-): LabGrowFrame {
+    cardRadius: Float,
+    density: Float
+): LabMorphFrame {
     val cardW = card.width.coerceAtLeast(1f)
     val cardH = card.height.coerceAtLeast(1f)
+    val fallbackDroplet = labRectAt(anchor.center, anchor.width * LabDropletShare, anchor.height * LabDropletShare)
     if (cardW <= 1f || cardH <= 1f || anchor.width <= 0f) {
-        return LabGrowFrame(card, 0f, 0f, 1f, 0f, 0f, 0f)
+        return LabMorphFrame(card, cardRadius, fallbackDroplet, 0f, 0f, 4f, 1f, 0f, 0f, false)
     }
     if (!closing) {
-        val p = if (openT >= LabGrowOpenSeconds) 1f else labOpenSpring(openT.coerceAtLeast(0f))
-        val pc = p.coerceIn(0f, 1f)
-        val rect = labLerpRect(anchor, card, p)
-        val rawRadius = anchorRadius + (cardRadius - anchorRadius) * pc
-        val radius = min(rawRadius, min(rect.width, rect.height) / 2f).coerceAtLeast(0f)
-        val reveal = labSmooth01(0.15f, 0.75f, pc)
-        val glyph = 1f - labSmooth01(0f, LabGrowSolidOut, pc)
-        return LabGrowFrame(
-            rect = rect,
-            radiusPx = radius,
-            reveal = reveal,
-            contentScale = (rect.width / cardW).coerceIn(0f, 1.2f),
-            glyph = glyph,
-            settled = pc,
-            p = p
+        val t = openT.coerceIn(0f, LabMorphOpenSeconds)
+        val o = labOpening(t, anchor, card, cardRadius, density)
+        val settled = o.progress.coerceIn(0f, 1f)
+        val under = min(1f, settled / LabGlyphUnderAt)
+        val blur = sqrt(
+            (4f * (1f - settled)) * (4f * (1f - settled)) +
+                (1.9f * labRiseAndFall(t, 0.069f, 2.1f)) * (1.9f * labRiseAndFall(t, 0.069f, 2.1f))
+        )
+        return LabMorphFrame(
+            platter = o.platter,
+            radiusPx = o.radius,
+            droplet = o.droplet,
+            settled = settled,
+            reveal = settled,
+            blurDp = blur,
+            contentScale = o.platter.width / cardW,
+            glyphAlpha = 1f - under,
+            p = labOpenSpring(t).coerceIn(0f, 1f),
+            dropletVisible = !labMerged(o.platter, o.radius, o.droplet)
         )
     }
-    val k = labSpring(420f, 0.9f, closeT.coerceAtLeast(0f))
-    val ringing = 1f - LabEaseIn.transform(((closeT - 0.4f) / 0.1f).coerceIn(0f, 1f))
-    val p = (closeFromP * (1f - k) * ringing).coerceAtLeast(0f)
-    val pc = p.coerceIn(0f, 1f)
-    val rect = labLerpRect(anchor, card, p)
-    val rawRadius = anchorRadius + (cardRadius - anchorRadius) * pc
-    val radius = min(rawRadius, min(rect.width, rect.height) / 2f).coerceAtLeast(0f)
-    val out = LabEaseOut.transform((closeT / 0.1f).coerceIn(0f, 1f))
-    val reveal = 1f - out
-    val glyph = 1f - labSmooth01(0f, LabGrowSolidOut, p)
-    return LabGrowFrame(
-        rect = rect,
+    // 收起：从开始收起时的状态出发（快开完时收 = 从已开满的面板出发）
+    val startT = if (closeFromP < 0.995f) labOpenTimeForP(closeFromP) else null
+    val o = startT?.let { labOpening(it, anchor, card, cardRadius, density) }
+    val from = o?.platter ?: card
+    val fromRadius = o?.radius ?: cardRadius
+    val fromDroplet = o?.droplet ?: labRectAt(
+        Offset(labLerp(anchor.center.x, from.center.x, LabDropletShare), labLerp(anchor.center.y, from.center.y, LabDropletShare)),
+        anchor.width * LabDropletShare,
+        anchor.height * LabDropletShare
+    )
+    val t = closeT.coerceIn(0f, LabMorphCloseSeconds)
+    // 弹簧到时间还在微微晃，最后 100ms 收住，按钮正好接在水滴落下的地方
+    val ringing = 1f - LabEaseIn.transform(((t - 0.4f) / 0.1f).coerceIn(0f, 1f))
+    val progress = 1f + (labSpring(165f, 0.8f, t) - 1f) * ringing
+    val toCard = from.center.y - anchor.center.y
+    val away = sign(toCard)
+    val dist = abs(toCard) / density.coerceAtLeast(1e-3f)
+    val dip = min(0.21f * dist, 22f) * density * labRiseAndFall(t, 0.072f, 2.4f)
+    val lift = min(0.25f * dist, 19f) * density * labRiseAndFall(t, 0.176f, 4.9f)
+    val scale = labLerp(1f, LabPlatterInControl * min(anchor.width, anchor.height) / max(from.width, from.height).coerceAtLeast(1f), progress)
+    val beyond = labBeyondRound(anchor)
+    val pc = progress.coerceIn(0f, 1f)
+    val platterW = max(0f, from.width * scale + beyond.width * pc)
+    val platterH = max(0f, labLerp(from.height, from.width, progress) * scale + beyond.height * pc)
+    val platterCenter = Offset(
+        labLerp(from.center.x, anchor.center.x, progress),
+        labLerp(from.center.y, anchor.center.y, progress) + away * dip * ringing
+    )
+    val platter = labRectAt(platterCenter, platterW, platterH)
+    val radius = max(0f, labLerp(fromRadius, from.width / 2f, progress) * scale)
+    val droplet = labRectAt(
+        Offset(
+            labLerp(fromDroplet.center.x, anchor.center.x, progress),
+            labLerp(fromDroplet.center.y, anchor.center.y, progress) - away * lift * ringing
+        ),
+        labLerp(fromDroplet.width, anchor.width, progress),
+        labLerp(fromDroplet.height, anchor.height, progress)
+    )
+    val absorbed = LabEaseInOut.transform(((t / LabMorphCloseSeconds - 0.6f) / 0.3f).coerceIn(0f, 1f))
+    val out = LabEaseOut.transform((t / LabContentOut).coerceIn(0f, 1f))
+    val reveal = (o?.progress?.coerceIn(0f, 1f) ?: 1f) * (1f - out)
+    return LabMorphFrame(
+        platter = platter,
         radiusPx = radius,
+        droplet = droplet,
+        settled = (1f - progress).coerceIn(0f, 1f),
         reveal = reveal,
-        contentScale = (rect.width / cardW).coerceIn(0f, 1.2f),
-        glyph = glyph,
-        settled = pc,
-        p = p
+        blurDp = 8f * (1f - reveal),
+        contentScale = min(platter.width / cardW, platter.height / cardH).coerceAtLeast(0.01f),
+        glyphAlpha = labLerp(0.2f, 1f, LabGlyphCurve.transform((t / LabGlyphIn).coerceIn(0f, 1f))),
+        p = (1f - progress).coerceIn(0f, 1f),
+        dropletVisible = t > 0.12f && !labMerged(platter, radius, droplet) && absorbed < 0.98f
     )
 }
