@@ -222,6 +222,7 @@ fun LiquidGlassButton(
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val insideDialog = LocalFitGlassInsideDialog.current
+    val buttonEdgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.Button, dark)
     // 深色弹窗内按钮：保留模糊玻璃（drawBackdrop 模糊+折射），只把灰底调薄一点、取消键也垫一层半透明灰，
     // 让按钮透出弹窗玻璃里的底图而不是整颗发蓝或完全透明。
     val useGlass = backdrop != null && !visual.useOpaqueFallback
@@ -254,7 +255,7 @@ fun LiquidGlassButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
-            highlight = { if (dark) null else Highlight.Default },
+            highlight = { if (insideDialog) null else buttonEdgeRecipe.toHighlight() },
             layerBlock = if (enabled) {
                 {
                     val width = size.width
@@ -300,9 +301,10 @@ fun LiquidGlassButton(
             .alpha(if (enabled) 1f else 0.45f)
             .then(glass)
             .then(
-                // 深色按钮：上下极浅内收高光；弹窗里的按钮不加高光
+                // 按键：深浅统一走调定的 90° 贴边高光（两侧窄线阴影贴外沿）；弹窗里的按钮不加高光；按钮本身无大投影
                 when {
-                    dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.26f)
+                    !insideDialog && buttonEdgeRecipe.sideShadowAlpha > 0.001f ->
+                        Modifier.fitGlassSideLineShadow(Capsule(), buttonEdgeRecipe)
                     else -> Modifier
                 }
             )
@@ -366,6 +368,7 @@ fun LiquidGlassIconButton(
     val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val insideDialog = LocalFitGlassInsideDialog.current
+    val iconEdgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.Button, dark)
     val useGlass = backdrop != null && !visual.useOpaqueFallback
     val isSurface = tint != null
     val dialogGlassAlpha = 0.42f
@@ -399,7 +402,7 @@ fun LiquidGlassIconButton(
                 blur(2.dp.toPx())
                 lens(12.dp.toPx(), 24.dp.toPx())
             },
-            highlight = { if (dark) null else Highlight.Default },
+            highlight = { if (insideDialog) null else iconEdgeRecipe.toHighlight() },
             layerBlock = if (enabled) {
                 {
                     // 与 LiquidGlassButton 同一套 mochi 按压手感：放大 + 朝手指方向吸附并略微拉长。
@@ -456,9 +459,10 @@ fun LiquidGlassIconButton(
                 .alpha(if (enabled) 1f else 0.45f)
                 .then(glass)
                 .then(
-                    // 深色圆形按钮：沿圆内壁两段弧的极浅高光；弹窗里的按钮不加高光
+                    // 圆形图标按钮：套用按键配方的 90° 贴边高光（圆角大、高光范围大）与外侧窄线阴影；弹窗内不加高光
                     when {
-                        dark && !insideDialog -> Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true)
+                        !insideDialog && iconEdgeRecipe.sideShadowAlpha > 0.001f ->
+                            Modifier.fitGlassSideLineShadow(CircleShape, iconEdgeRecipe)
                         else -> Modifier
                     }
                 )

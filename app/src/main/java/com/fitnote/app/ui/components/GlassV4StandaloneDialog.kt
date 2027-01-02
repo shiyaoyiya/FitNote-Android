@@ -402,8 +402,12 @@ private fun V4StandaloneMorphDialogLayer(
     val cornerPx = with(density) { entry.panelCornerRadius.toPx() }
     val seedSizePx = with(density) { 36.dp.toPx() }
     val padPx = with(density) { 30.dp.toPx() }
-    val rimWidthPx = with(density) { 2.2.dp.toPx() }
-    val rimStrength = if (dark) 0.10f else 0.55f
+    val edgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.Dialog, dark)
+    val rimWidthPx = edgeRecipe.shaderRimWidthPx(density.density)
+    val rimStrength = edgeRecipe.alpha
+    val edgeCutoff = edgeRecipe.cutoffCos()
+    val sideShadowAlpha = edgeRecipe.sideShadowAlpha
+    val sideShadowWidthPx = with(density) { edgeRecipe.sideShadowWidthDp.dp.toPx() }
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
     val liquidShadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
@@ -469,6 +473,9 @@ private fun V4StandaloneMorphDialogLayer(
                     // 无触发控件（中心锚点）没有要挖空的按钮，锚点权重恒为 0。
                     setFloatUniform("anchorWeight", if (entry.centerAnchor) 0f else 1f - holeT)
                     setFloatUniform("rimStrength", rimStrength)
+                    setFloatUniform("edgeCutoff", edgeCutoff)
+                    setFloatUniform("sideShadowAlpha", sideShadowAlpha)
+                    setFloatUniform("sideShadowWidth", sideShadowWidthPx)
                     // 投影随收/展进度一起减弱、收窄：弹窗缩成小液滴时不再顶着和整块面板一样大的黑影，
                     // 展开到 p=1 时仍保持原来的满投影。
                     val shadowT = v4StandaloneSmoothstep(0.06f, 0.68f, progress())
@@ -528,14 +535,8 @@ private fun V4StandaloneMorphDialogLayer(
                                 translationX = morphOffsetRef[0]
                                 translationY = morphOffsetRef[1]
                             }
-                            // 高光必须画在 graphicsLayer 内部，才会跟随面板缩放、位移和内容淡入；
-                            // 放在外面会在液滴还没展开时就以最终面板矩形画在屏幕中心，收起时也会残留一圈。
-                            .then(
-                                when {
-                                    dark -> Modifier.fitGlassEdgeHighlight(RoundedCornerShape(entry.panelCornerRadius), alpha = 0.30f)
-                                    else -> Modifier
-                                }
-                            )
+                            // 贴边高光由液态玻璃着色器按弹窗配方沿面板轮廓绘制（深浅统一 90° 高光 + 两侧窄阴影），
+                            // 不再在内容层叠加旧版深色横向内收高光，避免两层高光错位。
                     ) {
                         Column(
                             Modifier
@@ -721,12 +722,14 @@ private fun V4StandaloneMorphDialogLayer(
                             depthEffect = true
                         )
                     },
-                    highlight = { if (dark) null else Highlight.Default },
+                    highlight = { edgeRecipe.toHighlight() },
                     shadow = {
                         Shadow(
-                            radius = 20.dp,
-                            offset = DpOffset(0.dp, 6.dp),
-                            color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
+                            radius = FitNewDialogGlassLook.shadowRadiusDp.dp,
+                            offset = DpOffset(0.dp, FitNewDialogGlassLook.shadowOffsetYDp.dp),
+                            color = Color.Black.copy(
+                                alpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
+                            )
                         )
                     },
                     innerShadow = {
@@ -743,9 +746,9 @@ private fun V4StandaloneMorphDialogLayer(
                 staticGlass && !visual.useOpaqueFallback -> Modifier.fitStaticGlassSurface(
                     shape = shape,
                     dark = dark,
-                    shadowRadius = 20.dp,
-                    shadowOffsetY = 6.dp,
-                    shadowAlpha = if (dark) 0.42f else 0.16f
+                    shadowRadius = FitNewDialogGlassLook.shadowRadiusDp.dp,
+                    shadowOffsetY = FitNewDialogGlassLook.shadowOffsetYDp.dp,
+                    shadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
                 )
                 else -> Modifier.background(colors.surface, shape)
             }
@@ -756,6 +759,7 @@ private fun V4StandaloneMorphDialogLayer(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = v4StandaloneSmoothstep(0.02f, 0.14f, progress()) }
+                        .fitGlassSideLineShadow(shape, edgeRecipe)
                         .then(fallback)
                 )
             }).first().measure(Constraints.fixed(glassW, glassH))

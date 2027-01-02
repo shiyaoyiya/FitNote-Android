@@ -82,16 +82,41 @@ import com.kyant.backdrop.shadow.Shadow
 import kotlin.math.pow
 
 /** Brighter, tighter rim light than Highlight.Default to lean toward the iOS 26 lens look. */
-internal fun fitGlassHighlight(): Highlight = Highlight(
-    width = 0.75.dp,
-    blurRadius = 0.375.dp,
-    alpha = 1f,
-    style = HighlightStyle.Default(
-        color = Color.White.copy(alpha = 0.55f),
-        angle = 45f,
-        falloff = 1.2f
-    )
-)
+internal fun fitGlassHighlight(): Highlight =
+    FitGlassEdgeRecipes.of(FitGlassEdgeKind.Button, dark = false).toHighlight()
+
+/**
+ * 实底深色输入框（如 #333337 胶囊）也套用调定的贴边高光 + 两侧窄线阴影：
+ * 保留原有纯色填充，只借 kyant drawBackdrop 的 highlight 通道把旋转 90° 的贴边高光叠上去。
+ */
+@Composable
+private fun Modifier.fitGlassSolidHighlightSurface(
+    shape: Shape,
+    fill: Color,
+    kind: FitGlassEdgeKind
+): Modifier {
+    val backdrop = LocalSurfaceBackdrop.current
+    val visual = LocalVisualEffects.current
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val recipe = FitGlassEdgeRecipes.of(kind, dark)
+    if (backdrop == null || visual.useOpaqueFallback) {
+        return this.background(fill, shape)
+    }
+    return this
+        .then(
+            if (recipe.sideShadowAlpha > 0.001f) Modifier.fitGlassSideLineShadow(shape, recipe)
+            else Modifier
+        )
+        .drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {},
+            highlight = { recipe.toHighlight() },
+            shadow = null,
+            innerShadow = null,
+            onDrawSurface = { drawRect(fill) }
+        )
+}
 
 /**
  * 深色改版色板（对齐手机麻薯 Mochi Demo 深色实拍 + 已定稿的深色改造方案）：
@@ -347,6 +372,80 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFitGlassEdgeHi
 }
 
 /**
+ * 更多菜单融合路径版高光：按调定的组件配方（90° 顶灯、高光张角、线宽/亮度、两侧窄线阴影）
+ * 沿任意闭合路径逐帧描边，覆盖范围随法线夹角在拐角处自然衰减，左右侧边归零。
+ */
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFitGlassRecipeEdgePath(
+    path: Path,
+    bounds: androidx.compose.ui.geometry.Rect,
+    recipe: FitGlassEdgeRecipe,
+    cornerRadiusPx: Float,
+    eraseColor: Color? = null
+) {
+    val w = bounds.width.coerceAtLeast(1f)
+    val h = bounds.height.coerceAtLeast(1f)
+    val peakSide = recipe.sideShadowAlpha.coerceIn(0f, 1f)
+    val shadowPx = recipe.sideShadowWidthDp.dp.toPx()
+    if (peakSide > 0.001f && shadowPx > 0.01f) {
+        val fadePx = minOf(h * 0.30f, w * 0.22f).coerceAtLeast(1f)
+        val f = (fadePx / w).coerceIn(0.001f, 0.5f)
+        val sideBrush = Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = peakSide),
+            f * 0.24f to Color.Black.copy(alpha = peakSide * 0.78f),
+            f * 0.52f to Color.Black.copy(alpha = peakSide * 0.34f),
+            f * 0.80f to Color.Black.copy(alpha = peakSide * 0.08f),
+            f to Color.Black.copy(alpha = 0f),
+            1f - f to Color.Black.copy(alpha = 0f),
+            1f - f * 0.80f to Color.Black.copy(alpha = peakSide * 0.08f),
+            1f - f * 0.52f to Color.Black.copy(alpha = peakSide * 0.34f),
+            1f - f * 0.24f to Color.Black.copy(alpha = peakSide * 0.78f),
+            1f to Color.Black.copy(alpha = peakSide),
+            startX = bounds.left,
+            endX = bounds.right
+        )
+        val layers = 3
+        val layerAlpha = (1f - (1f - peakSide).toDouble().pow(1.0 / layers).toFloat()).coerceIn(0f, 1f)
+        clipPath(path, androidx.compose.ui.graphics.ClipOp.Difference) {
+            for (i in layers downTo 1) {
+                drawPath(
+                    path = path,
+                    brush = sideBrush,
+                    style = Stroke(
+                        width = 2f * shadowPx * i / layers,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                    ),
+                    alpha = layerAlpha
+                )
+            }
+        }
+    }
+    val t = (recipe.widthDp.dp.toPx() + recipe.blurDp.dp.toPx() * 0.25f).coerceAtLeast(0.35.dp.toPx())
+    val brush = fitGlassDirectionalEdgeBrush(
+        boundsLeft = bounds.left,
+        boundsRight = bounds.right,
+        boundsTop = bounds.top,
+        boundsBottom = bounds.bottom,
+        cornerPx = cornerRadiusPx,
+        recipe = recipe
+    )
+    clipPath(path) {
+        drawPath(
+            path = path,
+            brush = brush,
+            style = Stroke(
+                width = 2f * t,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                join = androidx.compose.ui.graphics.StrokeJoin.Round
+            )
+        )
+    }
+    // 实底回退面板：调用方已先画好实底，这里只需叠加贴边高光，不会像旧版那样再擦掉内芯。
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredEraseColor = eraseColor
+}
+
+/**
  * 键盘展开期间弹窗/底部弹层的降级态：暂停实时 blur/lens 采样，但不能退成纯色白卡，
  * 而是用半透明渐变底 + 亮边描边 + 柔和阴影维持静态磨砂玻璃观感。
  */
@@ -426,9 +525,10 @@ fun Modifier.fitLiquidGlassSurface(
     shadowRadius: Dp = 12.dp,
     shadowOffsetY: Dp = 3.dp,
     shadowAlpha: Float? = null,
-    shadowEnabled: Boolean = true,
+    shadowEnabled: Boolean = false,
     innerLight: Float? = null,
     edgeHighlightInset: Dp = 1.dp,
+    edgeKind: FitGlassEdgeKind = FitGlassEdgeKind.Button,
     fallbackColor: Color? = null
 ): Modifier {
     val backdrop = LocalSurfaceBackdrop.current
@@ -462,52 +562,53 @@ fun Modifier.fitLiquidGlassSurface(
     val resolvedShadowAlpha = shadowAlpha ?: if (dark) 0.32f else 0.12f
     val resolvedInnerLight = innerLight ?: if (dark) 0.06f else 0.5f
     val noEdge = LocalFitGlassInsideDialog.current
-    return this.then(
-        Modifier.drawBackdrop(
-            backdrop = backdrop,
-            shape = { shape },
-            effects = {
-                vibrancy()
-                blur(blurRadius.toPx())
-                lens(
-                    refractionHeight = refractionHeight.toPx(),
-                    refractionAmount = refractionAmount.toPx(),
-                    depthEffect = depthEffect,
-                    chromaticAberration = chromaticAberration
-                )
-            },
-            highlight = { if (dark) null else fitGlassHighlight() },
-            shadow = if (shadowEnabled) {
-                {
-                    Shadow(
-                        radius = shadowRadius,
-                        offset = DpOffset(0.dp, shadowOffsetY),
-                        color = Color.Black.copy(alpha = resolvedShadowAlpha)
-                    )
-                }
-            } else null,
-            innerShadow = {
-                InnerShadow(
-                    radius = 8.dp,
-                    offset = DpOffset(0.dp, 1.dp),
-                    color = Color.White.copy(alpha = resolvedInnerLight)
-                )
-            },
-            onDrawSurface = {
-                if (tint != null) {
-                    drawRect(tint, blendMode = BlendMode.Hue)
-                    drawRect(tint.copy(alpha = 0.75f))
-                } else {
-                    drawRect(baseSurface)
-                }
-            }
+    val edgeRecipe = FitGlassEdgeRecipes.of(edgeKind, dark)
+    return this
+        .then(
+            if (noEdge || edgeRecipe.sideShadowAlpha <= 0.001f) Modifier
+            else Modifier.fitGlassSideLineShadow(shape, edgeRecipe)
         )
-    ).then(
-        when {
-            dark && !noEdge -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.26f, circular = shape == CircleShape, inset = edgeHighlightInset)
-            else -> Modifier
-        }
-    )
+        .then(
+            Modifier.drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = {
+                    vibrancy()
+                    blur(blurRadius.toPx())
+                    lens(
+                        refractionHeight = refractionHeight.toPx(),
+                        refractionAmount = refractionAmount.toPx(),
+                        depthEffect = depthEffect,
+                        chromaticAberration = chromaticAberration
+                    )
+                },
+                highlight = { if (noEdge) null else edgeRecipe.toHighlight() },
+                shadow = if (shadowEnabled) {
+                    {
+                        Shadow(
+                            radius = shadowRadius,
+                            offset = DpOffset(0.dp, shadowOffsetY),
+                            color = Color.Black.copy(alpha = resolvedShadowAlpha)
+                        )
+                    }
+                } else null,
+                innerShadow = {
+                    InnerShadow(
+                        radius = 8.dp,
+                        offset = DpOffset(0.dp, 1.dp),
+                        color = Color.White.copy(alpha = resolvedInnerLight)
+                    )
+                },
+                onDrawSurface = {
+                    if (tint != null) {
+                        drawRect(tint, blendMode = BlendMode.Hue)
+                        drawRect(tint.copy(alpha = 0.75f))
+                    } else {
+                        drawRect(baseSurface)
+                    }
+                }
+            )
+        )
 }
 
 /** 扁平卡片填充色：浅色 #FFFFFF，深色 #222225（对齐麻薯深色卡片，不透明纯色，无渐变、无高光描边）。 */
@@ -620,11 +721,10 @@ fun GlassSearchField(
     val focusGlow = if (focused) 1f else 0f
     Box(
         if (dark) {
-            // 深色改版：麻薯实拍纯色胶囊 #333337，无描边、无亮边
+            // 深色：保留 #333337 实底胶囊，叠加输入框专用的 90° 贴边高光 + 两侧窄线阴影（无大投影）
             modifier
                 .height(height)
-                .clip(shape)
-                .background(FitDarkPalette.Field)
+                .fitGlassSolidHighlightSurface(shape, FitDarkPalette.Field, FitGlassEdgeKind.Input)
         } else {
             modifier
                 .height(height)
@@ -634,8 +734,7 @@ fun GlassSearchField(
                     refractionHeight = 16.dp,
                     refractionAmount = 26.dp,
                     depthEffect = true,
-                    shadowRadius = 10.dp,
-                    shadowOffsetY = 2.dp
+                    edgeKind = FitGlassEdgeKind.Input
                 )
                 .border(1.5.dp, colors.primary.copy(alpha = 0.55f * focusGlow), shape)
         }
@@ -740,12 +839,15 @@ fun GlassInputField(
     Column(modifier) {
         Box(
             if (dark) {
-                // 深色改版：麻薯实拍纯色输入框——#333337 胶囊、错误态红 12%，不加描边/亮边
+                // 深色：保留麻薯实拍纯色输入框底，#333337 胶囊 / 错误态红 12%，叠加输入框贴边高光与两侧窄线阴影
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = if (singleLine) 50.dp else 96.dp)
-                    .clip(shape)
-                    .background(if (isError) colors.error.copy(alpha = 0.12f) else FitDarkPalette.Field)
+                    .fitGlassSolidHighlightSurface(
+                        shape,
+                        if (isError) colors.error.copy(alpha = 0.12f) else FitDarkPalette.Field,
+                        FitGlassEdgeKind.Input
+                    )
                     .padding(horizontal = 18.dp, vertical = 12.dp)
             } else {
                 Modifier
@@ -757,6 +859,7 @@ fun GlassInputField(
                         refractionHeight = 14.dp,
                         refractionAmount = 22.dp,
                         shadowEnabled = false,
+                        edgeKind = FitGlassEdgeKind.Input,
                         surfaceColor = if (isError) colors.errorContainer.copy(alpha = .45f) else null,
                         fallbackColor = colors.surfaceVariant.copy(alpha = .45f)
                     )

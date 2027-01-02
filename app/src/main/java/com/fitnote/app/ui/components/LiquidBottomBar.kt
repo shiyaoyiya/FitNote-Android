@@ -390,9 +390,10 @@ private fun BottomBarGlass(
     content: @Composable RowScope.() -> Unit
 ) {
     val capsuleShape: () -> Shape = remember { { Capsule() } }
+    val barEdgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.BottomBar, dark = !isLightTheme)
     val mainHighlight: () -> Highlight? = remember(rimHighlight, isLightTheme) {
-        // 深色模式 / 浅色高光预览：不用整圈高光描边，改由外层 fitGlassEdgeHighlight 画内收高光
-        { if (rimHighlight && isLightTheme) Highlight.Default else null }
+        // 底栏玻璃条：深浅两套独立配方，统一 90° 顶灯高光（上下高光、左右渐弱）与两侧窄线阴影
+        { if (rimHighlight) barEdgeRecipe.toHighlight() else null }
     }
     val density = LocalDensity.current
     val pillWidthPx = with(density) { 72.dp.toPx() }
@@ -515,6 +516,11 @@ private fun BottomBarGlass(
             .onSizeChanged { barDrawSize = it }
             .then(barShadowDrawModifier)
             .graphicsLayer(panelTranslation)
+            .then(
+                if (rimHighlight && barEdgeRecipe.sideShadowAlpha > 0.001f) {
+                    Modifier.fitGlassSideLineShadow(Capsule(), barEdgeRecipe)
+                } else Modifier
+            )
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = capsuleShape,
@@ -523,12 +529,6 @@ private fun BottomBarGlass(
                 highlight = mainHighlight,
                 layerBlock = mainLayerBlock,
                 onDrawSurface = containerSurface
-            )
-            .then(
-                when {
-                    !isLightTheme && rimHighlight -> Modifier.fitGlassEdgeHighlight(Capsule(), alpha = 0.30f)
-                    else -> Modifier
-                }
             )
             .then(interactiveHighlight.modifier)
             .height(72.dp)

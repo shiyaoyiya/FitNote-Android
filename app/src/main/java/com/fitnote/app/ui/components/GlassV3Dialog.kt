@@ -424,8 +424,12 @@ private fun V3DialogLayer(
 
     val panelCornerPx = with(density) { entry.panelCornerRadius.toPx() }
     val padPx = with(density) { 34.dp.toPx() }
-    val rimWidthPx = with(density) { 2.2.dp.toPx() }
-    val rimStrength = if (dark) 0.10f else 0.55f
+    val edgeRecipe = FitGlassEdgeRecipes.of(FitGlassEdgeKind.Dialog, dark)
+    val rimWidthPx = edgeRecipe.shaderRimWidthPx(density.density)
+    val rimStrength = edgeRecipe.alpha
+    val edgeCutoff = edgeRecipe.cutoffCos()
+    val sideShadowAlpha = edgeRecipe.sideShadowAlpha
+    val sideShadowWidthPx = with(density) { edgeRecipe.sideShadowWidthDp.dp.toPx() }
     val tintColor = if (dark) FitDarkPalette.DialogTint else Color.White
     val tintAlpha = if (dark) FitDarkPalette.DialogTintAlpha else 0.55f
     val liquidShadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
@@ -473,6 +477,9 @@ private fun V3DialogLayer(
                     setFloatUniform("sheen", sheenStrength)
                     setFloatUniform("rimWidth", rimWidthPx)
                     setFloatUniform("rimStrength", rimStrength)
+                    setFloatUniform("edgeCutoff", edgeCutoff)
+                    setFloatUniform("sideShadowAlpha", sideShadowAlpha)
+                    setFloatUniform("sideShadowWidth", sideShadowWidthPx)
                     // 投影随收/展进度一起减弱、收窄：V3 展开时会缩成 0.41×按钮大小的水滴再飞回按钮，
                     // 不能让小水滴仍顶着按整块面板尺寸算的投影；p=1 时保持原来的满投影。
                     val shadowT = glassV3Smoothstep(0.09f, 0.68f, p.coerceIn(0f, 1f))
@@ -520,15 +527,8 @@ private fun V3DialogLayer(
                                 } else Modifier
                             )
                             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                            .then(
-                                // 深色面板贴边高光必须在 graphicsLayer 内部，才能跟随缩放/圆角/淡入淡出
-                                if (dark) {
-                                    Modifier.fitGlassEdgeHighlight(
-                                        RoundedCornerShape(entry.panelCornerRadius),
-                                        alpha = 0.30f
-                                    )
-                                } else Modifier
-                            )
+                            // 贴边高光由液态着色器按弹窗配方沿面板轮廓绘制（深浅统一 90° 高光 + 两侧窄阴影），
+                            // 不再叠加深色旧版横向内收高光。
                             .graphicsLayer {
                                 val ignored = progress()
                                 val fr = frameRef
@@ -687,12 +687,14 @@ private fun V3DialogLayer(
                             depthEffect = true
                         )
                     },
-                    highlight = { if (dark) null else Highlight.Default },
+                    highlight = { edgeRecipe.toHighlight() },
                     shadow = {
                         Shadow(
-                            radius = 20.dp,
-                            offset = DpOffset(0.dp, 6.dp),
-                            color = Color.Black.copy(alpha = if (dark) 0.42f else 0.16f)
+                            radius = FitNewDialogGlassLook.shadowRadiusDp.dp,
+                            offset = DpOffset(0.dp, FitNewDialogGlassLook.shadowOffsetYDp.dp),
+                            color = Color.Black.copy(
+                                alpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
+                            )
                         )
                     },
                     innerShadow = {
@@ -712,9 +714,9 @@ private fun V3DialogLayer(
                 staticGlass && !visual.useOpaqueFallback -> Modifier.fitStaticGlassSurface(
                     shape = shape,
                     dark = dark,
-                    shadowRadius = 20.dp,
-                    shadowOffsetY = 6.dp,
-                    shadowAlpha = if (dark) 0.42f else 0.16f
+                    shadowRadius = FitNewDialogGlassLook.shadowRadiusDp.dp,
+                    shadowOffsetY = FitNewDialogGlassLook.shadowOffsetYDp.dp,
+                    shadowAlpha = if (dark) FitNewDialogGlassLook.shadowAlphaDark else FitNewDialogGlassLook.shadowAlphaLight
                 )
                 else -> Modifier.background(colors.surface, shape)
             }
@@ -725,6 +727,7 @@ private fun V3DialogLayer(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = glassV3Smoothstep(0.005f, 0.05f, progress()) }
+                        .fitGlassSideLineShadow(shape, edgeRecipe)
                         .then(fallback)
                 )
             }.first().measure(Constraints.fixed(glassW, glassH))
@@ -906,6 +909,9 @@ uniform float tintAlpha;
 uniform float sheen;
 uniform float rimWidth;
 uniform float rimStrength;
+uniform float edgeCutoff;
+uniform float sideShadowAlpha;
+uniform float sideShadowWidth;
 uniform float shadowAlpha;
 uniform float2 shadowOffset;
 uniform float shadowSpread;
@@ -939,7 +945,10 @@ half4 main(float2 coord) {
     float2 n = float2(gx, gy);
     float nl = length(n);
     if (nl > 0.0001) n = n / nl;
-    float lit = clamp(0.52 - 0.38 * n.y - 0.16 * n.x, 0.0, 1.0);
+    // 顶灯几何法线衰减（与按键/下拉菜单同一套：顶底边亮，圆角按高光张角渐弱，左右侧边归零）
+    float ndl = abs(n.y);
+    float litT = clamp((ndl - edgeCutoff) / max(1.0 - edgeCutoff, 0.0001), 0.0, 1.0);
+    float lit = litT * litT * (3.0 - 2.0 * litT);
     half4 c = content.eval(coord);
     float3 src = float3(c.r, c.g, c.b);
     float3 tintRgb = float3(tint.r, tint.g, tint.b);
@@ -951,9 +960,15 @@ half4 main(float2 coord) {
     glass = glass + float3(1.0, 1.0, 1.0) * (sheen * sheenT);
     glass = glass + float3(1.0, 1.0, 1.0) * (rim * rimStrength * lit);
     float ds = sdLiquid(coord - shadowOffset);
-    float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha;
+    float shadow = (1.0 - smoothstep(-shadowSpread * 0.25, shadowSpread, ds)) * shadowAlpha * vAlpha;
     float ga = mask * vAlpha;
-    float sa = clamp(shadow, 0.0, 1.0) * (1.0 - ga) * vAlpha;
+    // 两侧窄线阴影：沿面板左右外沿贴一条很窄的黑影，向中间按横向衰减消失
+    float sideU = (coord.x - (bCenter.x - bHalf.x)) / max(2.0 * bHalf.x, 1.0);
+    float fadeU = clamp(min(bHalf.y * 0.30, bHalf.x * 0.44) / max(2.0 * bHalf.x, 1.0), 0.001, 0.5);
+    float sideW = clamp((1.0 - smoothstep(0.0, fadeU, sideU)) + smoothstep(1.0 - fadeU, 1.0, sideU), 0.0, 1.0);
+    float sideBand = 1.0 - smoothstep(0.0, max(sideShadowWidth, 0.001), d);
+    float sideShadow = sideW * sideBand * sideShadowAlpha * vAlpha;
+    float sa = clamp(clamp(shadow, 0.0, 1.0) + sideShadow, 0.0, 1.0) * (1.0 - ga);
     float outA = clamp(ga + sa, 0.0, 1.0);
     float3 outRgb = glass * ga;
     return half4(outRgb.r, outRgb.g, outRgb.b, outA);

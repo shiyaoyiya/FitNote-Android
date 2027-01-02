@@ -40,10 +40,10 @@ internal object FitNewDialogGlassLook {
     const val tintLight = 0.55f
     const val sheenDark = 0.06f
     const val sheenLight = 0.16f
-    const val shadowRadiusDp = 28f
-    const val shadowOffsetYDp = 10f
-    const val shadowAlphaDark = 0.58f
-    const val shadowAlphaLight = 0.26f
+    const val shadowRadiusDp = 9f
+    const val shadowOffsetYDp = 3f
+    const val shadowAlphaDark = 0.22f
+    const val shadowAlphaLight = 0.08f
     const val innerRadiusDp = 10f
     const val innerAlphaDark = 0.10f
     const val innerAlphaLight = 0.50f
