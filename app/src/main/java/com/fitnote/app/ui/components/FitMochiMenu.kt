@@ -315,7 +315,7 @@ internal fun FitMochiMenuTrigger(
         label = "fitNewTriggerPress"
     )
     val arrow by animateFloatAsState(
-        targetValue = if (host.visible) 180f else 0f,
+        targetValue = if (host.entry?.token === token) 180f else 0f,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 438f),
         label = "fitNewTriggerArrow"
     )
