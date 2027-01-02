@@ -1081,6 +1081,8 @@ private fun ActionEditorSheetContent(
     Column(
         Modifier
             .fillMaxWidth()
+            // 抽屉按内容自然高度展开；选部位后新增细分部位会撑高内容，宿主自动抬高抽屉；超过最高档时内部滚动。
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(top = 14.dp, bottom = 24.dp)
             .testTag("action-editor-sheet"),

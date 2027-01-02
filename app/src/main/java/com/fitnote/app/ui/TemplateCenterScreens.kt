@@ -27,6 +27,7 @@ import com.fitnote.app.ui.components.LocalGlassOnGlass
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.SheetHeightMode
 import com.fitnote.app.ui.components.GlassBackButton
 import com.fitnote.app.ui.components.FitMarqueeText
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
@@ -831,7 +832,8 @@ fun TemplateDetailScreen(vm: FitNoteViewModel, nav: NavController, id: String, o
 
     LaunchedEffect(addOpen, sheetHost) {
         if (addOpen && sheetHost != null) {
-            sheetHost.show(onDismissRequest = { addOpen = false }) {
+            // 模板详情「添加动作」：先弹半屏，用户向下拖再展开到最高档，列表内部滚动。
+            sheetHost.show(onDismissRequest = { addOpen = false }, mode = SheetHeightMode.Detent) {
                 AddActionSheetContent(
                     actions = activeActions,
                     selectedIds = links.map { it.first }.toSet(),

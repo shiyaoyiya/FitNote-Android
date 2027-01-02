@@ -285,7 +285,7 @@ fun CalendarScreen(vm: FitNoteViewModel, nav: NavController, header: @Composable
     LaunchedEffect(pickerDate, sheetHost) {
         val date = pickerDate
         if (date != null && sheetHost != null) {
-            sheetHost.show(onDismissRequest = { pickerDate = null }) {
+            sheetHost.show(onDismissRequest = { pickerDate = null }, mode = com.fitnote.app.ui.components.SheetHeightMode.Detent) {
                 TemplatePickerSheetContent(
                     templates = templates.filter { it.deletedAt == null }.sortedBy { it.position },
                     templateActions = vm.templateActions.collectAsStateWithLifecycle().value,

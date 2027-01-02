@@ -375,6 +375,14 @@ fun MePanelDialog(
                     containerKey = "dialog-motion-lab",
                     highlighted = highlightedKey == "dialog-motion-lab"
                 ) { onNavigate("dialog-motion-lab") }
+                MoreMenuRow(
+                    R.drawable.ic_sparkle,
+                    "底部抽屉测试",
+                    "连续拖动 / 背景联动",
+                    testTag = "menu-row-sheet-motion-lab",
+                    containerKey = "sheet-motion-lab",
+                    highlighted = highlightedKey == "sheet-motion-lab"
+                ) { onNavigate("sheet-motion-lab") }
             }
 
             HorizontalDivider(

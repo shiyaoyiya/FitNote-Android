@@ -178,6 +178,8 @@ fun SwipeDragReorderColumn(
     cornerRadius: Dp = 18.dp,
     actionWidth: Dp = 88.dp,
     actionLabel: String = "删除",
+    // 设为 false 时彻底关闭左滑露出删除按钮（连手势都不挂），只保留长按拖动排序。
+    swipeEnabled: Boolean = true,
     fallbackItemHeight: Dp = 72.dp,
     scrollState: ScrollState? = null,
     viewportCoordinates: LayoutCoordinates? = null,
@@ -324,11 +326,16 @@ fun SwipeDragReorderColumn(
                     ReorderItem(
                         id = id,
                         dragState = dragState,
-                        revealed = revealedId == id,
+                        revealed = swipeEnabled && revealedId == id,
+                        swipeEnabled = swipeEnabled,
                         onRevealChange = { open ->
-                            revealedId = if (open) id else if (revealedId == id) null else revealedId
+                            if (swipeEnabled) {
+                                revealedId = if (open) id else if (revealedId == id) null else revealedId
+                            }
                         },
-                        onSwipeStart = { if (revealedId != null && revealedId != id) revealedId = null },
+                        onSwipeStart = {
+                            if (swipeEnabled && revealedId != null && revealedId != id) revealedId = null
+                        },
                         onDragStart = {
                             revealedId = null
                             onDragStart(id)
@@ -362,6 +369,7 @@ private fun ReorderItem(
     id: String,
     dragState: DragReorderState,
     revealed: Boolean,
+    swipeEnabled: Boolean,
     onRevealChange: (Boolean) -> Unit,
     onSwipeStart: () -> Unit,
     onDragStart: () -> Unit,
@@ -382,12 +390,12 @@ private fun ReorderItem(
     val swipeSpring = remember { Motion.spec(Motion.Control, 0.5f) }
     var swiping by remember(id) { mutableStateOf(false) }
     var dragX by remember(id) { mutableFloatStateOf(0f) }
-    val restX = remember(id) { Animatable(if (revealed) -actionWidthPx else 0f) }
-    LaunchedEffect(revealed, actionWidthPx) {
-        restX.animateTo(if (revealed) -actionWidthPx else 0f, swipeSpring)
+    val restX = remember(id) { Animatable(if (swipeEnabled && revealed) -actionWidthPx else 0f) }
+    LaunchedEffect(revealed, actionWidthPx, swipeEnabled) {
+        restX.animateTo(if (swipeEnabled && revealed) -actionWidthPx else 0f, swipeSpring)
     }
-    val offsetX = if (swiping) dragX else restX.value
-    val showAction = revealed || swiping || restX.value < -0.5f
+    val offsetX = if (!swipeEnabled) 0f else if (swiping) dragX else restX.value
+    val showAction = swipeEnabled && (revealed || swiping || restX.value < -0.5f)
     val errorColor = MaterialTheme.colorScheme.error
     val coordsHolder = remember(id) { arrayOfNulls<LayoutCoordinates>(1) }
 
@@ -454,38 +462,44 @@ private fun ReorderItem(
                         Modifier
                     }
                 )
-                .pointerInput(id, actionWidthPx, revealed) {
-                    val initial = if (revealed) -actionWidthPx else 0f
-                    var raw = initial
-                    fun settle() {
-                        val open = raw <= -actionWidthPx * 0.42f
-                        val target = if (open) -actionWidthPx else 0f
-                        scope.launch {
-                            restX.snapTo(raw)
-                            swiping = false
-                            if (open == revealed) {
-                                restX.animateTo(target, swipeSpring)
-                            } else {
-                                onRevealChange(open)
+                .then(
+                    if (swipeEnabled) {
+                        Modifier.pointerInput(id, actionWidthPx, revealed) {
+                            val initial = if (revealed) -actionWidthPx else 0f
+                            var raw = initial
+                            fun settle() {
+                                val open = raw <= -actionWidthPx * 0.42f
+                                val target = if (open) -actionWidthPx else 0f
+                                scope.launch {
+                                    restX.snapTo(raw)
+                                    swiping = false
+                                    if (open == revealed) {
+                                        restX.animateTo(target, swipeSpring)
+                                    } else {
+                                        onRevealChange(open)
+                                    }
+                                }
                             }
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    swiping = true
+                                    raw = initial
+                                    dragX = initial
+                                    onSwipeStart()
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    raw = (raw + dragAmount).coerceIn(-actionWidthPx, 0f)
+                                    dragX = raw
+                                },
+                                onDragEnd = { settle() },
+                                onDragCancel = { settle() }
+                            )
                         }
+                    } else {
+                        Modifier
                     }
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            swiping = true
-                            raw = initial
-                            dragX = initial
-                            onSwipeStart()
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            raw = (raw + dragAmount).coerceIn(-actionWidthPx, 0f)
-                            dragX = raw
-                        },
-                        onDragEnd = { settle() },
-                        onDragCancel = { settle() }
-                    )
-                }
+                )
                 .onGloballyPositioned { coordsHolder[0] = it }
                 .pointerInput(id) {
                     detectDragGesturesAfterLongPress(

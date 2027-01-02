@@ -13,6 +13,7 @@ import com.fitnote.app.ui.components.LocalGlassBackdrop
 import com.fitnote.app.ui.components.LocalGlassV4StandaloneDialog
 import com.fitnote.app.ui.components.LocalContainerTransformBack
 import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.SheetHeightMode
 import com.fitnote.app.ui.components.LocalMotionEnabled
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.LocalVisualEffects
@@ -512,8 +513,10 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
     LaunchedEffect(daySheetOpen, snapshot?.id, sheetHost) {
         val snap = snapshot
         if (daySheetOpen && snap != null && sheetHost != null) {
+            // 训练页「调整动作」：打开即一步弹到最高档，列表内部滚动。
             sheetHost.show(
-                onDismissRequest = { if (pendingDayActionRemoval == null) dayActionEditorOpen = false }
+                onDismissRequest = { if (pendingDayActionRemoval == null) dayActionEditorOpen = false },
+                mode = SheetHeightMode.Full
             ) {
                 DayActionEditorSheet(
                     date = date,
@@ -573,11 +576,13 @@ fun WorkoutScreen(vm: FitNoteViewModel, nav: NavController, date: String) {
                     }
                 else -> seeded ?: listOf("" to "")
             }
+            // 组记录编辑（复合组/单组）：沿用原来的两档抽屉（默认半屏，可拖到内容高度），仅背景改为不透明。
             sheetHost.show(
                 onDismissRequest = {
                     complexActionId = null; editingEntryId = null; complexSeed = null
                     complexMode = null; complexSwitchable = false; complexSide = null
-                }
+                },
+                mode = SheetHeightMode.Detent
             ) {
                 SetEditorSheet(
                     actionName = action?.name ?: "动作",
@@ -739,7 +744,7 @@ private fun DayActionEditorSheet(
                 // 右上角 × 关闭弹层（沿用原「完成」按钮的 testTag）。
                 DialogCloseIcon(onClick = onDismiss, modifier = Modifier.testTag("day-action-close"))
             }
-            Text("长按动作卡片或左侧手柄拖动排序；左滑或点右侧 × 移除动作。移除动作不会删除已记录的组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("长按动作卡片或左侧手柄拖动排序；点右侧 × 移除动作。移除动作不会删除已记录的组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (orderedIds.isEmpty()) {
                 Text("当天当前没有动作，请从下方动作库加入。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -759,6 +764,8 @@ private fun DayActionEditorSheet(
                 cornerRadius = 18.dp,
                 actionWidth = 88.dp,
                 actionLabel = "移除",
+                // 调整动作抽屉里取消左滑移除，只保留右侧 × 移除与长按拖动排序。
+                swipeEnabled = false,
                 fallbackItemHeight = 56.dp,
                 scrollState = scroll,
                 viewportCoordinates = viewport,

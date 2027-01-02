@@ -34,10 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -91,6 +91,7 @@ import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalBottomContentInset
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalGlassSheetHost
+import com.fitnote.app.ui.components.SheetHeightMode
 import com.fitnote.app.ui.components.GlassSegmentedTabs
 import com.fitnote.app.ui.components.LocalSurfaceBackdrop
 import com.fitnote.app.ui.components.GlassSegmentedTabs
@@ -386,7 +387,8 @@ private fun TextBackupTabRoute(
     LaunchedEffect(showRangeDialog, showTextExportOptions, showTextImportOptions, sheetHost) {
         val host = sheetHost ?: return@LaunchedEffect
         when {
-            showRangeDialog -> host.show(onDismissRequest = { showRangeDialog = false }) {
+            // 文本备份的三个弹层：固定为内容高度、禁止拖动展开（拖动会打乱日历/选项布局），背景不透明。
+            showRangeDialog -> host.show(onDismissRequest = { showRangeDialog = false }, mode = SheetHeightMode.Fixed) {
                 DateRangeSheetContent(
                     start = rangeStart,
                     end = rangeEnd,
@@ -402,7 +404,7 @@ private fun TextBackupTabRoute(
                     onConfirm = { showRangeDialog = false }
                 )
             }
-            showTextExportOptions -> host.show(onDismissRequest = { showTextExportOptions = false }) {
+            showTextExportOptions -> host.show(onDismissRequest = { showTextExportOptions = false }, mode = SheetHeightMode.Fixed) {
                 TextExportSheetContent(
                     onSaveJson = {
                         showTextExportOptions = false
@@ -427,7 +429,7 @@ private fun TextBackupTabRoute(
                     onCancel = { showTextExportOptions = false }
                 )
             }
-            showTextImportOptions -> host.show(onDismissRequest = { showTextImportOptions = false }) {
+            showTextImportOptions -> host.show(onDismissRequest = { showTextImportOptions = false }, mode = SheetHeightMode.Fixed) {
                 TextImportSheetContent(
                     onPickFile = {
                         showTextImportOptions = false
@@ -1535,7 +1537,7 @@ private fun TextExportSheetContent(
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant
         )
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             BackupSheetOption("保存 JSON 文件", R.drawable.ic_download, primary = true, onClick = onSaveJson)
             BackupSheetOption("导出增量 JSON", R.drawable.ic_upload, onClick = onExportIncremental)
             BackupSheetOption("复制 JSON 到剪贴板", R.drawable.ic_doc, onClick = onCopy)
@@ -1575,7 +1577,7 @@ private fun TextImportSheetContent(
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant
         )
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             BackupSheetOption("从文件选择", R.drawable.ic_folder, primary = true, onClick = onPickFile)
             BackupSheetOption("粘贴剪贴板文本并校验", R.drawable.ic_doc, onClick = onPaste)
         }
@@ -1779,7 +1781,19 @@ private fun BackupSheetOption(
     )
     val shape = RoundedCornerShape(18.dp)
     val accent = Color(0xFF2F7BFF)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val contentColor = if (primary) Color.White else colors.onSurface
+    // 抽屉内为静态磨砂样式，这里直接画渐变底+描边，避免静态玻璃修饰符在固定宽度行内只按内容绘制。
+    val fill: Brush = when {
+        primary -> Brush.verticalGradient(listOf(accent.copy(alpha = 0.96f), accent.copy(alpha = 0.86f)))
+        dark -> Brush.verticalGradient(listOf(Color(0xFF26262A), Color(0xFF1E1E21)))
+        else -> Brush.verticalGradient(listOf(Color.White, Color(0xFFF1F5FC)))
+    }
+    val rim: Brush = if (dark) {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.03f)))
+    } else {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.95f), Color(0xFFB4C0D6).copy(alpha = 0.55f)))
+    }
     Row(
         modifier
             .fillMaxWidth()
@@ -1788,18 +1802,8 @@ private fun BackupSheetOption(
                 scaleX = scale
                 scaleY = scale
             }
-            .fitLiquidGlassSurface(
-                shape = shape,
-                blurRadius = 3.dp,
-                refractionHeight = 14.dp,
-                refractionAmount = 24.dp,
-                depthEffect = true,
-                chromaticAberration = primary,
-                tint = if (primary) accent else null,
-                shadowRadius = 6.dp,
-                shadowOffsetY = 1.5.dp,
-                fallbackColor = if (primary) accent else null
-            )
+            .background(fill, shape)
+            .border(1.dp, rim, shape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

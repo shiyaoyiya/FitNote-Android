@@ -93,6 +93,7 @@ internal class TrainingSessionCoordinator(
             notify(reason ?: "无法结束训练")
             return@launch
         }
+        stopRestForFinishedTraining()
         val key = "${date}:${day.startedAt ?: now}:manual"
         if (dao.backupRecords().none { it.sessionKey == key && it.success }) {
             localBackups.saveAutoBackup(key)
@@ -134,6 +135,7 @@ internal class TrainingSessionCoordinator(
             finishedDay = updated
         }
         val day = finishedDay ?: return@launch
+        stopRestForFinishedTraining()
         val key = "${date}:${day.startedAt ?: now}:manual"
         if (dao.backupRecords().none { it.sessionKey == key && it.success }) {
             localBackups.saveAutoBackup(key)
@@ -151,6 +153,18 @@ internal class TrainingSessionCoordinator(
 
     fun stopRest() = scope.launch(Dispatchers.IO) {
         dao.putTimer((timer.value ?: RestTimerEntity()).copy(running = false, endAt = null))
+        TimerScheduler.stop(app)
+    }
+
+    /**
+     * 结束训练（手动点「结束训练」或最后一张动作卡片收起自动完成）时同步停掉组间休息计时：
+     * 数据库置停，并收掉前台服务、闹钟、状态栏通知和系统悬浮窗，避免训练结束后计时还在跑/响铃。
+     */
+    private suspend fun stopRestForFinishedTraining() {
+        val stored = runCatching { dao.timer() }.getOrNull() ?: timer.value
+        if (stored != null && (stored.running || stored.endAt != null)) {
+            dao.putTimer(stored.copy(running = false, endAt = null))
+        }
         TimerScheduler.stop(app)
     }
 

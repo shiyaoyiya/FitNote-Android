@@ -1,13 +1,20 @@
 package com.fitnote.app.ui.components
 
 import android.os.Build
+import android.view.RoundedCorner
+import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalOverscrollFactory
+import androidx.compose.foundation.OverscrollEffect
+import androidx.compose.foundation.OverscrollFactory
+import androidx.compose.foundation.withoutEventHandling
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -51,6 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -75,12 +84,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -96,10 +107,12 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -148,7 +161,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.lerp as utilLerp
 import com.kyant.backdrop.backdrops.rememberBackdrop
 import com.kyant.shapes.Capsule
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
@@ -1189,11 +1204,30 @@ fun LiquidGlassSlider(
     }
 }
 
+/**
+ * 底部抽屉高度策略。
+ */
+enum class SheetHeightMode {
+    /** 兼容保留：按半屏 / 全屏两档处理（新抽屉默认即两档半屏起步）。 */
+    Content,
+    /** 打开即弹到最高档，可向下拖到半屏或继续下拉关闭。 */
+    Full,
+    /** 半屏 / 全屏两档抽屉：默认从半屏开始，可拖到全屏。 */
+    Detent,
+    /** 固定为内容自然高度：不展开、只允许下拉关闭。 */
+    Fixed
+}
+
 @Stable
 class GlassSheetHostState internal constructor() {
     internal var content: (@Composable () -> Unit)? by mutableStateOf(null)
         private set
     internal var visible: Boolean by mutableStateOf(false)
+        private set
+    internal var mode: SheetHeightMode by mutableStateOf(SheetHeightMode.Detent)
+        private set
+    /** 每次 show 自增，宿主据此驱动新一次展开动画。 */
+    internal var sessionId by mutableIntStateOf(0)
         private set
     internal var dismissCallback: () -> Unit = {}
         private set
@@ -1202,10 +1236,13 @@ class GlassSheetHostState internal constructor() {
 
     fun show(
         onDismissRequest: () -> Unit,
+        mode: SheetHeightMode = SheetHeightMode.Detent,
         content: @Composable () -> Unit
     ) {
         dismissCallback = onDismissRequest
         this.content = content
+        this.mode = mode
+        sessionId++
         visible = true
     }
 
@@ -1248,30 +1285,596 @@ fun rememberGlassSheetHostState(): GlassSheetHostState = remember { GlassSheetHo
 val LocalGlassSheetHost = compositionLocalOf<GlassSheetHostState?> { null }
 
 /**
- * GlassBottomSheet from the official tutorial, hosted above the recorded page layer so the glass
- * truly samples the page. Uses `exportedBackdrop` so nested glass controls refract the sheet itself
- * without creating a RenderNode loop.
+ * 读取设备物理屏幕顶部 R 角，用于底部抽屉圆角自适应。
+ * Android 12+ 通过 rootWindowInsets.getRoundedCorner 获取；无法读取时回退 36dp，并夹在 24–52dp。
+ */
+@Composable
+fun rememberDeviceCornerRadiusDp(): Dp {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    var radiusPx by remember { mutableIntStateOf(0) }
+    DisposableEffect(view) {
+        fun update() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val insets = view.rootWindowInsets
+                val topLeft = insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+                val topRight = insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+                val r = if (topLeft > 0) topLeft else topRight
+                if (r != radiusPx) radiusPx = r
+            }
+        }
+        update()
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> update() }
+        view.addOnLayoutChangeListener(listener)
+        onDispose { view.removeOnLayoutChangeListener(listener) }
+    }
+    if (radiusPx <= 0) return 36.dp
+    return with(density) { radiusPx.toDp() }.coerceIn(24.dp, 52.dp)
+}
+
+/**
+ * 底部抽屉宿主。
+ * - Detent / Full：Mochi 底部面板同款两档连续模型（半屏悬浮 8dp 卡片，上拖连续展开到全屏；半屏→全屏段底页
+ *   才缩放并露黑底；整面跟手、列表边界交接、松手按速度投影吸附或关闭）。默认半屏起步，仅 Full 全屏起步。
+ * - Fixed：文本备份等固定高度小弹层，高度贴合内容、禁止展开，只允许下拉关闭。
+ * 两种模式都保持：不透明 surface 表面、顶部自适应屏幕 R 角、导航栏/键盘避让、返回键关闭。
  */
 @Composable
 fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
+    if (state.mode == SheetHeightMode.Fixed) {
+        FixedGlassSheetHost(state, modifier)
+    } else {
+        MochiGlassSheetHost(state, modifier)
+    }
+}
+
+@Stable
+private class GlassSheetDrive(private val host: GlassSheetHostState) {
+    var screenHeightPx: Float = 0f
+    var largeTopPx: Float = 0f
+    var rubberBandPx: Float = 0f
+    var minPullPx: Float = 0f
+    var cancelUpPx: Float = 0f
+    var downFlingPx: Float = 0f
+    var takeoverFlingPx: Float = 0f
+    var initialized: Boolean = false
+    val topPx = mutableFloatStateOf(0f)
+    var gestureMoved: Boolean = false
+    var gestureSettled: Boolean = false
+    // 当前动画/拖拽的实时速度（px/s，向下为正），用于被打断时继承动量，以及松手关窗时交接速度。
+    var currentVelocity: Float = 0f
+    private var pendingCloseVelocity: Float = Float.NaN
+    private var gestureStartTop: Float = 0f
+    private var dragRawTop: Float = 0f
+    private var animJob: Job? = null
+
+    val mediumTopPx: Float get() = screenHeightPx * 0.5f
+
+    /** 0..1：从屏幕底升到半屏的进度。 */
+    val presence: Float
+        get() {
+            if (screenHeightPx <= 0f) return 0f
+            val top = topPx.floatValue
+            if (!top.isFinite() || top >= screenHeightPx) return 0f
+            val low = mediumTopPx
+            return ((screenHeightPx - top) / (screenHeightPx - low).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        }
+
+    /** 0..1：只在半屏→全屏这一段推进，背景缩放与黑底由它驱动。 */
+    val largeness: Float
+        get() {
+            if (screenHeightPx <= 0f) return 0f
+            val top = topPx.floatValue
+            if (!top.isFinite()) return 0f
+            val large = largeTopPx
+            val medium = mediumTopPx
+            if (medium <= large + 1f) return if (top <= large + 0.5f) 1f else 0f
+            if (top >= medium) return 0f
+            if (top <= large) return 1f
+            val t = ((top - large) / (medium - large)).coerceIn(0f, 1f)
+            return 1f - t * t * (3f - 2f * t)
+        }
+
+    fun setTop(value: Float) {
+        topPx.floatValue = value.coerceIn(0f, screenHeightPx.coerceAtLeast(1f))
+        host.pageShrink = largeness.coerceIn(0f, 1f)
+    }
+
+    fun syncPageShrink() {
+        host.pageShrink = largeness.coerceIn(0f, 1f)
+    }
+
+    fun cancelAnim() {
+        animJob?.cancel()
+        animJob = null
+    }
+
+    fun jumpTo(target: Float) {
+        cancelAnim()
+        currentVelocity = 0f
+        setTop(target)
+    }
+
+    fun consumeCloseVelocity(): Float {
+        val release = pendingCloseVelocity
+        pendingCloseVelocity = Float.NaN
+        val v = if (release.isFinite()) release else currentVelocity
+        return if (release.isFinite()) v.coerceAtLeast(0f) else {
+            // 没有显式甩动时若在接近半屏处带着向上速度（例如点击遮罩/返回），先把回弹速度归零，
+            // 避免关闭动画先向上窜一下再落下（Mochi 同款保护）。
+            val nearMedium = abs(topPx.floatValue - mediumTopPx) <= 2f + 12f
+            if (v < 0f && nearMedium && topPx.floatValue >= mediumTopPx - 2f) 0f else v.coerceAtLeast(0f)
+        }
+    }
+
+    fun animateTop(
+        scope: CoroutineScope,
+        target: Float,
+        spec: AnimationSpec<Float>,
+        initialVelocity: Float = 0f,
+        onFinished: (() -> Unit)? = null
+    ) {
+        cancelAnim()
+        val start = topPx.floatValue
+        val safeTarget = target.coerceIn(0f, screenHeightPx.coerceAtLeast(1f))
+        val startVelocity = if (initialVelocity.isFinite()) initialVelocity else 0f
+        currentVelocity = startVelocity
+        var job: Job? = null
+        job = scope.launch {
+            var completed = false
+            try {
+                animate(start, safeTarget, startVelocity, spec) { value, velocity ->
+                    setTop(value)
+                    currentVelocity = if (velocity.isFinite()) velocity else 0f
+                }
+                completed = true
+            } finally {
+                if (animJob === job) {
+                    setTop(safeTarget)
+                    if (completed) {
+                        currentVelocity = 0f
+                        onFinished?.invoke()
+                    }
+                }
+            }
+        }
+        animJob = job
+    }
+
+    fun beginGesture() {
+        gestureMoved = false
+        gestureSettled = false
+        gestureStartTop = topPx.floatValue
+        dragRawTop = topPx.floatValue
+    }
+
+    fun markDrag() {
+        if (!gestureMoved) {
+            gestureMoved = true
+            currentVelocity = 0f
+            cancelAnim()
+        }
+    }
+
+    fun beginDrag() {
+        markDrag()
+        gestureStartTop = topPx.floatValue
+        dragRawTop = topPx.floatValue
+    }
+
+    /** 按住把手直接拖：越过最高档后用 Mochi 同款橡皮筋阻尼。 */
+    fun dragBy(deltaY: Float) {
+        markDrag()
+        dragRawTop = (dragRawTop + deltaY).coerceAtMost(screenHeightPx)
+        val raw = dragRawTop
+        val shown = if (raw < largeTopPx) {
+            largeTopPx - rubberBandValue(largeTopPx - raw, screenHeightPx, rubberBandPx)
+        } else {
+            raw
+        }
+        setTop(shown)
+    }
+
+    /** 列表边界交接：返回实际消耗的 top 位移。 */
+    fun scrollBy(deltaY: Float): Float {
+        if (!gestureMoved) dragRawTop = topPx.floatValue
+        markDrag()
+        val old = dragRawTop
+        val next = (old + deltaY).coerceIn(largeTopPx, screenHeightPx)
+        dragRawTop = next
+        setTop(next)
+        return next - old
+    }
+
+    fun onGestureEnd(
+        scope: CoroutineScope,
+        velocityY: Float,
+        onDetentChanged: () -> Unit = {},
+        onDismiss: () -> Unit = {}
+    ) {
+        if (!gestureMoved || gestureSettled) return
+        gestureSettled = true
+        val shown = topPx.floatValue
+        val height = screenHeightPx
+        if (height <= 0f) return
+        if (shown >= height - 0.5f) {
+            onDismiss()
+            return
+        }
+        val detentTops = listOf(largeTopPx, mediumTopPx)
+        val fromTop = detentTops.minBy { abs(it - gestureStartTop) }
+        val projected = shown + velocityY * 0.22f
+        var targetTop = detentTops.minBy { abs(it - projected) }
+        val lowerTop = detentTops.filter { it > fromTop + 1f }.minOrNull()
+        val pullDown = shown - fromTop
+        if (pullDown >= minPullPx && velocityY >= -cancelUpPx && lowerTop != null) {
+            val stepSpan = (lowerTop - fromTop).coerceAtLeast(1f)
+            if (targetTop <= fromTop + 0.5f &&
+                (projected >= fromTop + stepSpan * 0.28f || velocityY >= downFlingPx)
+            ) {
+                targetTop = lowerTop
+            }
+        }
+        val dismiss = abs(height - projected) < abs(targetTop - projected)
+        if (dismiss) {
+            pendingCloseVelocity = velocityY.coerceAtLeast(0f)
+            onDismiss()
+            return
+        }
+        if (abs(targetTop - fromTop) > 0.5f) onDetentChanged()
+        if (abs(targetTop - shown) > 0.5f) {
+            val spec = Motion.spec(
+                if (targetTop == mediumTopPx) Motion.Page else Motion.Present,
+                0.001f
+            )
+            animateTop(scope, targetTop, spec, initialVelocity = velocityY)
+        } else {
+            setTop(targetTop)
+            currentVelocity = 0f
+        }
+    }
+}
+
+private fun rubberBandValue(overshoot: Float, dimension: Float, max: Float): Float {
+    if (max <= 0f || dimension <= 0f || overshoot <= 0f) return 0f
+    val f = (1f - 1f / (overshoot * 0.55f / dimension + 1f)) * dimension
+    return f / (1f + f / max)
+}
+
+private object NoOpOverscrollEffect : OverscrollEffect {
+    override val isInProgress: Boolean = false
+    override fun applyToScroll(
+        delta: Offset,
+        source: NestedScrollSource,
+        performScroll: (Offset) -> Offset
+    ): Offset = performScroll(delta)
+    override suspend fun applyToFling(
+        velocity: Velocity,
+        performFling: suspend (Velocity) -> Velocity
+    ) {
+        performFling(velocity)
+    }
+}
+
+@Composable
+private fun MochiGlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
     val content = state.content ?: return
     val motion = LocalMotionEnabled.current
     val visible = state.visible
-    // 运动态标记：拖动/落位动画以及进场/退场动画期间切静态磨砂（不做实时 blur/lens），停稳后恢复实时玻璃。
-    // 首次组合即处于打开动画时直接置 1，避免首帧先跑一帧实时玻璃。
-    val sheetMotion = remember { mutableFloatStateOf(if (visible && motion) 1f else 0f) }
+    val mode = state.mode
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val deviceCornerDp = rememberDeviceCornerRadiusDp()
+    val scope = rememberCoroutineScope()
+    val haptics = rememberFitHaptics()
+    val drive = remember(state) { GlassSheetDrive(state) }
+    val dismiss: () -> Unit = {
+        if (state.visible) {
+            val callback = state.dismissCallback
+            state.hide()
+            callback()
+        }
+    }
+    BackHandler(enabled = true) { dismiss() }
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val screenHeightPx = constraints.maxHeight.toFloat()
+        val density = LocalDensity.current
+        val statusTopPx = with(density) {
+            val inset = WindowInsets.statusBars.getTop(this)
+            (if (inset > 0) inset else 24.dp.roundToPx()).toFloat()
+        }
+        drive.screenHeightPx = screenHeightPx
+        drive.largeTopPx = statusTopPx + with(density) { 12.dp.toPx() }
+        drive.rubberBandPx = with(density) { 48.dp.toPx() }
+        drive.minPullPx = with(density) { 24.dp.toPx() }
+        drive.cancelUpPx = with(density) { 120.dp.toPx() }
+        drive.downFlingPx = with(density) { 280.dp.toPx() }
+        drive.takeoverFlingPx = with(density) { 1400.dp.toPx() }
+        if (!drive.initialized) {
+            drive.initialized = true
+            drive.topPx.floatValue = screenHeightPx
+            drive.syncPageShrink()
+        }
+
+        // 打开：从屏幕底连续升到目标档（默认半屏，Full 直接全屏）；关闭：落回屏幕底后清空内容。
+        LaunchedEffect(state, state.sessionId, visible, motion, screenHeightPx) {
+            if (!motion) {
+                if (visible) {
+                    drive.jumpTo(if (mode == SheetHeightMode.Full) drive.largeTopPx else drive.mediumTopPx)
+                } else {
+                    drive.jumpTo(screenHeightPx)
+                    state.clear()
+                }
+            } else if (visible) {
+                val freshOpen = drive.topPx.floatValue >= screenHeightPx - 0.5f
+                if (freshOpen) {
+                    // 等首帧内容真正完成一次布局后再起表，避免第一帧滞后造成进度跳跃。
+                    val firstFrame = withFrameNanos { it }
+                    var frameTime = firstFrame
+                    while (frameTime == firstFrame) frameTime = withFrameNanos { it }
+                }
+                val target = if (mode == SheetHeightMode.Full) drive.largeTopPx else drive.mediumTopPx
+                val spec = Motion.spec(
+                    if (mode == SheetHeightMode.Full) Motion.Present else Motion.Page,
+                    0.001f
+                )
+                // 中途反向/重新打开时继承当前动画速度，避免从静止重新起表显得生硬。
+                drive.animateTop(
+                    scope,
+                    target,
+                    spec,
+                    initialVelocity = if (freshOpen) 0f else drive.currentVelocity
+                )
+            } else {
+                drive.animateTop(
+                    scope,
+                    screenHeightPx,
+                    Motion.spec(Motion.Settle),
+                    initialVelocity = drive.consumeCloseVelocity()
+                ) {
+                    state.clear()
+                }
+            }
+        }
+
+        // 遮罩：Mochi 同款透明度随 presence / largeness 连续变化。
+        val scrimBase = if (dark) 0.5f else 0.3f
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val a = (0.7f * drive.presence + 0.3f * drive.largeness).coerceIn(0f, 1f)
+                    if (a > 0f) drawRect(Color.Black, alpha = scrimBase * a)
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = "关闭",
+                    onClick = dismiss
+                )
+                .testTag("sheet-scrim")
+        )
+
+        val velocityTracker = remember { VelocityTracker() }
+        val sheetCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        val nested = remember(drive, scope) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    if (available.y >= 0f) return Offset.Zero
+                    // 往上先拉高面板，到最高档后再把剩余上滑交给内部列表。
+                    if (drive.topPx.floatValue <= drive.largeTopPx + 0.5f) return Offset.Zero
+                    val used = drive.scrollBy(available.y)
+                    return Offset(0f, used)
+                }
+
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    if (available.y <= 0f) return Offset.Zero
+                    // 列表回到顶后继续下拉，拖的是整个面板。
+                    if (drive.topPx.floatValue >= drive.screenHeightPx - 0.5f) return Offset.Zero
+                    val used = drive.scrollBy(available.y)
+                    return Offset(0f, used)
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    // 列表已经滚到顶、又带着很大的向下惯性甩动时，接管回来收一档（Mochi 同款阈值与初速）。
+                    val threshold = drive.takeoverFlingPx
+                    if (!drive.gestureMoved &&
+                        state.visible &&
+                        threshold > 0f &&
+                        available.y >= threshold &&
+                        drive.topPx.floatValue <= drive.largeTopPx + 2f
+                    ) {
+                        haptics.tick()
+                        drive.animateTop(
+                            scope,
+                            drive.mediumTopPx,
+                            Motion.spec(Motion.Page, 0.001f),
+                            initialVelocity = (available.y - threshold * 0.5f).coerceAtLeast(0f)
+                        )
+                        return available
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val l = drive.largeness.coerceIn(0f, 1f)
+                            // 圆角跟随设备屏幕 R 角：半屏取 75%，展开到全屏后收齐到设备 R 角。
+                            val halfR = deviceCornerDp * 0.75f
+                            val topR = halfR + (deviceCornerDp - halfR) * l
+                            val bottomR = halfR * (1f - l)
+                            shape = RoundedCornerShape(
+                                topStart = topR,
+                                topEnd = topR,
+                                bottomEnd = bottomR,
+                                bottomStart = bottomR
+                            )
+                            clip = true
+                        }
+                        .background(colors.surface)
+                        .onGloballyPositioned { sheetCoords[0] = it }
+                        .nestedScroll(nested)
+                        .pointerInput(drive, state) {
+                            // 旁观整张面板的手势速度；真正的高度变化由嵌套滚动或把手拖拽驱动，抬手只落位一次。
+                            // 速度必须用窗口坐标追踪：面板会跟着手指移动，用面板局部坐标会把原地松手算成 0 速度。
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial
+                                )
+                                @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+                                fun track(change: androidx.compose.ui.input.pointer.PointerInputChange) {
+                                    val origin = sheetCoords[0]?.takeIf { it.isAttached }?.positionInWindow()
+                                        ?: Offset.Zero
+                                    change.historical.forEach {
+                                        velocityTracker.addPosition(it.uptimeMillis, origin + it.position)
+                                    }
+                                    velocityTracker.addPosition(change.uptimeMillis, origin + change.position)
+                                }
+                                velocityTracker.resetTracking()
+                                drive.beginGesture()
+                                track(down)
+                                var pressed = true
+                                while (pressed) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (change != null) track(change)
+                                    pressed = event.changes.any { it.pressed }
+                                }
+                                val velocityY = velocityTracker.calculateVelocity().y
+                                drive.onGestureEnd(
+                                    scope,
+                                    velocityY,
+                                    onDetentChanged = { haptics.tick() },
+                                    onDismiss = dismiss
+                                )
+                            }
+                        }
+                        .pointerInput(drive) {
+                            // 内容区没有可滚动子节点（例如短表单空白处）时，整面也要能按住上下拖。
+                            detectVerticalDragGestures(
+                                onDragStart = { drive.beginDrag() },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    drive.dragBy(dragAmount)
+                                },
+                                onDragEnd = {},
+                                onDragCancel = {}
+                            )
+                        }
+                        .semantics { dialog() }
+                        .testTag("sheet-panel")
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding()
+                            .imePadding()
+                    ) {
+                        // 把手区域始终显示，并且整块可按住拖动。
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(26.dp)
+                                .pointerInput(drive) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { drive.beginDrag() },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            drive.dragBy(dragAmount)
+                                        },
+                                        onDragEnd = {},
+                                        onDragCancel = {}
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))
+                                    .testTag("sheet-drag-handle")
+                            )
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            val platformOverscrollFactory = LocalOverscrollFactory.current
+                            val sheetOverscrollFactory = remember(platformOverscrollFactory) {
+                                object : OverscrollFactory {
+                                    override fun createOverscrollEffect(): OverscrollEffect =
+                                        platformOverscrollFactory?.createOverscrollEffect()?.withoutEventHandling()
+                                            ?: NoOpOverscrollEffect
+
+                                    override fun equals(other: Any?): Boolean = other === this
+                                    override fun hashCode(): Int = System.identityHashCode(this)
+                                }
+                            }
+                            CompositionLocalProvider(
+                                LocalGlassBackdrop provides null,
+                                LocalSurfaceBackdrop provides null,
+                                LocalGlassOnGlass provides false,
+                                LocalStaticGlassStyle provides true,
+                                LocalFitGlassInsideDialog provides true,
+                                LocalOverscrollFactory provides sheetOverscrollFactory
+                            ) {
+                                content()
+                            }
+                        }
+                    }
+                }
+            }
+        ) { measurables, constraints ->
+            val w = constraints.maxWidth
+            val h = constraints.maxHeight
+            val top = drive.topPx.floatValue.roundToInt().coerceIn(0, h)
+            val l = drive.largeness.coerceIn(0f, 1f)
+            val insetPx = with(density) { 8.dp.toPx() }
+            val gap = (insetPx * (1f - l)).roundToInt().coerceIn(0, (w / 2).coerceAtLeast(0))
+            val panelW = (w - 2 * gap).coerceAtLeast(0)
+            val panelH = (h - gap - top).coerceAtLeast(0)
+            if (panelW <= 0 || panelH <= 0) {
+                layout(w, h) {}
+            } else {
+                val placeable = measurables.first().measure(Constraints.fixed(panelW, panelH))
+                layout(w, h) {
+                    placeable.place(gap, top)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 固定高度底部抽屉（文本备份等）：内容自然高度、不展开，只支持下拉关闭。
+ * 与两档抽屉一样保持不透明 surface 表面、自适应屏幕 R 角、导航栏/键盘避让与返回键关闭。
+ */
+@Composable
+private fun FixedGlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
+    val content = state.content ?: return
+    val motion = LocalMotionEnabled.current
+    val visible = state.visible
+    val mode = state.mode
     // 进场：0→1 不回弹弹簧（等首帧提交后再起表）；退场：回到 0 的临界阻尼弹簧（不受系统动画缩放影响）。
     // 退场期间保留最后一份 content，动画结束才清空宿主状态；关闭动效时直接落到终态。
     val progress = remember { Animatable(0f) }
     LaunchedEffect(visible, motion) {
         if (!motion) {
             progress.snapTo(if (visible) 1f else 0f)
-            sheetMotion.floatValue = 0f
             if (!visible) state.clear()
         } else if (visible) {
-            sheetMotion.floatValue = 1f
-            // 等首帧（内容首次组合/布局 + 玻璃首次绘制，可能卡近百毫秒；若这一帧里才量到自然高度，
-            // 下一帧还要翻成 tall 档位）真正过去后再给弹簧起表。在帧回调内调用 withFrameNanos 会立刻
+            // 等首帧（内容首次组合/布局真正过去）后再给弹簧起表。在帧回调内调用 withFrameNanos 会立刻
             // 拿回当前帧时间戳（等于没等），所以这里要等到时间戳前进到下一帧；否则弹簧按真实时间推进，
             // 首帧卡完、真正画出来时进度已经跳过一大截（实测直接窜到 90%），看起来就是「闪一下窜上来、
             // 最后一点慢慢蠕动」。
@@ -1281,34 +1884,27 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                 frameTime = withFrameNanos { it }
             }
             progress.animateTo(1f, Motion.springSnappy())
-            // 入场动画落定后恢复实时玻璃；若中途取消（如立刻关闭）不会走到这里，由退场分支保持运动态。
-            sheetMotion.floatValue = 0f
         } else {
-            sheetMotion.floatValue = 1f
             // 退场用临界阻尼弹簧（Settle）而不是 tween：弹簧不受系统「动画时长缩放」影响，
             // 不会被本机 0.5× 把 120ms 的 tweenFast 砍成 60ms 几乎看不见。
             progress.animateTo(0f, Motion.spec(Motion.Settle))
-            // 关闭动画最后一帧画完再销毁抽屉内容：拆卸整棵内容树（含玻璃 RenderNode）不再和收尾帧挤在同一帧。
+            // 关闭动画最后一帧画完再销毁抽屉内容：拆卸整棵内容树不再和收尾帧挤在同一帧。
             withFrameNanos { }
-            sheetMotion.floatValue = 0f
             state.clear()
         }
     }
-    val backdrop = LocalGlassBackdrop.current
-    val visual = LocalVisualEffects.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val sheetSurfaceColor = MaterialTheme.colorScheme.surface
-    val sheetBackdrop = rememberLayerBackdrop()
-    val shape: Shape = RoundedCornerShape(44.dp)
-    val imeVisible = rememberImeVisible()
-    val imeDegraded = backdrop != null && !visual.useOpaqueFallback && imeVisible
-    val useGlass = backdrop != null && !visual.useOpaqueFallback && !imeVisible
-    // 退场期间 visible 已为 false，整段退场都按运动态画静态磨砂，不等 LaunchedEffect 生效。
-    val moving = sheetMotion.floatValue > 0.5f || !visible
+    val sheetCornerDp = rememberDeviceCornerRadiusDp()
+    val shape: Shape = RoundedCornerShape(
+        topStart = sheetCornerDp,
+        topEnd = sheetCornerDp,
+        bottomStart = 0.dp,
+        bottomEnd = 0.dp
+    )
     val dismiss: () -> Unit = {
         // 退场动画期间 visible 已为 false：重复点遮罩 / 返回键不再二次触发回调。
         if (state.visible) {
-            sheetMotion.floatValue = 1f
             val callback = state.dismissCallback
             state.hide()
             callback()
@@ -1326,6 +1922,10 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val screenHeightPx = constraints.maxHeight.toFloat()
+        val density = LocalDensity.current
+        val maxSheetPx = screenHeightPx * 0.94f
+        val halfHeightPx = screenHeightPx * 0.56f
+        val maxSheetDp = with(density) { maxSheetPx.toDp() }
         Box(
             Modifier
                 .fillMaxSize()
@@ -1338,495 +1938,433 @@ fun GlassSheetHost(state: GlassSheetHostState, modifier: Modifier = Modifier) {
                     onClick = dismiss
                 )
         )
-        // 底部抽屉拖拽（#70）：拖拽位移叠加在进出场位移上，松手吸回或超过阈值关闭。
-    // 性能：拖拽热路径全部改用普通 float 状态 + 只在布局/绘制阶段读取，
-    // 不再每帧写 Animatable 触发宿主重组 + 内容整体重新测量（原来拖动时整页 25fps 左右）。
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val sheetHaptics = rememberFitHaptics()
-    val liveDragOffset = remember { mutableFloatStateOf(0f) }
-    // 自然内容高度（无界测量得到）；内容足够高（> 屏幕 60%）才启用半屏 / 全屏两档（#70）。
-    var naturalHeightPx by remember { mutableStateOf(0f) }
-    val liveDetent = remember { mutableFloatStateOf(0f) } // 0 = 半屏（默认），1 = 全屏；只在布局/绘制阶段读
-    // 玻璃四周 8dp/6dp 内收边距用的档位进度：拖动落位/展开动画期间随动画连续补间到目标档位
-    // （不等到结束才切，也不在结束瞬间跳变）；手指拖动过程中保持不变，避免拖动每帧重测整页内容。
-    val insetDetent = remember { mutableFloatStateOf(0f) }
-    // 全屏档落定后抽屉已被 0.92 不透明底色基本盖住，实时玻璃看不出来却每帧重录：
-    // 定在全屏时改用纯色不透明表面（无 backdrop 着色器）；离开全屏（开始拖/落位回半屏）立刻恢复实时玻璃。
-    var fullOpaque by remember { mutableStateOf(false) }
-    // 抽屉最高只长到内容自然高度：矮表单（如动作库编辑动作）不会被硬拉到整屏。
-    val tallSheet = screenHeightPx > 0f && naturalHeightPx > screenHeightPx * 0.56f
-    val contentCapPx = if (naturalHeightPx > 0f) naturalHeightPx else screenHeightPx * 0.94f
-    val halfHeightPx = minOf(screenHeightPx * 0.56f, contentCapPx)
-    val fullHeightPx = minOf(screenHeightPx * 0.94f, contentCapPx)
-    val detentRange = (fullHeightPx - halfHeightPx).coerceAtLeast(1f)
-    fun syncPageShrink() {
-        state.pageShrink = if (tallSheet) {
-            (liveDetent.floatValue.coerceIn(0f, 1f) * progress.value.coerceIn(0f, 1f))
-        } else 0f
-    }
-    LaunchedEffect(tallSheet, visible) {
-        snapshotFlow { progress.value }.collect { syncPageShrink() }
-    }
-    val detentAnimJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
-    val dragAnimJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
-    val settleDetent: (Float) -> Unit = { target ->
-        detentAnimJob[0]?.cancel()
-        if (target < 1f) fullOpaque = false
-        val start = liveDetent.floatValue
-        val startInset = insetDetent.floatValue
-        sheetMotion.floatValue = 1f
-        var job: kotlinx.coroutines.Job? = null
-        job = scope.launch {
-            var completed = false
-            try {
-                animate(start, target, animationSpec = Motion.spec(Motion.Control)) { v, _ ->
-                    liveDetent.floatValue = v
-                    // 边距进度跟落位动画同一条缓动曲线补间到目标档位（连续、不在结束时跳变）
-                    val fraction = if (target == start) 1f else ((v - start) / (target - start)).coerceIn(0f, 1f)
-                    insetDetent.floatValue = startInset + (target - startInset) * fraction
-                    syncPageShrink()
-                }
-                completed = true
-            } finally {
-                if (detentAnimJob[0] === job) {
-                    liveDetent.floatValue = target
-                    insetDetent.floatValue = target
-                    syncPageShrink()
-                    if (target >= 1f) fullOpaque = true
-                }
-                if (completed || target == start) sheetMotion.floatValue = 0f
-            }
+        // 底部抽屉拖拽：拖拽位移叠加在进出场位移上，松手吸回或超过阈值关闭。
+        // 性能：拖拽热路径全部改用普通 float 状态 + 只在布局/绘制阶段读取，
+        // 不再每帧写 Animatable 触发宿主重组 + 内容整体重新测量。
+        val scope = rememberCoroutineScope()
+        val sheetHaptics = rememberFitHaptics()
+        val liveDragOffset = remember { mutableFloatStateOf(0f) }
+        // 自然内容高度（无界测量得到）；Detent 档内容足够高（> 屏幕 56%）才启用半屏 / 最高两档。
+        var naturalHeightPx by remember { mutableStateOf(0f) }
+        val liveDetent = remember { mutableFloatStateOf(0f) } // 0 = 半屏，1 = 最高档；只在布局/绘制阶段读
+        // 当前抽屉实际显示高度（普通 float 容器，不参与组合观察）：拖拽关闭阈值用。
+        val sheetHeightRef = remember { floatArrayOf(0f) }
+        // 高度跨过半屏时给 Content 档显示拖拽把手（只在布尔翻转时写，避免高度动画期间每帧重组）。
+        var handleAboveHalf by remember { mutableStateOf(false) }
+        // Full：永远按两档机制处理，且打开即在最高档；Detent：内容高于半屏才启用两档；其余按内容高度。
+        val tallSheet = mode == SheetHeightMode.Full ||
+            (mode == SheetHeightMode.Detent && screenHeightPx > 0f && naturalHeightPx > halfHeightPx)
+        val contentCapPx = when (mode) {
+            SheetHeightMode.Full -> maxSheetPx
+            else -> if (naturalHeightPx > 0f) naturalHeightPx else maxSheetPx
         }
-        detentAnimJob[0] = job
-        Unit
-    }
-    val settleDragOffset: (Float, Boolean) -> Unit = { target, dismissIfClosed ->
-        dragAnimJob[0]?.cancel()
-        sheetMotion.floatValue = 1f
-        var job: kotlinx.coroutines.Job? = null
-        job = scope.launch {
-            var completed = false
-            try {
-                animate(liveDragOffset.floatValue, target, animationSpec = Motion.spec(Motion.Settle, 0.001f)) { v, _ ->
-                    liveDragOffset.floatValue = v
-                }
-                completed = true
-            } finally {
-                liveDragOffset.floatValue = target
-                if (completed && dragAnimJob[0] === job) sheetMotion.floatValue = 0f
-            }
-            if (dismissIfClosed) dismiss()
+        val halfHeightCapPx = minOf(halfHeightPx, contentCapPx)
+        val fullHeightPx = minOf(maxSheetPx, contentCapPx)
+        val detentRange = (fullHeightPx - halfHeightCapPx).coerceAtLeast(1f)
+        val initialDetent = if (mode == SheetHeightMode.Full) 1f else 0f
+        fun syncPageShrink() {
+            state.pageShrink = if (tallSheet) {
+                (liveDetent.floatValue.coerceIn(0f, 1f) * progress.value.coerceIn(0f, 1f))
+            } else 0f
         }
-        dragAnimJob[0] = job
-        Unit
-    }
-    LaunchedEffect(state, visible) {
-        if (visible) {
-            detentAnimJob[0]?.cancel()
-            dragAnimJob[0]?.cancel()
-            liveDetent.floatValue = 0f
-            insetDetent.floatValue = 0f
-            liveDragOffset.floatValue = 0f
-            fullOpaque = false
-            syncPageShrink()
+        LaunchedEffect(tallSheet, visible) {
+            snapshotFlow { progress.value }.collect { syncPageShrink() }
         }
-    }
-    val dragVelocity = remember { VelocityTracker() }
-    var dragStartDetent by remember { mutableStateOf(0f) }
-    var dragRaw by remember { mutableFloatStateOf(0f) }
-    // 内容区滚到手感边界时把竖直拖动交给抽屉抬升/收回到另一档（和 mochi 底部面板同一套嵌套滚动思路）：
-    // 还没到全屏前向上滑先拉高面板，到顶后再滚内部列表；列表已经滚到顶还继续下滑时再把面板收回半屏。
-    var nestedMoving by remember { mutableStateOf(false) }
-    var nestedRaw by remember { mutableFloatStateOf(0f) }
-    // 一旦触发了拖动短震（向上拉），松手不管距离够不够都直接展开到最高档。
-    var nestedExpandArmed by remember { mutableStateOf(false) }
-    var dragExpandArmed by remember { mutableStateOf(false) }
-    // 松手后的自动落位进行中：此时列表残余 fling 仍会回调 onPreScroll，若不屏蔽会被当成一次新的
-    // “向上拖抽屉”而改写 nestedRaw、重新挂起，导致抽屉停在半途永远不到顶。
-    var nestedSettling by remember { mutableStateOf(false) }
-    val nestedSettleJob: Array<kotlinx.coroutines.Job?> = remember { arrayOfNulls(1) }
-    var pointerPressed by remember { mutableStateOf(false) }
-    // 嵌套滚动没有 onDragEnd 回调：慢速松手/不产生 fling 时系统不会调 onPreFling，
-    // 所以在 Initial 阶段旁观全局抬手，统一由 settleNested 收尾，保证触发短震后一定弹到最高档。
-    val settleNestedHolder = remember { arrayOfNulls<((Float?) -> Unit)>(1) }
-    val sheetNested = remember(tallSheet, detentRange) {
-        fun cancelNestedSettling() {
-            nestedSettleJob[0]?.cancel()
-            nestedSettleJob[0] = null
-            nestedSettling = false
-        }
-        fun settle(velocityY: Float?) {
-            if (!nestedMoving) {
-                // 已到全屏后列表接管滚动时，确保运动态标记被清掉；自动落位动画进行中（nestedSettling）不能清，
-                // 否则 settled 前的残余 fling 回调会把动画中途切回实时玻璃。
-                if (!nestedSettling && sheetMotion.floatValue > 0.5f) sheetMotion.floatValue = 0f
-                return
-            }
-            nestedMoving = false
-            val expandArmed = nestedExpandArmed
-            nestedExpandArmed = false
-            if (!tallSheet) {
-                sheetMotion.floatValue = 0f
-                return
-            }
-            val current = nestedRaw.coerceIn(0f, 1f)
-            if (current >= 0.999f) {
-                sheetMotion.floatValue = 0f
-                return
-            }
-            val movingUp = current >= dragStartDetent
-            val strongFling = velocityY != null && kotlin.math.abs(velocityY) > 350f
-            val target = when {
-                expandArmed -> 1f
-                current <= 0.001f -> 0f
-                strongFling && movingUp -> 1f
-                strongFling && !movingUp -> 0f
-                current > 0.45f -> 1f
-                else -> 0f
-            }
-            nestedRaw = target
-            if (target < 1f) fullOpaque = false
-            // 自动落位期间屏蔽残余 fling 的嵌套滚动回调，避免被误当成新的拖拽再次改写进度。
-            cancelNestedSettling()
-            nestedSettling = true
-            var job: kotlinx.coroutines.Job? = null
+        val detentAnimJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        val dragAnimJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        val settleDetent: (Float) -> Unit = { target ->
             detentAnimJob[0]?.cancel()
             val start = liveDetent.floatValue
-            val startInset = insetDetent.floatValue
+            var job: kotlinx.coroutines.Job? = null
             job = scope.launch {
                 var completed = false
                 try {
                     animate(start, target, animationSpec = Motion.spec(Motion.Control)) { v, _ ->
                         liveDetent.floatValue = v
-                        val fraction = if (target == start) 1f else ((v - start) / (target - start)).coerceIn(0f, 1f)
-                        insetDetent.floatValue = startInset + (target - startInset) * fraction
                         syncPageShrink()
                     }
                     completed = true
                 } finally {
-                    if (completed) {
+                    if (detentAnimJob[0] === job) {
                         liveDetent.floatValue = target
-                        insetDetent.floatValue = target
                         syncPageShrink()
-                        if (target >= 1f) fullOpaque = true
-                    }
-                    if (nestedSettleJob[0] === job) {
-                        nestedSettleJob[0] = null
-                        nestedSettling = false
-                        if (completed || target == start) sheetMotion.floatValue = 0f
                     }
                 }
             }
-            nestedSettleJob[0] = job
             detentAnimJob[0] = job
+            Unit
         }
-        settleNestedHolder[0] = ::settle
-        fun move(dy: Float, expanding: Boolean): Float {
-            if (nestedSettling) {
-                // 只有手指还按着（用户中途接住继续拖）才打断自动落位；松手后的残余 fling 一律忽略。
-                if (!pointerPressed) return 0f
-                cancelNestedSettling()
-            }
-            if (!nestedMoving) {
-                nestedMoving = true
-                fullOpaque = false
-                sheetMotion.floatValue = 1f
-                // 拖动触发瞬间给一次短震，不再等松手才震。
-                sheetHaptics.tick()
-                nestedRaw = liveDetent.floatValue
-                dragStartDetent = liveDetent.floatValue
-                nestedExpandArmed = expanding
-            }
-            nestedRaw = (nestedRaw - dy / detentRange).coerceIn(0f, 1f)
-            detentAnimJob[0]?.cancel()
-            liveDetent.floatValue = nestedRaw
-            syncPageShrink()
-            return dy
-        }
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
-                if (nestedSettling) {
-                    // 自动落位到最高档期间，残余 fling 的向上滚动直接放给列表；只有新手势按下才接回拖拽。
-                    if (!pointerPressed) return Offset.Zero
-                    cancelNestedSettling()
-                }
-                val dy = available.y
-                // 往上滑（dy < 0）：面板还没到全屏，先把自己拉到全屏；到顶后放手给列表滚。
-                if (dy < 0f) {
-                    val topDetent = if (nestedMoving) nestedRaw else liveDetent.floatValue
-                    if (topDetent < 0.999f) {
-                        return Offset(0f, move(dy, expanding = true))
+        val settleDragOffset: (Float, Boolean) -> Unit = { target, dismissIfClosed ->
+            dragAnimJob[0]?.cancel()
+            var job: kotlinx.coroutines.Job? = null
+            job = scope.launch {
+                try {
+                    animate(liveDragOffset.floatValue, target, animationSpec = Motion.spec(Motion.Settle, 0.001f)) { v, _ ->
+                        liveDragOffset.floatValue = v
                     }
-                    if (nestedMoving) sheetMotion.floatValue = 0f
-                    nestedMoving = false
-                    nestedExpandArmed = false
+                } finally {
+                    liveDragOffset.floatValue = target
                 }
-                return Offset.Zero
+                if (dismissIfClosed) dismiss()
             }
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (!tallSheet || source == NestedScrollSource.Relocate) return Offset.Zero
-                if (nestedSettling) {
-                    if (!pointerPressed) return Offset.Zero
-                    cancelNestedSettling()
-                }
-                // 列表滚到顶后还继续往下拖（available.y > 0）：开始收面板。
-                if (available.y > 0f && liveDetent.floatValue > 0.001f) {
-                    return Offset(0f, move(available.y, expanding = false))
-                }
-                return Offset.Zero
-            }
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                settle(available.y)
-                return Velocity.Zero
+            dragAnimJob[0] = job
+            Unit
+        }
+        LaunchedEffect(state, visible, mode) {
+            if (visible) {
+                detentAnimJob[0]?.cancel()
+                dragAnimJob[0]?.cancel()
+                liveDetent.floatValue = initialDetent
+                liveDragOffset.floatValue = 0f
+                syncPageShrink()
             }
         }
-    }
-    // 外层包裹块拿来做整块上滑 / 下滑：按显示高度平移，整个面板（含内边距与系统栏留白）
-    // 一起移出屏幕底边，不会留下半截露在底边。
-    Box(
-        Modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .then(
-                if (tallSheet) {
-                    // 高度只在布局阶段读 liveDetent：拖动时只重排外层（子内容约束固定为满高，不重测、不重组）。
-                    Modifier.layout { measurable, constraints ->
-                        val full = fullHeightPx.roundToInt().coerceAtMost(constraints.maxHeight).coerceAtLeast(1)
-                        val shown = (halfHeightPx + (fullHeightPx - halfHeightPx) * liveDetent.floatValue.coerceIn(0f, 1f))
-                            .roundToInt().coerceIn(1, full)
-                        val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, full))
-                        layout(constraints.maxWidth, shown) {
-                            placeable.placeRelative(0, 0)
-                        }
-                    }.clipToBounds()
-                } else {
-                    Modifier
-                }
-            )
-            .onSizeChanged { if (!tallSheet) naturalHeightPx = it.height.toFloat() }
-            .nestedScroll(sheetNested)
-            .pointerInput(tallSheet, sheetNested) {
-                if (!tallSheet) return@pointerInput
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    pointerPressed = true
-                    var pressed = true
-                    while (pressed) {
-                        pressed = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                            .changes.any { it.pressed }
-                    }
-                    pointerPressed = false
-                    settleNestedHolder[0]?.invoke(null)
-                }
+        val dragVelocity = remember { VelocityTracker() }
+        var dragStartDetent by remember { mutableStateOf(0f) }
+        var dragRaw by remember { mutableFloatStateOf(0f) }
+        // 内容区滚到手感边界时把竖直拖动交给抽屉抬升/收回到另一档（和 mochi 底部面板同一套嵌套滚动思路）：
+        // 还没到最高档前向上滑先拉高面板，到顶后再滚内部列表；列表已经滚到顶还继续下滑时再把面板收回半屏。
+        var nestedMoving by remember { mutableStateOf(false) }
+        var nestedRaw by remember { mutableFloatStateOf(0f) }
+        // 一旦触发了拖动短震（向上拉），松手不管距离够不够都直接展开到最高档。
+        var nestedExpandArmed by remember { mutableStateOf(false) }
+        var dragExpandArmed by remember { mutableStateOf(false) }
+        // 松手后的自动落位进行中：此时列表残余 fling 仍会回调 onPreScroll，若不屏蔽会被当成一次新的
+        // “向上拖抽屉”而改写 nestedRaw、重新挂起，导致抽屉停在半途永远不到顶。
+        var nestedSettling by remember { mutableStateOf(false) }
+        val nestedSettleJob: Array<kotlinx.coroutines.Job?> = remember { arrayOfNulls(1) }
+        var pointerPressed by remember { mutableStateOf(false) }
+        // 嵌套滚动没有 onDragEnd 回调：慢速松手/不产生 fling 时系统不会调 onPreFling，
+        // 所以在 Initial 阶段旁观全局抬手，统一由 settleNested 收尾，保证触发短震后一定弹到最高档。
+        val settleNestedHolder = remember { arrayOfNulls<((Float?) -> Unit)>(1) }
+        val closeSlopPx = with(density) { 160.dp.toPx() }
+        val sheetNested = remember(tallSheet, detentRange, closeSlopPx) {
+            fun cancelNestedSettling() {
+                nestedSettleJob[0]?.cancel()
+                nestedSettleJob[0] = null
+                nestedSettling = false
             }
-            .pointerInput(state, tallSheet, screenHeightPx, naturalHeightPx) {
-                detectVerticalDragGestures(
-                    onDragStart = { offset ->
-                        nestedMoving = false
-                        dragExpandArmed = false
-                        fullOpaque = false
-                        sheetHaptics.tick()
-                        detentAnimJob[0]?.cancel()
-                        dragAnimJob[0]?.cancel()
-                        sheetMotion.floatValue = 1f
-                        dragStartDetent = liveDetent.floatValue
-                        dragRaw = liveDetent.floatValue
-                        dragVelocity.resetTracking()
-                        dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset)
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), change.position)
-                        if (tallSheet) {
-                            if (dragAmount < 0f) dragExpandArmed = true
-                            if (dragRaw <= 0.001f && dragAmount > 0f) {
-                                // 半屏继续往下拖 → 累积关闭位移
-                                liveDragOffset.floatValue = (liveDragOffset.floatValue + dragAmount).coerceAtLeast(0f)
-                            } else if (dragRaw >= 0.999f && dragAmount < 0f) {
-                                // 已全屏继续上拖 → 吸收，不再放大
-                            } else {
-                                dragRaw = (dragRaw - dragAmount / detentRange).coerceIn(0f, 1f)
-                                liveDetent.floatValue = dragRaw
-                                syncPageShrink()
-                            }
-                        } else {
-                            liveDragOffset.floatValue = (liveDragOffset.floatValue + dragAmount).coerceAtLeast(0f)
-                        }
-                    },
-                    onDragEnd = {
-                        val threshold = if (tallSheet) halfHeightPx * 0.24f else naturalHeightPx * 0.22f
-                        val vy = dragVelocity.calculateVelocity().y
-                        val offsetNow = liveDragOffset.floatValue
-                        if (offsetNow > 0f) {
-                            // 半屏向下拖：超过阈值 / 快速下滑关闭，否则弹回半屏。
-                            if (offsetNow > threshold || offsetNow > 160.dp.toPx() || vy > 1100f) {
-                                // 立即关闭（保持原来“直接 dismiss 不做回弹”的手感）
-                                dismissImmediately()
-                            } else {
-                                settleDragOffset(0f, false)
-                            }
-                        } else if (tallSheet && (dragRaw > 0.0001f || dragExpandArmed)) {
-                            // 一旦向上拖动触发过短震，不管距离够不够都自动展开到最高档；向下拖才按阈值收回。
-                            val target = when {
-                                dragExpandArmed -> 1f
-                                vy < -500f -> 1f
-                                vy > 650f -> 0f
-                                dragRaw > 0.45f -> 1f
-                                else -> 0f
-                            }
-                            settleDetent(target)
-                        } else if (!tallSheet) {
-                            val tallThreshold = naturalHeightPx * 0.22f
-                            if (offsetNow > tallThreshold || offsetNow > 160.dp.toPx() || vy > 1100f) {
-                                dismissImmediately()
-                            } else {
-                                settleDragOffset(0f, false)
-                            }
-                        } else {
-                            sheetMotion.floatValue = 0f
-                        }
-                    },
-                    onDragCancel = {
+            fun settle(velocityY: Float?) {
+                if (!nestedMoving) return
+                nestedMoving = false
+                val expandArmed = nestedExpandArmed
+                nestedExpandArmed = false
+                if (!tallSheet || liveDetent.floatValue <= 0.001f) {
+                    // 半屏/内容高度/固定高度抽屉：已经到最低档，继续下滑就整体跟手往下移。
+                    val offsetNow = liveDragOffset.floatValue
+                    if (offsetNow <= 0f) return
+                    val threshold = if (tallSheet) halfHeightCapPx * 0.24f else sheetHeightRef[0] * 0.22f
+                    if (offsetNow > threshold || offsetNow > closeSlopPx || (velocityY != null && velocityY > 1100f)) {
+                        dismissImmediately()
+                    } else {
                         settleDragOffset(0f, false)
-                        if (tallSheet) {
-                            val target = if (dragExpandArmed || dragRaw > 0.45f) 1f else 0f
-                            settleDetent(target)
+                    }
+                    return
+                }
+                val current = nestedRaw.coerceIn(0f, 1f)
+                if (current >= 0.999f) return
+                val movingUp = current >= dragStartDetent
+                val strongFling = velocityY != null && kotlin.math.abs(velocityY) > 350f
+                val target = when {
+                    expandArmed -> 1f
+                    current <= 0.001f -> 0f
+                    strongFling && movingUp -> 1f
+                    strongFling && !movingUp -> 0f
+                    current > 0.45f -> 1f
+                    else -> 0f
+                }
+                nestedRaw = target
+                // 自动落位期间屏蔽残余 fling 的嵌套滚动回调，避免被误当成新的拖拽再次改写进度。
+                cancelNestedSettling()
+                nestedSettling = true
+                var job: kotlinx.coroutines.Job? = null
+                detentAnimJob[0]?.cancel()
+                val start = liveDetent.floatValue
+                job = scope.launch {
+                    var completed = false
+                    try {
+                        animate(start, target, animationSpec = Motion.spec(Motion.Control)) { v, _ ->
+                            liveDetent.floatValue = v
+                            syncPageShrink()
+                        }
+                        completed = true
+                    } finally {
+                        if (completed) {
+                            liveDetent.floatValue = target
+                            syncPageShrink()
+                        }
+                        if (nestedSettleJob[0] === job) {
+                            nestedSettleJob[0] = null
+                            nestedSettling = false
                         }
                     }
-                )
+                }
+                nestedSettleJob[0] = job
+                detentAnimJob[0] = job
             }
-            .graphicsLayer {
-                translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height + liveDragOffset.floatValue
+            settleNestedHolder[0] = ::settle
+            fun move(dy: Float, expanding: Boolean): Float {
+                if (nestedSettling) {
+                    // 只有手指还按着（用户中途接住继续拖）才打断自动落位；松手后的残余 fling 一律忽略。
+                    if (!pointerPressed) return 0f
+                    cancelNestedSettling()
+                }
+                if (!nestedMoving) {
+                    nestedMoving = true
+                    // 拖动触发瞬间给一次短震，不再等松手才震。
+                    sheetHaptics.tick()
+                    nestedRaw = liveDetent.floatValue
+                    dragStartDetent = liveDetent.floatValue
+                    nestedExpandArmed = expanding
+                }
+                if (!tallSheet) {
+                    // 内容高度/固定高度抽屉：已经完整展示内容，只允许向下拖关闭。
+                    if (dy <= 0f) return 0f
+                    liveDragOffset.floatValue = (liveDragOffset.floatValue + dy).coerceAtLeast(0f)
+                    return dy
+                }
+                if (liveDetent.floatValue <= 0.001f && dy > 0f) {
+                    // 两档抽屉停在半屏时继续下滑：不再收档位，改为累积关闭位移。
+                    liveDragOffset.floatValue = (liveDragOffset.floatValue + dy).coerceAtLeast(0f)
+                    return dy
+                }
+                nestedRaw = (nestedRaw - dy / detentRange).coerceIn(0f, 1f)
+                detentAnimJob[0]?.cancel()
+                liveDetent.floatValue = nestedRaw
+                syncPageShrink()
+                return dy
             }
-    ) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.Relocate) return Offset.Zero
+                    if (nestedSettling) {
+                        // 自动落位到最高档期间，残余 fling 的向上滚动直接放给列表；只有新手势按下才接回拖拽。
+                        if (!pointerPressed) return Offset.Zero
+                        cancelNestedSettling()
+                    }
+                    if (!tallSheet) return Offset.Zero
+                    val dy = available.y
+                    // 往上滑（dy < 0）：面板还没到最高档，先把自己拉到最高档；到顶后放手给列表滚。
+                    if (dy < 0f) {
+                        val topDetent = if (nestedMoving) nestedRaw else liveDetent.floatValue
+                        if (topDetent < 0.999f) {
+                            return Offset(0f, move(dy, expanding = true))
+                        }
+                        nestedMoving = false
+                        nestedExpandArmed = false
+                    }
+                    return Offset.Zero
+                }
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.Relocate) return Offset.Zero
+                    if (nestedSettling) {
+                        if (!pointerPressed) return Offset.Zero
+                        cancelNestedSettling()
+                    }
+                    // 列表滚到顶后还继续往下拖（available.y > 0）：开始收面板或整体跟手下移。
+                    if (available.y > 0f) {
+                        val moved = move(available.y, expanding = false)
+                        if (moved > 0f) return Offset(0f, moved)
+                    }
+                    return Offset.Zero
+                }
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    settle(available.y)
+                    return Velocity.Zero
+                }
+            }
+        }
+        // 两档（Detent/Full）、固定高度（Fixed）抽屉始终显示下拉把手；内容高度（Content）抽屉高过半屏才显示。
+        val showHandle = mode != SheetHeightMode.Content || handleAboveHalf
+        // 外层包裹块拿来做整块上滑 / 下滑：按显示高度平移，整个面板（含内边距与系统栏留白）
+        // 一起移出屏幕底边，不会留下半截露在底边。
         Box(
             Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                // 玻璃四周内收边距（半屏 8dp/6dp → 全屏 0）保持原来的随进度连续变化：
-                // 在布局阶段读 liveDetent 并给内容让出边距（等价于原 padding，只是不经过组合阶段）。
-                .layout { measurable, constraints ->
-                    val progress = insetDetent.floatValue.coerceIn(0f, 1f)
-                    val hInset = (8.dp.toPx() * (1f - progress)).roundToInt().coerceAtLeast(0)
-                    val vInset = (6.dp.toPx() * (1f - progress)).roundToInt().coerceAtLeast(0)
-                    val childWidth = (constraints.maxWidth - 2 * hInset).coerceAtLeast(0)
-                    val childMaxHeight = if (constraints.hasBoundedHeight) {
-                        (constraints.maxHeight - 2 * vInset).coerceAtLeast(0)
-                    } else {
-                        androidx.compose.ui.unit.Constraints.Infinity
-                    }
-                    val placeable = measurable.measure(
-                        Constraints(
-                            minWidth = childWidth,
-                            maxWidth = childWidth,
-                            minHeight = 0,
-                            maxHeight = childMaxHeight
-                        )
-                    )
-                    // 高抽屉：外层已给定满高约束（半屏时外层裁切显示），这里按外层高度回报；
-                    // 矮抽屉：内容自适应高度，只把上下边距加回来。
-                    val totalHeight = if (tallSheet && constraints.hasBoundedHeight) {
-                        constraints.maxHeight
-                    } else {
-                        placeable.height + 2 * vInset
-                    }
-                    val totalWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width + 2 * hInset
-                    layout(totalWidth, totalHeight) {
-                        placeable.placeRelative(hInset, vInset)
-                    }
-                }
-                .semantics { dialog() }
                 .then(
-                    if (tallSheet) Modifier.fillMaxHeight() else Modifier
-                )
-                .then(
-                    when {
-                        // 全屏档落定：纯色不透明表面 + 原阴影，不再跑实时 backdrop（观感与原来 0.92 盖色几乎一致）。
-                        fullOpaque -> Modifier
-                            .shadow(
-                                elevation = 24.dp,
-                                shape = shape,
-                                clip = false,
-                                ambientColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f),
-                                spotColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)
-                            )
-                            .background(sheetSurfaceColor, shape)
-                        useGlass && backdrop != null && !moving -> {
-                            Modifier.drawBackdrop(
-                                backdrop = backdrop,
-                                shape = { shape },
-                                effects = {
-                                    vibrancy()
-                                    blur(4.dp.toPx())
-                                    lens(
-                                        refractionHeight = 24.dp.toPx(),
-                                        refractionAmount = 48.dp.toPx(),
-                                        depthEffect = true
-                                    )
-                                },
-                                highlight = { if (dark) null else Highlight.Default },
-                                shadow = { Shadow(radius = 24.dp, offset = DpOffset(0.dp, 6.dp), color = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)) },
-                                innerShadow = { InnerShadow(radius = 10.dp, offset = DpOffset(0.dp, 1.dp), color = Color.White.copy(alpha = if (dark) 0.06f else 0.5f)) },
-                                exportedBackdrop = sheetBackdrop,
-                                onDrawSurface = { drawRect(if (dark) FitDarkPalette.DialogTint.copy(alpha = FitDarkPalette.DialogTintAlpha) else Color.White.copy(alpha = 0.5f)) }
-                            )
-                        }
-                        // 键盘展开 / 抽屉拖动落位期间不做实时采样，改用静态磨砂玻璃（渐变底 + 亮边 + 阴影）保留玻璃观感。
-                        imeDegraded || moving -> Modifier.fitStaticGlassSurface(
-                            shape = shape,
-                            dark = dark,
-                            shadowRadius = 24.dp,
-                            shadowOffsetY = 6.dp,
-                            shadowAlpha = if (dark) 0.40f else 0.16f
-                        )
-                        else -> Modifier.background(MaterialTheme.colorScheme.surface, shape)
-                    }
-                )
-                // 半屏 → 全屏：玻璃表面平滑淡入不透明底色（#70），只叠加底色，不改玻璃配方本身。
-                // 透明度在绘制阶段读取 liveDetent，拖动每帧只重绘不重组。
-                .drawBehind {
-                    val fillAlpha = 0.92f * liveDetent.floatValue.coerceIn(0f, 1f)
-                    if (fillAlpha > 0.001f) {
-                        drawRoundRect(
-                            color = sheetSurfaceColor.copy(alpha = fillAlpha),
-                            cornerRadius = CornerRadius(44.dp.toPx())
-                        )
-                    }
-                }
-                .then(
-                    when {
-                        dark -> Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f)
-                        else -> Modifier
-                    }
-                )
-        ) {
-            CompositionLocalProvider(
-                LocalGlassBackdrop provides (if (useGlass && !fullOpaque && !moving) sheetBackdrop else null),
-                LocalSurfaceBackdrop provides (if (useGlass && !fullOpaque && !moving) sheetBackdrop else null),
-                LocalGlassOnGlass provides (useGlass && !fullOpaque && !moving),
-                LocalStaticGlassStyle provides (imeDegraded || fullOpaque || moving),
-                LocalFitGlassInsideDialog provides true
-            ) {
-                Column(Modifier.fillMaxWidth().then(if (tallSheet) Modifier.fillMaxHeight() else Modifier)) {
                     if (tallSheet) {
-                        Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
-                            Box(
-                                Modifier
-                                    .width(38.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))
-                                    .testTag("sheet-drag-handle")
-                            )
-                        }
+                        // 高度只在布局阶段读 liveDetent：拖动时只重排外层（子内容约束固定为满高，不重测、不重组）。
+                        Modifier.layout { measurable, constraints ->
+                            val full = fullHeightPx.roundToInt().coerceAtMost(constraints.maxHeight).coerceAtLeast(1)
+                            val shown = (halfHeightCapPx + (fullHeightPx - halfHeightCapPx) * liveDetent.floatValue.coerceIn(0f, 1f))
+                                .roundToInt().coerceIn(1, full)
+                            val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, full))
+                            layout(constraints.maxWidth, shown) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }.clipToBounds()
+                    } else {
+                        Modifier
                     }
-                    content()
+                )
+                .onSizeChanged {
+                    sheetHeightRef[0] = it.height.toFloat()
+                    if (mode == SheetHeightMode.Content) {
+                        val above = it.height.toFloat() > halfHeightPx
+                        if (above != handleAboveHalf) handleAboveHalf = above
+                    } else if (mode == SheetHeightMode.Detent && !tallSheet) {
+                        // 首帧量到内容自然高度后翻到两档模式；翻过去后不再覆盖（此时量到的是半屏裁切高度）。
+                        if (it.height.toFloat() != naturalHeightPx) naturalHeightPx = it.height.toFloat()
+                    }
+                }
+                .then(
+                    // 所有档位都接嵌套滚动：内容列表滚到边界后继续下滑，可以按住抽屉内部整体下移/收回，
+                    // 不再只有把手区域能拖（内容自带 verticalScroll 时会抢走外层 pointerInput 的拖拽）。
+                    Modifier
+                        .nestedScroll(sheetNested)
+                        .pointerInput(tallSheet, sheetNested) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                pointerPressed = true
+                                var pressed = true
+                                while (pressed) {
+                                    pressed = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                        .changes.any { it.pressed }
+                                }
+                                pointerPressed = false
+                                settleNestedHolder[0]?.invoke(null)
+                            }
+                        }
+                )
+                .then(
+                    // 所有档位都保留向下拖动关闭（固定高度档只跟手向下、不改变高度，向上拖会被吞掉）。
+                    Modifier.pointerInput(state, tallSheet, screenHeightPx, naturalHeightPx) {
+                            detectVerticalDragGestures(
+                                onDragStart = { offset ->
+                                    nestedMoving = false
+                                    dragExpandArmed = false
+                                    sheetHaptics.tick()
+                                    detentAnimJob[0]?.cancel()
+                                    dragAnimJob[0]?.cancel()
+                                    dragStartDetent = liveDetent.floatValue
+                                    dragRaw = liveDetent.floatValue
+                                    dragVelocity.resetTracking()
+                                    dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), offset)
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragVelocity.addPosition(android.os.SystemClock.uptimeMillis(), change.position)
+                                    if (tallSheet) {
+                                        if (dragAmount < 0f) dragExpandArmed = true
+                                        if (dragRaw <= 0.001f && dragAmount > 0f) {
+                                            // 半屏继续往下拖 → 累积关闭位移
+                                            liveDragOffset.floatValue = (liveDragOffset.floatValue + dragAmount).coerceAtLeast(0f)
+                                        } else if (dragRaw >= 0.999f && dragAmount < 0f) {
+                                            // 已到最高档继续上拖 → 吸收，不再放大
+                                        } else {
+                                            dragRaw = (dragRaw - dragAmount / detentRange).coerceIn(0f, 1f)
+                                            liveDetent.floatValue = dragRaw
+                                            syncPageShrink()
+                                        }
+                                    } else {
+                                        // 内容高度抽屉：已经完整展示内容，只允许向下拖关闭。
+                                        liveDragOffset.floatValue = (liveDragOffset.floatValue + dragAmount).coerceAtLeast(0f)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val vy = dragVelocity.calculateVelocity().y
+                                    val offsetNow = liveDragOffset.floatValue
+                                    if (tallSheet) {
+                                        val threshold = halfHeightCapPx * 0.24f
+                                        if (offsetNow > 0f) {
+                                            // 半屏向下拖：超过阈值 / 快速下滑关闭，否则弹回半屏。
+                                            if (offsetNow > threshold || offsetNow > 160.dp.toPx() || vy > 1100f) {
+                                                // 立即关闭（保持原来“直接 dismiss 不做回弹”的手感）
+                                                dismissImmediately()
+                                            } else {
+                                                settleDragOffset(0f, false)
+                                            }
+                                        } else if (dragRaw > 0.0001f || dragExpandArmed) {
+                                            // 一旦向上拖动触发过短震，不管距离够不够都自动展开到最高档；向下拖才按阈值收回。
+                                            val target = when {
+                                                dragExpandArmed -> 1f
+                                                vy < -500f -> 1f
+                                                vy > 650f -> 0f
+                                                dragRaw > 0.45f -> 1f
+                                                else -> 0f
+                                            }
+                                            settleDetent(target)
+                                        }
+                                    } else {
+                                        val threshold = sheetHeightRef[0] * 0.22f
+                                        if (offsetNow > 0f) {
+                                            if (offsetNow > threshold || offsetNow > 160.dp.toPx() || vy > 1100f) {
+                                                dismissImmediately()
+                                            } else {
+                                                settleDragOffset(0f, false)
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    settleDragOffset(0f, false)
+                                    if (tallSheet) {
+                                        val target = if (dragExpandArmed || dragRaw > 0.45f) 1f else 0f
+                                        settleDetent(target)
+                                    }
+                                }
+                            )
+                    }
+                )
+                .graphicsLayer {
+                    translationY = (1f - progress.value.coerceIn(0f, 1f)) * size.height + liveDragOffset.floatValue
+                }
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (tallSheet) Modifier.fillMaxHeight()
+                        // 内容高度抽屉：上限最高档；高度变化（如选部位新增子项）平滑过渡。
+                        else Modifier.heightIn(max = maxSheetDp)
+                    )
+                    .semantics { dialog() }
+                    // 全程不透明表面：与原来拉满后的观感一致，任何高度/拖动过程都不再透出底页。
+                    .shadow(
+                        elevation = 24.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.16f)
+                    )
+                    .background(sheetSurfaceColor, shape)
+                    // 放在背景/阴影内侧：动画的是内容高度，背景和阴影随动画后的高度一起绘制，不被裁掉。
+                    .then(if (mode == SheetHeightMode.Content) Modifier.animateContentSize() else Modifier)
+                    .then(
+                        if (dark) Modifier.fitGlassEdgeHighlight(shape, alpha = 0.30f) else Modifier
+                    )
+            ) {
+                CompositionLocalProvider(
+                    LocalGlassBackdrop provides null,
+                    LocalSurfaceBackdrop provides null,
+                    LocalGlassOnGlass provides false,
+                    LocalStaticGlassStyle provides true,
+                    LocalFitGlassInsideDialog provides true
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .then(if (tallSheet) Modifier.fillMaxHeight() else Modifier)
+                    ) {
+                        if (showHandle) {
+                            Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier
+                                        .width(38.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))
+                                        .testTag("sheet-drag-handle")
+                                )
+                            }
+                        }
+                        content()
+                    }
                 }
             }
-        }
         }
     }
 }

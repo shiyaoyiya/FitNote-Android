@@ -31,6 +31,7 @@ object ContainerRoutes {
         "reminders" to "reminders",
         "guide" to "guide",
         "dialog-motion-lab" to "dialog-motion-lab",
+        "sheet-motion-lab" to "sheet-motion-lab",
             TEMPLATE_SHARING_PATTERN to "template-sharing",
         PLAN_SHARING_PATTERN to "plan-sharing",
     )

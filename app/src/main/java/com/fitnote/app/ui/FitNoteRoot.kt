@@ -1898,11 +1898,6 @@ fun FitNoteRoot(
             containerReturning && returnSceneFrame?.dialogScene == ContainerDialogScene.None
         val mePanelSceneActive = snapshotSceneDrawn && underlayFrame?.dialogScene == ContainerDialogScene.MePanel
         // 底部抽屉全屏时底页会缩小下沉，露出来的底层固定为纯黑，深浅色模式一致。
-        Box(
-            Modifier.fillMaxSize().drawBehind {
-                if (sheetHost.pageShrink > 0.001f) drawRect(Color.Black)
-            }
-        )
         if (containerUnderlay) {
             // 来源页整页冻结位图：画在页面层（会被录进 backdrop 的那层）之外，
             // 本帧先于页面层绘制，子页内容透明处、预测性返回缩卡、返回到来源的飞行途中看到的都是来源页。
@@ -1913,6 +1908,13 @@ fun FitNoteRoot(
                 Box(Modifier.fillMaxSize().drawBehind { drawImage(frame.image) })
             }
         }
+        // 黑色底层必须画在来源页快照之后、缩放底页之前：容器子页（如模板详情）打开抽屉时，
+        // 快照铺底会盖住更早画的黑色层，导致缩小的底页外面露出白色。
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                if (sheetHost.pageShrink > 0.001f) drawRect(Color.Black)
+            }
+        )
         Box(Modifier.fillMaxSize().graphicsLayer {
             val shrink = sheetHost.pageShrink.coerceIn(0f, 1f)
             if (shrink > 0.001f) {
@@ -2359,6 +2361,16 @@ fun FitNoteRoot(
                                 onPopBack = immediateContainerPop
                             ) { back ->
                                 DialogMotionLabScreen(dark = dark, onBack = back)
+                            }
+                        }
+                    }
+                    composable("sheet-motion-lab") {
+                        ImmersivePage(dark, containerTransform = true) {
+                            com.fitnote.app.ui.components.ContainerTransformRoute(
+                                sourceKey = "sheet-motion-lab",
+                                onPopBack = immediateContainerPop
+                            ) { back ->
+                                SheetMotionLabScreen(dark = dark, onBack = back)
                             }
                         }
                     }
