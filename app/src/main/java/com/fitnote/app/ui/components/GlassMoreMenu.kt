@@ -65,6 +65,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -174,11 +179,42 @@ fun GlassMoreMenuButton(
     style: GlassMoreMenuStyle = GlassMoreMenuStyles.Default,
 ) {
     val colors = MaterialTheme.colorScheme
-    val dark = colors.surface.luminance() < 0.5f
-    val buttonColor = if (dark) colors.surfaceContainerHighest else Color.White
-    val panelColor = buttonColor
-    // 按钮与展开面板统一用 FitNote 液态玻璃边框：上下高光（向左右渐隐），浅色再带左右外侧柔影；
-    // 面板边框按融球液滴轮廓逐帧重画（见 drawFitGlassEdgeHighlightPath），不再是 1dp 纯色描边。
+    val dark = colors.background.luminance() < 0.5f
+    // 展开后的面板仍是纯色实底（浅色白 / 深色 surfaceContainerHighest）；圆形按钮则与页面其他按钮
+    // （LiquidGlassIconButton / GlassBackButton / LiquidGlassButton）同款：真实液态玻璃采样 backdrop，
+    // vibrancy + 模糊 2dp + 折射 12·24dp，深色垫 #343438·62% 半透明底，再沿圆内壁加 0.26 高光，不再用纯色实底。
+    val panelColor = if (dark) colors.surfaceContainerHighest else Color.White
+    val backdrop = LocalSurfaceBackdrop.current ?: LocalGlassBackdrop.current
+    val visual = LocalVisualEffects.current
+    val useGlass = backdrop != null && !visual.useOpaqueFallback
+    val buttonGlassModifier: Modifier = if (useGlass && backdrop != null) {
+        val bd = backdrop
+        Modifier.drawBackdrop(
+            backdrop = bd,
+            shape = { CircleShape },
+            effects = {
+                vibrancy()
+                blur(2.dp.toPx())
+                lens(12.dp.toPx(), 24.dp.toPx())
+            },
+            highlight = { if (dark) null else Highlight.Default },
+            onDrawSurface = {
+                if (dark) {
+                    drawRect(FitDarkPalette.ButtonSurface.copy(alpha = FitDarkPalette.ButtonSurfaceAlpha))
+                }
+            }
+        )
+    } else if (LocalStaticGlassStyle.current && !visual.useOpaqueFallback) {
+        Modifier.fitStaticGlassSurface(
+            shape = CircleShape,
+            dark = dark,
+            shadowRadius = 4.dp,
+            shadowOffsetY = 1.dp,
+            shadowAlpha = if (dark) 0.28f else 0.10f
+        )
+    } else {
+        Modifier.background(if (dark) FitDarkPalette.Tonal else colors.surface, CircleShape)
+    }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -236,18 +272,12 @@ fun GlassMoreMenuButton(
                     scaleY = pressScale
                     alpha = if (active) 0f else 1f
                 }
-                // 注意不要在这之前 clip(CircleShape)：统一边框的浅色外侧柔影要画在形状外面，先裁就会被裁掉。
-                .background(buttonColor, CircleShape)
+                // 注意不要在这之前 clip(CircleShape)：浅色走 Highlight.Default（描边高光），要先画玻璃底。
+                .then(buttonGlassModifier)
                 .then(
-                    Modifier.fitGlassEdgeHighlight(
-                        shape = CircleShape,
-                        alpha = 0.30f,
-                        circular = true,
-                        // 纯色按钮没有玻璃底色过渡：高光必须紧贴按键最外缘，inset=1dp 会在高光外露一圈按键底色（两层感）。
-                        inset = 0.dp,
-                        light = !dark,
-                        lightShadowAlpha = if (dark) 0f else 0.15f
-                    )
+                    // 深色圆形按钮与 LiquidGlassIconButton 一致：沿圆内壁两段弧的极浅高光（alpha 0.26，内缩 1dp）。
+                    if (dark) Modifier.fitGlassEdgeHighlight(CircleShape, alpha = 0.26f, circular = true)
+                    else Modifier
                 )
                 .clickable(
                     interactionSource = interaction,
@@ -486,7 +516,9 @@ private fun glassMoreMenuLiquidPath(frame: GlassMoreMenuMorphFrame): Path {
     }
 
     val maxR = max(max(hw, hh), sqrt((cx - dx) * (cx - dx) + (cy - dy) * (cy - dy)) + dr) + k + 8f
-    val steps = 96
+    // 极坐标从面板中心向外打射线，圆角弧在中心看过去张角极小：必须高密度采样（720 段 ≈ 0.5°/段），
+    // 96 段时 20dp 圆角上只有两三个采样点，折线连起来就像切角多边形。
+    val steps = 720
     val path = Path()
     for (i in 0 until steps) {
         val a = (PI.toFloat() * 2f) * i / steps

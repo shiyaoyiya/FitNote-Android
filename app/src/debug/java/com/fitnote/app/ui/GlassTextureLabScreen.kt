@@ -64,9 +64,7 @@ import com.fitnote.app.ui.components.GlassMoreMenuButton
 import com.fitnote.app.ui.components.GlassMoreMenuItem
 import com.fitnote.app.ui.components.GlassV4Dialog
 import com.fitnote.app.ui.components.GlassV4DialogStyles
-import com.fitnote.app.ui.components.LiquidBottomBar
 import com.fitnote.app.ui.components.LiquidGlassButton
-import com.fitnote.app.ui.components.LiquidTab
 import com.fitnote.app.ui.components.rememberGlassMoreMenuState
 import com.fitnote.app.ui.components.rememberSpringVerticalOverscrollEffect
 import com.fitnote.app.ui.theme.LocalThemeModeSwitcher
@@ -80,8 +78,7 @@ import ui.feice.mochi.effect.glass.mochiBackdropSource
  * 玻璃质感测试（仅调试包含真实实现）：
  * 一、弹窗：现用 V4 弹窗 vs 新弹窗玻璃（更通透 + 折射高光阴影，加回同款黑色遮罩；两者同样例正文 + 同一屏幕中心）；
  * 二、下拉菜单：真实 mochi-compose MochiDropdown（玻璃菜单）vs 新下拉菜单（按 mochi DropdownMorph 复刻的水滴托盘/融球/交叉淡化）vs 我们现版 GlassMenuDropdown，
- *     另附分化计划的「更多菜单」（GlassMoreMenuButton，纯色实底贴边统一边框）；
- * 三、底栏：只保留我们的 LiquidBottomBar 现版。
+ *     另附分化计划的「更多菜单」（GlassMoreMenuButton：液态玻璃圆按钮 + 纯色面板贴边统一边框）。
  * 慢放倍率同时驱动两个弹窗、新下拉菜单、真实 MochiDropdown（同步窗口 MotionDurationScale）与更多菜单。
  * 所有对照实现都只在本调试页内，不改业务组件（GlassMoreMenu 的统一边框除外）。
  */
@@ -145,18 +142,6 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
         )
     }
     var moreMenuClickCount by remember { mutableIntStateOf(0) }
-
-    val labTabs = remember {
-        listOf(
-            LiquidTab("calendar", "日历", R.drawable.ic_tab_calendar),
-            LiquidTab("templates", "模板", R.drawable.ic_tab_template),
-            LiquidTab("actions", "动作", R.drawable.ic_tab_action),
-            LiquidTab("stats", "统计", R.drawable.ic_tab_stats),
-            LiquidTab("profile", "备份", R.drawable.ic_tab_backup)
-        )
-    }
-    var ourTabIndex by rememberSaveable { mutableIntStateOf(1) }
-    val ourBarBackdrop = rememberLayerBackdrop()
 
     CompositionLocalProvider(LocalLabIosDialog provides iosDialogHost) {
         Box(Modifier.fillMaxSize()) {
@@ -334,7 +319,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "手写复刻 mochi 包裹形变：按钮缩成水滴沉进玻璃托盘，托盘拉长放大成 250dp / 圆角 32 菜单盖住按钮原位；收起时水滴往外弹一下再长回按钮。",
+                                "手写复刻 mochi 包裹形变：触发胶囊换成与现版同款的半透明液态玻璃（模糊 4dp + 折射），按下缩成水滴沉进玻璃托盘，托盘拉长放大成 250dp / 圆角 32 菜单盖住按钮原位；收起时水滴往外弹一下再长回按钮。",
                                 color = Color.White.copy(alpha = 0.92f),
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp
@@ -366,10 +351,10 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                         }
                     }
                 }
-                // 分化计划右上角「更多菜单」（GlassMoreMenuButton：统一边框 上下高光 + 左右阴影）
+                // 分化计划右上角「更多菜单」（GlassMoreMenuButton：液态玻璃圆按钮 + 面板贴边统一边框）
                 LabBarCompareCard(
-                    title = "更多菜单（分化计划右上角 · 贴边统一边框）",
-                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮与展开后的面板都是纯色实底，统一边框改为贴边画（上下高光、向左右渐隐，浅色带左右外侧柔影），不再向内缩 1dp 露出按键底色；面板边框跟着融球液滴轮廓逐帧重画。点按按钮看水滴缩成托盘、融球颈拉长成菜单、收起回弹。"
+                    title = "更多菜单（分化计划右上角 · 液态玻璃按钮）",
+                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮改为与页面其他按钮同款的液态玻璃（深色 #343438·62% 半透明底 + 模糊 2dp / 折射 12·24dp + 内收高光，不再是纯色实底）；展开后的面板仍为纯色实底，统一边框贴边画（上下高光、向左右渐隐）；轮廓按平滑融球液滴逐帧重画，高密度采样让圆角顺滑、不再呈多边形。"
                 ) {
                     Box(
                         Modifier
@@ -380,7 +365,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                         LabGlassWall(Modifier.matchParentSize())
                         Text(
                             if (moreMenuClickCount == 0) {
-                                "点右上角 ⋯ 看水滴托盘展开 / 收起\n（按钮 48dp，统一边框：上下高光、左右阴影）"
+                                "点右上角 ⋯ 看水滴托盘展开 / 收起\n（按钮 48dp，液态玻璃 + 贴边统一边框）"
                             } else {
                                 "已选第 ${moreMenuClickCount} 次操作 · 继续点 ⋯ 回放动效"
                             },
@@ -401,37 +386,6 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                                 .align(Alignment.CenterEnd)
                                 .padding(end = 12.dp)
                                 .testTag("glass-texture-lab-more-menu")
-                        )
-                    }
-                }
-
-                // ---------- 三、底栏 ----------
-                LabSectionTitle(
-                    title = "三、底栏",
-                    desc = "保持我们现版 LiquidBottomBar（点按切换）；不再做 mochi 底栏复刻对照。"
-                )
-                LabBarCompareCard(
-                    title = "我们的底栏（LiquidBottomBar）",
-                    desc = "72dp 高 · #FAFAFA 40% 容器 · 药丸折射出主色图标/12sp 标签 · 药丸 78/56 放大 · 拖动跟手高光（业务原版，不改）"
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(156.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                    ) {
-                        LabGlassWall(Modifier.matchParentSize().layerBackdrop(ourBarBackdrop))
-                        LiquidBottomBar(
-                            backdrop = ourBarBackdrop,
-                            tabs = labTabs,
-                            selectedIndex = ourTabIndex,
-                            onSelect = { ourTabIndex = it },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 16.dp)
-                                .height(72.dp)
-                                .testTag("glass-texture-lab-current-bar")
                         )
                     }
                 }

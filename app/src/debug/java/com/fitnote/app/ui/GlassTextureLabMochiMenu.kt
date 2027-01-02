@@ -62,7 +62,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fitnote.app.ui.components.FitDarkPalette
 import com.fitnote.app.ui.components.GlassDialogDebugMotion
+import com.fitnote.app.ui.components.fitLiquidGlassSurface
 import com.fitnote.app.ui.components.rememberFitHaptics
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
@@ -243,7 +245,8 @@ class LabMochiMenuHostState {
 }
 
 /**
- * 「新下拉菜单」的触发胶囊（浅灰实底胶囊 + 文案 + 箭头，按下即开、按住滑选松手选中）。
+ * 「新下拉菜单」的触发胶囊（与现版 GlassMenuDropdown 同款的半透明液态玻璃胶囊 + 文案 + 箭头，
+ * 模糊 4dp + 折射 12/20dp + 内收高光，按下即开、按住滑选松手选中）。
  * 菜单展开期间按钮本身隐藏，由 [LabMochiMenuOverlayHost] 的托盘/水滴接管形变。
  */
 @Composable
@@ -288,10 +291,20 @@ fun LabMochiDropdown(
                     // 托盘接管期间真按钮隐藏（浮层里画的是同一个位置的克隆）
                     alpha = if (host.entry != null) 0f else 1f
                 }
-                .background(
-                    if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB),
-                    RoundedCornerShape(percent = 50)
+                .fitLiquidGlassSurface(
+                    shape = RoundedCornerShape(percent = 50),
+                    blurRadius = 4.dp,
+                    refractionHeight = 12.dp,
+                    refractionAmount = 20.dp,
+                    depthEffect = true,
+                    // 与现版 GlassMenuDropdown 同口径的半透明玻璃底（深色 #343438·62%，浅色白 18%）。
+                    surfaceColor = if (dark) FitDarkPalette.ButtonSurface.copy(alpha = FitDarkPalette.ButtonSurfaceAlpha)
+                    else Color.White.copy(alpha = 0.18f),
+                    innerLight = 0.20f,
+                    shadowRadius = 8.dp,
+                    shadowOffsetY = 2.dp
                 )
+                .clip(RoundedCornerShape(percent = 50))
                 .pointerInput(host, items, label) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -317,8 +330,11 @@ fun LabMochiDropdown(
                                     change.consume()
                                     break
                                 } else {
+                                    // 与 mochi MenuEngine 的 snapshotFlow { hover } 一致：只有悬停项真正换了一项才震一下，
+                                    // 不能每次 pointer move 都 tick（否则按住拖动时手指微动就高频连震）。
+                                    val previousHover = host.hoverIndex
                                     val hovered = host.updateFinger(anchorWindow.topLeft + change.position)
-                                    if (hovered >= 0) latestHaptics.tick()
+                                    if (hovered >= 0 && hovered != previousHover) latestHaptics.tick()
                                     change.consume()
                                 }
                             }
@@ -889,7 +905,9 @@ private fun labLiquidPath(platter: Rect, radiusPx: Float, droplet: Rect, blendPx
         val hh2 = ((k - abs(a - b)) / k).coerceIn(0f, 1f)
         return min(a, b) - hh2 * hh2 * k * 0.25f
     }
-    val steps = 128
+    // 极坐标采样从托盘中心出发，圆角弧在中心看过去张角很小：必须高密度采样（720 段 ≈ 0.5°/段），
+    // 否则 32dp 圆角上只剩几段折线，肉眼会看出多边形棱角。
+    val steps = 720
     val maxRadius = max(
         sqrt(hw * hw + hh * hh),
         (dropC - c).getDistance() + sqrt(dropHW * dropHW + dropHH * dropHH)
