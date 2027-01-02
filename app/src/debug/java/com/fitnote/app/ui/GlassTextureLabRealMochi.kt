@@ -1,8 +1,7 @@
 package com.fitnote.app.ui
 
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,9 +22,6 @@ import ui.feice.mochi.basic.MochiDropdown
 import ui.feice.mochi.basic.MochiDropdownDefaults
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiItemLayout
-import ui.feice.mochi.basic.MochiTabBar
-import ui.feice.mochi.basic.MochiTabBarDefaults
-import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
@@ -116,47 +112,5 @@ fun LabRealMochiDropdown(
                 }
             )
         }
-    }
-}
-
-/** 真实 mochi MochiTabBar（玻璃材质 bar = MochiGlassDefaults.Regular），宽度/高度/选中块动效全照原版。 */
-@Composable
-fun LabRealMochiTabBar(
-    dark: Boolean,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    backdrop: MochiBackdrop,
-    modifier: Modifier = Modifier
-) {
-    val tabs = remember {
-        persistentListOf(
-            MochiTabItem(label = "日历", icon = { tint ->
-                Icon(painterResource(R.drawable.ic_tab_calendar), null, Modifier.size(24.dp), tint = tint)
-            }),
-            MochiTabItem(label = "模板", icon = { tint ->
-                Icon(painterResource(R.drawable.ic_tab_template), null, Modifier.size(24.dp), tint = tint)
-            }),
-            MochiTabItem(label = "动作", icon = { tint ->
-                Icon(painterResource(R.drawable.ic_tab_action), null, Modifier.size(24.dp), tint = tint)
-            }),
-            MochiTabItem(label = "统计", icon = { tint ->
-                Icon(painterResource(R.drawable.ic_tab_stats), null, Modifier.size(24.dp), tint = tint)
-            }),
-            MochiTabItem(label = "备份", icon = { tint ->
-                Icon(painterResource(R.drawable.ic_tab_backup), null, Modifier.size(24.dp), tint = tint)
-            }),
-        )
-    }
-    LabMochiTheme(dark = dark) {
-        MochiTabBar(
-            selectedIndex = selectedIndex,
-            onSelect = onSelect,
-            items = tabs,
-            modifier = modifier,
-            behavior = MochiTabBarDefaults.behavior(),
-            windowInsets = WindowInsets(0.dp),
-            material = MochiTheme.materials.bar,
-            backdrop = backdrop
-        )
     }
 }

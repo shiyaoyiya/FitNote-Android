@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,7 +32,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -47,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collect
+import kotlin.coroutines.coroutineContext
 import com.fitnote.app.R
 import com.fitnote.app.ui.components.FitSegmentedControl
 import com.fitnote.app.ui.components.GlassBackButton
@@ -71,11 +78,12 @@ import ui.feice.mochi.effect.glass.mochiBackdropSource
 
 /**
  * 玻璃质感测试（仅调试包含真实实现）：
- * 一、弹窗：现用 V4 弹窗 vs 新弹窗玻璃（更通透 + 折射高光阴影，加回同款黑色遮罩）；
- * 二、下拉菜单：真实 mochi-compose MochiDropdown（玻璃菜单）vs 新下拉菜单（按 mochi LiquidMenu 包裹形变复刻）vs 我们现版 GlassMenuDropdown，
- *     另附分化计划的「更多菜单」（GlassMoreMenuButton，已补 1dp 描边）；
- * 三、底栏：真实 mochi-compose MochiTabBar（玻璃材质）vs 我们的 LiquidBottomBar 现版。
- * 所有对照实现都只在本调试页内，不改任何业务组件（GlassMoreMenu 的描边除外）。
+ * 一、弹窗：现用 V4 弹窗 vs 新弹窗玻璃（更通透 + 折射高光阴影，加回同款黑色遮罩；两者同样例正文 + 同一屏幕中心）；
+ * 二、下拉菜单：真实 mochi-compose MochiDropdown（玻璃菜单）vs 新下拉菜单（按 mochi DropdownMorph 复刻的水滴托盘/融球/交叉淡化）vs 我们现版 GlassMenuDropdown，
+ *     另附分化计划的「更多菜单」（GlassMoreMenuButton，纯色实底贴边统一边框）；
+ * 三、底栏：只保留我们的 LiquidBottomBar 现版。
+ * 慢放倍率同时驱动两个弹窗、新下拉菜单、真实 MochiDropdown（同步窗口 MotionDurationScale）与更多菜单。
+ * 所有对照实现都只在本调试页内，不改业务组件（GlassMoreMenu 的统一边框除外）。
  */
 @Composable
 fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
@@ -89,9 +97,24 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
         1 -> 0.5f
         else -> 1f
     }
-    SideEffect { GlassDialogDebugMotion.timeScale = 1f / playbackSpeed }
+    val debugTimeScale = 1f / playbackSpeed
+    SideEffect { GlassDialogDebugMotion.timeScale = debugTimeScale }
+    // 真实 mochi-compose 组件（MochiDropdown）的形变走 Compose Animatable + Recomposer 默认 MotionDurationScale，
+    // 不读 GlassDialogDebugMotion；这里把当前窗口 Recomposer 的 MotionDurationScale 同步成同一个倍率（离开页面恢复 1f），
+    // 让「Mochi 原版」下拉菜单与手写组件共用慢放倍率。业务弹窗/新下拉菜单用 withContext 覆盖自己的倍率，不受它叠加。
+    val windowMotionScaleRef = remember { arrayOfNulls<MotionDurationScale>(1) }
+    LaunchedEffect(Unit) {
+        val scale = coroutineContext[MotionDurationScale]
+        windowMotionScaleRef[0] = scale
+        snapshotFlow { GlassDialogDebugMotion.timeScale }.collect { factor ->
+            applyWindowMotionScale(scale, factor)
+        }
+    }
     DisposableEffect(Unit) {
-        onDispose { GlassDialogDebugMotion.timeScale = 1f }
+        onDispose {
+            applyWindowMotionScale(windowMotionScaleRef[0], 1f)
+            GlassDialogDebugMotion.timeScale = 1f
+        }
     }
     var themeTapOrigin by remember { mutableStateOf(Offset.Zero) }
 
@@ -132,9 +155,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
             LiquidTab("profile", "备份", R.drawable.ic_tab_backup)
         )
     }
-    var mochiTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var ourTabIndex by rememberSaveable { mutableIntStateOf(1) }
-    val ownMochiBarBackdrop = rememberLayerBackdrop()
     val ourBarBackdrop = rememberLayerBackdrop()
 
     CompositionLocalProvider(LocalLabIosDialog provides iosDialogHost) {
@@ -143,6 +164,8 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .layerBackdrop(labBackdrop)
                     .mochiBackdropSource(mochiMenuBackdrop)
                     .verticalScroll(rememberScrollState(), overscrollEffect = pageOverscrollEffect)
@@ -150,7 +173,14 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    GlassBackButton(onClick = onBack, modifier = Modifier.testTag("glass-texture-lab-back"))
+                    GlassBackButton(
+                        onClick = {
+                            // 离开页面前先把窗口级动画倍率恢复 1f，避免容器变换返回动画也慢放。
+                            applyWindowMotionScale(windowMotionScaleRef[0], 1f)
+                            onBack()
+                        },
+                        modifier = Modifier.testTag("glass-texture-lab-back")
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -159,7 +189,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "弹窗玻璃 · 下拉菜单 · 底栏（Mochi 参照对照）",
+                            "弹窗玻璃 · 下拉菜单（Mochi 参照对照）",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
@@ -248,7 +278,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                 // ---------- 二、下拉菜单 ----------
                 LabSectionTitle(
                     title = "二、下拉菜单：Mochi 原版 vs 新下拉菜单",
-                    desc = "左：真实 mochi-compose MochiDropdown（玻璃菜单 LiquidMenu：按下按钮整颗变形成菜单并盖住按钮，水滴托盘融球形变）\n中：新下拉菜单（照 mochi 水滴托盘 + 包裹覆盖按钮复刻的手写动画，可慢放）\n右：我们现版的 GlassMenuDropdown（178dp 宽 / 圆角 20 / 选中高亮 + 右侧 ✓）"
+                    desc = "左：真实 mochi-compose MochiDropdown（玻璃菜单 LiquidMenu：按下按钮整颗变形成菜单并盖住按钮，玻璃托盘 + 按钮色融球交叉淡入淡出）\n中：新下拉菜单（按 mochi DropdownMorph 逐式复刻的水滴托盘 + 实底融球交叉淡化，可慢放）\n右：我们现版的 GlassMenuDropdown（178dp 宽 / 圆角 20 / 选中高亮 + 右侧 ✓）\n慢放倍率现在同时作用于两个弹窗、两个下拉菜单与更多菜单。"
                 )
                 Box(
                     Modifier
@@ -338,8 +368,8 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
                 }
                 // 分化计划右上角「更多菜单」（GlassMoreMenuButton：统一边框 上下高光 + 左右阴影）
                 LabBarCompareCard(
-                    title = "更多菜单（分化计划右上角 · 统一边框）",
-                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮与展开后的面板都换成 FitNote 统一边框——上下贴边内收高光、向左右渐隐，浅色再带左右外侧柔影（和深色模式弹窗/按钮同一套画法），面板边框跟着融球液滴轮廓逐帧重画。点按按钮看水滴缩成托盘、融球颈拉长成菜单、收起回弹。"
+                    title = "更多菜单（分化计划右上角 · 贴边统一边框）",
+                    desc = "GlassMoreMenuButton 真实组件：圆形「⋯」按钮与展开后的面板都是纯色实底，统一边框改为贴边画（上下高光、向左右渐隐，浅色带左右外侧柔影），不再向内缩 1dp 露出按键底色；面板边框跟着融球液滴轮廓逐帧重画。点按按钮看水滴缩成托盘、融球颈拉长成菜单、收起回弹。"
                 ) {
                     Box(
                         Modifier
@@ -377,40 +407,12 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
 
                 // ---------- 三、底栏 ----------
                 LabSectionTitle(
-                    title = "三、底栏对比",
-                    desc = "上：用 FitNote 自己的代码完全复刻的 mochi 原版底栏（kyant 真玻璃 + 统一边框 + 药丸动效，不调用真实 MochiTabBar 组件）\n下：我们的 LiquidBottomBar 现版（点按切换）"
+                    title = "三、底栏",
+                    desc = "保持我们现版 LiquidBottomBar（点按切换）；不再做 mochi 底栏复刻对照。"
                 )
                 LabBarCompareCard(
-                    title = "Mochi 原版底栏（我们的代码复刻）",
-                    desc = "手写复刻 MochiGlassTabBar：64dp 高 · 内缩 4dp · 选中药丸 56dp（浅色黑 10% / 深色黑 30%）· 选中图标文字换主色且被药丸轮廓裁住 · 位置弹簧 0.40/0.85 微过冲 + 速度驱动果冻拉伸（横拉纵扁 ±20%）· 按住药丸外扩 13dp 变玻璃泡（lens 10/14 带色散、图标放大 1.22）+ 整条放大 1.0355 + 拖动牵引 5dp · 上下高光/左右阴影统一边框"
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(132.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                    ) {
-                        LabGlassWall(
-                            Modifier
-                                .matchParentSize()
-                                .layerBackdrop(ownMochiBarBackdrop)
-                        )
-                        LabOwnMochiTabBar(
-                            backdrop = ownMochiBarBackdrop,
-                            tabs = labTabs,
-                            selectedIndex = mochiTabIndex,
-                            onSelect = { mochiTabIndex = it },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, end = 8.dp, bottom = 14.dp)
-                                .testTag("glass-texture-lab-mochi-bar")
-                        )
-                    }
-                }
-                LabBarCompareCard(
                     title = "我们的底栏（LiquidBottomBar）",
-                    desc = "72dp 高 · #FAFAFA 40% 容器 · 药丸折射出主色图标/12sp 标签 · 药丸 78/56 放大 · 拖动跟手高光"
+                    desc = "72dp 高 · #FAFAFA 40% 容器 · 药丸折射出主色图标/12sp 标签 · 药丸 78/56 放大 · 拖动跟手高光（业务原版，不改）"
                 ) {
                     Box(
                         Modifier
@@ -458,7 +460,7 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
             style = GlassV4DialogStyles.Standard
         ) {
             LabDialogSampleContent(
-                iosStyle = false,
+                title = "原版玻璃弹窗",
                 onClose = { originalDialogOpen = false }
             )
         }
@@ -473,10 +475,18 @@ fun GlassTextureLabScreen(dark: Boolean, onBack: () -> Unit) {
             panelCornerRadius = GlassV4DialogStyles.Standard.panelCornerRadius
         ) {
             LabDialogSampleContent(
-                iosStyle = true,
+                title = "新弹窗玻璃",
                 onClose = { iosDialogOpen = false }
             )
         }
+    }
+}
+
+private fun applyWindowMotionScale(scale: MotionDurationScale?, factor: Float) {
+    if (scale == null) return
+    runCatching {
+        val setter = scale.javaClass.getMethod("setScaleFactor", java.lang.Float.TYPE)
+        setter.invoke(scale, factor)
     }
 }
 
@@ -556,21 +566,18 @@ private fun LabWallActionButton(
 }
 
 @Composable
-private fun LabDialogSampleContent(iosStyle: Boolean, onClose: () -> Unit) {
+private fun LabDialogSampleContent(title: String, onClose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = if (iosStyle) "新弹窗玻璃" else "原版玻璃弹窗",
+            text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = colors.onSurface
         )
+        // 两个弹窗用完全相同的正文（同样的长度/行数），保证面板高度一致，只对比玻璃观感与居中位置。
         Text(
-            text = if (iosStyle) {
-                "更通透的玻璃：白膜降到 34%（深色 52%），模糊 10dp + 透镜折射；靠顶部内收高光、边缘高光和 28dp 大阴影把玻璃托起来。已加回原版 V4 同款黑色遮罩（浅色 28% / 深色 45%），随弹窗开启进度渐入。"
-            } else {
-                "现用 V4 原版：白膜 55%（深色 80%），模糊 4dp，边缘高光 + 18dp 阴影，弹窗打开时底层压一层黑色遮罩（浅色 28% / 深色 45%）。"
-            },
+            text = "示例正文：这段文字用于对照两个弹窗的排版、面板高度与屏幕居中位置，两边文案完全相同。玻璃的透明度、模糊与折射差异见上方说明。",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurface.copy(alpha = 0.85f),
             lineHeight = 20.sp

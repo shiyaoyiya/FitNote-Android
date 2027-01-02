@@ -243,6 +243,8 @@ fun GlassMoreMenuButton(
                         shape = CircleShape,
                         alpha = 0.30f,
                         circular = true,
+                        // 纯色按钮没有玻璃底色过渡：高光必须紧贴按键最外缘，inset=1dp 会在高光外露一圈按键底色（两层感）。
+                        inset = 0.dp,
                         light = !dark,
                         lightShadowAlpha = if (dark) 0f else 0.15f
                     )
@@ -607,6 +609,8 @@ private fun GlassMoreMenuOverlay(
                     path = path,
                     bounds = bounds,
                     alpha = 0.30f,
+                    // 面板是纯色实底：统一边框同样贴边画，不向内缩 1dp，避免高光外沿露出一圈面板底色。
+                    inset = 0.dp,
                     light = !isDark,
                     lightShadowAlpha = 0.15f,
                     eraseColor = panelColor

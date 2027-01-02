@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
@@ -307,6 +308,7 @@ private fun LabIosMorphDialogLayer(
     val colors = MaterialTheme.colorScheme
     val visual = LocalVisualEffects.current
     val useGlass = !visual.useOpaqueFallback
+    val rootView = LocalView.current.rootView
     val morphOffsetRef = remember(entry.token) { FloatArray(2) }
     val cornerPx = with(density) { entry.panelCornerRadius.toPx() }
     val seedSizePx = with(density) { 36.dp.toPx() }
@@ -365,6 +367,20 @@ private fun LabIosMorphDialogLayer(
         val panelW = min(entry.maxWidth.toPx(), viewportW - marginPx * 2f).coerceAtLeast(120.dp.toPx())
         val maxH = (viewportH - verticalMarginPx * 2f).coerceAtLeast(120.dp.toPx())
 
+        // 本宿主挂在 ContainerTransformRoute 的内容区（带状态栏/导航栏 inset），而原版 V4 弹窗宿主挂在
+        // FitNoteRoot 根层满窗口 Box：两者居中基准不同会让同一个弹窗一高一低。这里改用根窗口中心作为面板中心
+        // （换算到宿主局部坐标），和 V4 的 viewportCenter 完全一致。
+        val rootW = rootView.width
+        val rootH = rootView.height
+        val targetCenterX = if (rootW > 0 && rootH > 0) rootW / 2f - hostOrigin.x else viewportW / 2f
+        val targetCenterY = if (rootW > 0 && rootH > 0) rootH / 2f - hostOrigin.y else viewportH / 2f
+        val halfW = panelW / 2f
+        val maxCenterX = (viewportW - marginPx - halfW).coerceAtLeast(marginPx + halfW)
+        val centerX = targetCenterX.coerceIn(
+            (marginPx + halfW).coerceAtMost(maxCenterX),
+            maxCenterX
+        )
+
         val contentPlaceable = subcompose("lab-ios-dialog-content", contentBlock).first().measure(
             Constraints(
                 minWidth = panelW.toInt().coerceAtLeast(1),
@@ -374,9 +390,15 @@ private fun LabIosMorphDialogLayer(
             )
         )
         val panelH = contentPlaceable.height.toFloat()
-        val pos = Offset((viewportW - panelW) / 2f, (viewportH - panelH) / 2f)
+        val halfH = panelH / 2f
+        val maxCenterY = (viewportH - verticalMarginPx - halfH).coerceAtLeast(verticalMarginPx + halfH)
+        val centerY = targetCenterY.coerceIn(
+            (verticalMarginPx + halfH).coerceAtMost(maxCenterY),
+            maxCenterY
+        )
+        val pos = Offset(centerX - halfW, centerY - halfH)
         val panelRect = Rect(pos.x, pos.y, pos.x + panelW, pos.y + panelH)
-        val viewportCenter = Offset(viewportW / 2f, viewportH / 2f)
+        val viewportCenter = Offset(centerX, centerY)
         val anchorLocal = if (entry.centerAnchor) {
             Rect(viewportCenter.x, viewportCenter.y, viewportCenter.x, viewportCenter.y)
         } else {

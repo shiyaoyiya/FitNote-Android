@@ -2378,7 +2378,10 @@ fun FitNoteRoot(
                         ImmersivePage(dark, containerTransform = true) {
                             com.fitnote.app.ui.components.ContainerTransformRoute(
                                 sourceKey = "glass-texture-lab",
-                                onPopBack = immediateContainerPop
+                                onPopBack = immediateContainerPop,
+                                // 页面自己给滚动内容加系统栏 inset，宿主（新弹窗/下拉菜单浮层 + 黑色遮罩）占满整窗，
+                                // 和 FitNoteRoot 根层的原版 V4 弹窗宿主同一套窗口坐标与遮罩范围。
+                                insets = com.fitnote.app.ui.components.ContainerTransformInsets.None
                             ) { back ->
                                 GlassTextureLabScreen(dark = dark, onBack = back)
                             }
