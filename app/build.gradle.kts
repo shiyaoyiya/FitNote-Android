@@ -28,8 +28,8 @@ android {
         applicationId = "com.fitnote.app"
         minSdk = 33
         targetSdk = 37
-        versionCode = 287
-        versionName = "1.3.24"
+        versionCode = 288
+        versionName = "1.3.25"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -142,12 +143,12 @@ internal data class HighlightLabRecipe(
 }
 
 private val HighlightLabLightDefaults = HighlightLabRecipe(
-    angleDeg = 90f,
-    alpha = 0.38f,
-    widthDp = 0.50f,
-    blurDp = 0.25f,
+    angleDeg = 85f,
+    alpha = 0.30f,
+    widthDp = 0.70f,
+    blurDp = 1.00f,
     sideShadowAlpha = 0.30f,
-    sideShadowWidthDp = 1.5f
+    sideShadowWidthDp = 1.30f
 )
 
 private val HighlightLabDarkDefaults = HighlightLabRecipe(
@@ -301,6 +302,15 @@ internal fun Modifier.labSideLineShadow(shape: Shape, recipe: HighlightLabRecipe
     drawContent()
 }
 
+/** 高光/阴影按组件类型独立调参，互不共用：按键、弹窗、底栏、下拉菜单、输入框各自一组（深浅再各一份）。 */
+private enum class HighlightLabComponent(val label: String) {
+    Button("按键"),
+    Dialog("弹窗"),
+    BottomBar("底栏"),
+    Dropdown("下拉菜单"),
+    Input("输入框")
+}
+
 private enum class LabDialogKind(val label: String, val cornerDp: Dp) {
     V4("V4 弹窗", 28.dp),
     V3("V3 弹窗", 30.dp),
@@ -314,13 +324,30 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
     val themeSwitcher = LocalThemeModeSwitcher.current
     var themeTapOrigin by remember { mutableStateOf(Offset.Zero) }
 
-    // 深浅两色各记一组调参数值，切主题时滑块自动切到那一组。
-    var lightRecipe by remember { mutableStateOf(HighlightLabLightDefaults) }
-    var darkRecipe by remember { mutableStateOf(HighlightLabDarkDefaults) }
-    val recipe = if (dark) darkRecipe else lightRecipe
-    val updateRecipe: ((HighlightLabRecipe) -> HighlightLabRecipe) -> Unit = { transform ->
-        if (dark) darkRecipe = transform(darkRecipe) else lightRecipe = transform(lightRecipe)
+    // 每个组件类型 × 深浅主题各记一组调参数值，互不影响；切主题/切组件时滑块自动切到那一组。
+    val lightRecipes = remember {
+        mutableStateMapOf<HighlightLabComponent, HighlightLabRecipe>().apply {
+            HighlightLabComponent.entries.forEach { put(it, HighlightLabLightDefaults) }
+        }
     }
+    val darkRecipes = remember {
+        mutableStateMapOf<HighlightLabComponent, HighlightLabRecipe>().apply {
+            HighlightLabComponent.entries.forEach { put(it, HighlightLabDarkDefaults) }
+        }
+    }
+    var selectedComponent by remember { mutableStateOf(HighlightLabComponent.Button) }
+    val recipes = if (dark) darkRecipes else lightRecipes
+    val recipe = recipes[selectedComponent] ?: HighlightLabLightDefaults
+    val updateRecipe: ((HighlightLabRecipe) -> HighlightLabRecipe) -> Unit = { transform ->
+        recipes[selectedComponent] = transform(recipe)
+    }
+    fun recipeOf(component: HighlightLabComponent): HighlightLabRecipe =
+        recipes[component] ?: HighlightLabLightDefaults
+    val buttonRecipe = recipeOf(HighlightLabComponent.Button)
+    val dialogRecipe = recipeOf(HighlightLabComponent.Dialog)
+    val bottomBarRecipe = recipeOf(HighlightLabComponent.BottomBar)
+    val dropdownRecipe = recipeOf(HighlightLabComponent.Dropdown)
+    val inputRecipe = recipeOf(HighlightLabComponent.Input)
 
     val labBackdrop = rememberLayerBackdrop()
     var dialogAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -351,7 +378,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "左：现用原版　右：优化版（约 85° 贴边高光 + 两侧很细线阴影）",
+                        "左：现用原版　右：优化版（按键 / 弹窗 / 底栏 / 下拉菜单 / 输入框各自独立调参）",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -369,7 +396,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "当前主题：${if (dark) "深色" else "浅色"}（深浅各记一组数值）",
+                        "当前主题：${if (dark) "深色" else "浅色"} · 正在调整：${selectedComponent.label}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
@@ -384,6 +411,36 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             .onTapOrigin { themeTapOrigin = it }
                             .testTag("highlight-lab-theme")
                     )
+                }
+                // 组件类型切换：每个组件独立一组参数，点哪个就调哪个。
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HighlightLabComponent.entries.forEach { component ->
+                        val selected = component == selectedComponent
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(
+                                    if (selected) colors.primary.copy(alpha = 0.90f)
+                                    else colors.surfaceVariant.copy(alpha = 0.55f)
+                                )
+                                .clickable { selectedComponent = component }
+                                .testTag("highlight-lab-component-${component.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = component.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
                 LabSliderRow(
                     label = "高光旋转角度",
@@ -426,7 +483,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 一、按键 ----------
             LabSectionHeader(
                 title = "一、按键",
-                desc = "左：现用业务组件（原版高光）。右：同款 kyant 贴边高光旋转到约 85°、上下边亮左右不亮，另贴外侧加一条很窄的黑色线阴影（强度/宽度可调）。"
+                desc = "左：现用业务组件（原版高光）。右：优化版按键专属参数（顶部高光 + 外侧窄线阴影），在页面顶部选「按键」可单独调。"
             )
             LabWallCard {
                 Column(
@@ -445,7 +502,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                                 compact = false,
                                 accented = false,
                                 optimized = true,
-                                recipe = recipe
+                                recipe = buttonRecipe
                             )
                         }
                     )
@@ -461,11 +518,11 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 LabGlassPill(
                                     text = "保存", dark = dark, compact = true,
-                                    accented = false, optimized = true, recipe = recipe
+                                    accented = false, optimized = true, recipe = buttonRecipe
                                 )
                                 LabGlassPill(
                                     text = "删除", dark = dark, compact = true,
-                                    accented = true, optimized = true, recipe = recipe
+                                    accented = true, optimized = true, recipe = buttonRecipe
                                 )
                             }
                         }
@@ -487,11 +544,11 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 LabGlassCircle(
                                     iconRes = R.drawable.ic_arrow_back,
-                                    dark = dark, optimized = true, recipe = recipe
+                                    dark = dark, optimized = true, recipe = buttonRecipe
                                 )
                                 LabGlassCircle(
                                     iconRes = R.drawable.ic_more_vertical,
-                                    dark = dark, optimized = true, recipe = recipe
+                                    dark = dark, optimized = true, recipe = buttonRecipe
                                 )
                             }
                         }
@@ -502,7 +559,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 二、弹窗 ----------
             LabSectionHeader(
                 title = "二、弹窗（V4 / V3 / V1）",
-                desc = "左：现用弹窗玻璃（原版高光）。右：同款贴边高光旋转到约 85°（上下亮、左右暗）并加两侧窄线阴影，弹出带弹簧形变动效。卡内为半宽静态面板预览；下方按钮可分别打开全屏真实弹窗对比。"
+                desc = "左：现用弹窗玻璃（原版高光）。右：优化版弹窗专属参数（顶部高光 + 两侧窄线阴影），弹出走液滴飞出/缩回动效。卡内为半宽静态面板预览；下方按钮可分别打开真实弹窗对比。"
             )
             LabWallCard {
                 Column(
@@ -520,11 +577,11 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LabSideLabel("原版")
-                                    LabDialogPanelReplica(dark, optimized = false, recipe = recipe, kind = kind)
+                                    LabDialogPanelReplica(dark, optimized = false, recipe = dialogRecipe, kind = kind)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     LabSideLabel("优化版")
-                                    LabDialogPanelReplica(dark, optimized = true, recipe = recipe, kind = kind)
+                                    LabDialogPanelReplica(dark, optimized = true, recipe = dialogRecipe, kind = kind)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -549,7 +606,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 三、底栏 ----------
             LabSectionHeader(
                 title = "三、底栏",
-                desc = "同参数复刻件：左保留现用修饰符，右用旋转后的贴边高光 + 两侧窄线阴影，带弹簧展开/收回动效。玻璃条本体、选中药丸、未选中药丸一起看。"
+                desc = "同参数复刻件：左保留现用修饰符，右用底栏专属的高光 + 两侧窄线阴影（顶部选「底栏」单独调）。玻璃条本体、选中药丸、未选中药丸一起看。"
             )
             LabWallCard {
                 Row(
@@ -558,11 +615,11 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         LabSideLabel("原版")
-                        LabBottomBarReplica(dark = dark, optimized = false, recipe = recipe)
+                        LabBottomBarReplica(dark = dark, optimized = false, recipe = bottomBarRecipe)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         LabSideLabel("优化版")
-                        LabBottomBarReplica(dark = dark, optimized = true, recipe = recipe)
+                        LabBottomBarReplica(dark = dark, optimized = true, recipe = bottomBarRecipe)
                     }
                 }
             }
@@ -570,7 +627,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 四、下拉菜单 ----------
             LabSectionHeader(
                 title = "四、下拉菜单",
-                desc = "触发胶囊与更多菜单圆按钮：左边直接调业务组件（点击可看现用展开动效）。下拉面板与更多菜单面板：静态展开态左右对照。"
+                desc = "触发胶囊与更多菜单圆按钮：左边直接调业务组件（点击可看现用展开动效）。下拉面板与更多菜单面板：静态展开态左右对照；右侧用下拉菜单专属参数（顶部选「下拉菜单」单独调）。"
             )
             LabWallCard {
                 Column(
@@ -596,18 +653,18 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                                 label = "排序：最近编辑",
                                 dark = dark,
                                 optimized = true,
-                                recipe = recipe
+                                recipe = dropdownRecipe
                             )
                         }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             LabSideLabel("原版 · 展开面板")
-                            LabDropdownPanelReplica(dark, optimized = false, recipe = recipe)
+                            LabDropdownPanelReplica(dark, optimized = false, recipe = dropdownRecipe)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             LabSideLabel("优化版 · 展开面板")
-                            LabDropdownPanelReplica(dark, optimized = true, recipe = recipe)
+                            LabDropdownPanelReplica(dark, optimized = true, recipe = dropdownRecipe)
                         }
                     }
                     LabCompareRow(
@@ -632,18 +689,18 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                                 iconRes = R.drawable.ic_more_vertical,
                                 dark = dark,
                                 optimized = true,
-                                recipe = recipe
+                                recipe = dropdownRecipe
                             )
                         }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             LabSideLabel("原版 · 更多菜单面板")
-                            LabMorePanelReplica(dark, optimized = false, recipe = recipe)
+                            LabMorePanelReplica(dark, optimized = false, recipe = dropdownRecipe)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             LabSideLabel("优化版 · 更多菜单面板")
-                            LabMorePanelReplica(dark, optimized = true, recipe = recipe)
+                            LabMorePanelReplica(dark, optimized = true, recipe = dropdownRecipe)
                         }
                     }
                 }
@@ -652,7 +709,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             // ---------- 五、输入框 ----------
             LabSectionHeader(
                 title = "五、输入框",
-                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：同参数复刻件把原版高光旋转到约 85° 并补两侧窄线阴影（深色实底也补上同款高光）。"
+                desc = "左：业务 GlassSearchField / GlassInputField 本体。右：输入框专属参数（顶部高光 + 两侧窄线阴影，深色实底也补同款高光；顶部选「输入框」单独调）。"
             )
             LabWallCard {
                 Column(
@@ -671,7 +728,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             )
                         },
                         right = {
-                            LabSearchReplica(dark = dark, optimized = true, recipe = recipe)
+                            LabSearchReplica(dark = dark, optimized = true, recipe = inputRecipe)
                         }
                     )
                     LabCompareRow(
@@ -687,7 +744,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
                             )
                         },
                         right = {
-                            LabInputReplica(dark = dark, optimized = true, recipe = recipe)
+                            LabInputReplica(dark = dark, optimized = true, recipe = inputRecipe)
                         }
                     )
                 }
@@ -701,7 +758,7 @@ fun ElementHighlightLabScreen(dark: Boolean, onBack: () -> Unit) {
             LabHighlightDialogOverlay(
                 dark = dark,
                 kind = kind,
-                recipe = recipe,
+                recipe = dialogRecipe,
                 backdrop = labBackdrop,
                 anchor = dialogAnchor,
                 onDismiss = { openOptimized = null }
